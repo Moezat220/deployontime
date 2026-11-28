@@ -3,6 +3,16 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## 0.4.1
+
+A documentation release: no code changed since 0.4.0.
+
+- **The README in the package is current**: it says 0.4.1 is the release on npm, with the security check and the
+  release command, where 0.4.0's README still said they were coming in the next release.
+- **The one network exception is named**: the manual says the queue opens no network connection of its own, and that
+  the dependency part of `dotime-queue security` (and so `release`) sends your lockfile's package list to the npm
+  registry or to OSV unless you give `--offline`.
+
 ## 0.4.0
 
 Two new commands and a hardening pass after a security review of the queue.
