@@ -352,6 +352,15 @@ folder that was removed, `passed` says so, points to `--cwd <dir>` and exits 2.
 Note: an untracked entry named `node_modules` that is not a folder (in practice a link) does not count as a change.
 Git's usual `node_modules/` ignore rule matches folders only, so git lists such a link.
 
+What clean means, here and for every other command that asks: `git status --porcelain` shows nothing, run as
+`git -c status.showUntrackedFiles=normal status --porcelain --untracked-files=normal --ignore-submodules=none`, so a
+repository's own `status.showUntrackedFiles=no` or submodule ignore setting cannot hide a change; and no tracked file
+is marked skip-worktree or assume-unchanged (`git update-index --skip-worktree` or `--assume-unchanged`, tag `S` or a
+lower-case tag in `git ls-files -v`), since git status and git diff never show an edit of such a file. One such mark
+makes the tree not clean even before the file is edited: no pass stamp, no skip, and `release` refuses. A sparse
+checkout marks the files it leaves out skip-worktree, so it never counts as clean. The code fingerprint covers the
+marked files' names and what is in them now.
+
 ### `history`
 
 ```
@@ -414,6 +423,323 @@ network: 12 failures, 10 on a clean tree, 8 passed on a plain re-run of the same
 test: 9 failures, 6 on a clean tree, 1 passed on a plain re-run of the same commit (17%), 40.5 run-min; signs # fail 9; also saw network 2
 total in 7 days: 21 failures, 16 on a clean tree, 9 passed on a plain re-run of the same commit (56%), 71.5 run-min
 a retry of the environment classes would have saved: network 8 re-runs that passed (20.2 run-min)
+```
+
+### `security`
+
+```
+dotime-queue security [--base <ref>] [--full] [--fail-on low|moderate|high|critical] [--offline]
+                      [--label "<project>: <task>"] [--max-wait <min>]
+```
+
+Answers "did this change leak a key or pull in a known-vulnerable package?" and records the answer like a test run.
+It runs the scanners you already have, as one queue job of kind `security` with the default label
+`<project>: security`: the same slot, health gate, run limit, journal line and `history` as [`run`](#run). It brings
+no detection rules of its own. It works in a git checkout only; outside one it exits 2.
+
+It has three modes:
+
+- **The full check**, without `--base`: the whole history, the staged and unstaged changes and the new files for
+  secrets, and every lockfile there is for dependencies. Use it for releases.
+- **Day to day**, with `--base <ref>`: secrets in the commits `<ref>..HEAD` and in the staged and unstaged changes and
+  the new files. The dependencies are checked only when a lockfile or a manifest (`package.json`, `pyproject.toml`,
+  `requirements*.txt`, `go.mod`, `Cargo.toml`, `Gemfile`, `Pipfile`), anywhere in the tree, changed
+  in the commits since `<ref>` or in the working tree. Otherwise one line says so, never nothing:
+  `dependencies: skipped, no lockfile or manifest change since <ref>; run without --base for the full check`, and the
+  result line ends in `; skipped: dependencies`. The skip does not change the exit code and the journal keeps
+  `"skipped": ["dependencies"]`, apart from `notChecked`. A change set git cannot give runs the check rather than
+  skip it, and so does a lockfile at the top folder that git does not track (ignored or not added yet), since no
+  change list shows its changes.
+- **`--full` with `--base`**: the full check all the same, as a release always uses.
+
+- **Secrets**, in every repository: `gitleaks` from `PATH`, at the top folder: on the commits (the whole history, or
+  with `--base <ref>` only `<ref>..HEAD`), on the staged changes (`gitleaks git --staged`), and on the unstaged ones
+  and the new files together (`gitleaks git --pre-commit`). The commits are read with `--diff-merges=first-parent`,
+  so a key added while resolving a merge is seen; without it git shows no change for a merge commit. The whole
+  history is `--full-history --all`, every branch, as gitleaks reads it by default. The new files are the ones git
+  does not track yet and does not ignore (`git ls-files --others --exclude-standard`). They are marked as about to be
+  added (`git add --intent-to-add`) in a private copy of the git index, which `GIT_INDEX_FILE` names for that `git
+  add` and for the scan, so `git diff` shows them whole; the real index is only read and never changes. In the same
+  copy, the skip-worktree and assume-unchanged marks of tracked files are cleared (`git update-index
+  --no-skip-worktree` and `--no-assume-unchanged`), so the unstaged scan reads what those files hold now, and they
+  count as changed files. The new files' names are handed on after `--` with literal pathspecs and no shell, in groups
+  of at most 500, so a long list is never too long for the system; their findings say `new file`. An ignored file is
+  never scanned. It always gets `--redact`
+  and `--ignore-gitleaks-allow`, so a `gitleaks:allow` comment never hides a key. The JSON reports go to files only you
+  can read, in a private temp folder that is removed when the job ends. A `.gitleaks.toml` or `.gitleaksignore` at
+  the top folder, or a `GITLEAKS_CONFIG` or `GITLEAKS_CONFIG_TOML` variable, is still used by gitleaks; one line then
+  says that rules came from the repository.
+
+  The repository's attributes never hide a file from the scan. A `.gitattributes` line such as `*.cfg -diff` or
+  `*.cfg binary` makes `git diff` print `Binary files differ` in place of the lines, and `diff=` or `filter=` hands a
+  file to a textconv or filter driver; a file with a NUL byte near its start is shown as binary too. So every scan and
+  the `git add` of the new files run with `GIT_ATTR_SOURCE` set to a tree whose only file is a `.gitattributes` of
+  `* diff`, which makes git diff every file as text, so no `.gitattributes` file of the repository is read and no
+  driver of it runs, and with `core.attributesFile` set to `/dev/null` through `GIT_CONFIG_COUNT`. That tree is
+  written to a private object folder in the scan's temp folder (`GIT_OBJECT_DIRECTORY`, with the repository's objects
+  as `GIT_ALTERNATE_OBJECT_DIRECTORIES`), so the repository's own objects are never written. Git reads
+  `GIT_ATTR_SOURCE` from version 2.42; an older git gets the same `* diff` as its `core.attributesFile`.
+
+  The scan gives git and the scanners its own environment: `GIT_CONFIG_PARAMETERS` (set by `git -c`, as an alias or a
+  hook does, and stronger than `GIT_CONFIG_COUNT`), `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_*` and
+  `GIT_CONFIG_VALUE_*`, `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS` and `GIT_ATTR_SOURCE` are never passed on. Then git is
+  asked which `core.attributesFile` the scan reads, and any other than the one the scan set is not checked, exit 4.
+
+  The settings that change what `git log` and `git diff` show gitleaks are pinned through `GIT_CONFIG_COUNT`, which
+  wins over the system, global and repository config files: `color.ui` and `color.diff` false (gitleaks gives git no
+  `--no-color`, and with colour on it reads no line), `log.showRoot` true (false shows no diff for the first commit),
+  `diff.noprefix`, `diff.mnemonicPrefix` and `diff.relative` false, `core.quotePath` true, `log.showSignature` false,
+  `format.pretty` medium, `log.date` default, `log.abbrevCommit` false, `log.decorate` no, and `core.autocrlf` and
+  `core.safecrlf` false (with `core.autocrlf` git warns about a new file's line endings). The history scan gives git
+  `--no-notes`: a `notes.displayRef` that names no notes makes git warn, and no setting turns that list off.
+
+  When git writes anything to its stderr, gitleaks 8 logs an error, stops reading and still exits 0 with a part of
+  the report. gitleaks runs with `--log-level=error`, so any line on its stderr is an error: that scan is not checked,
+  exit 4, with `gitleaks logged an error and stopped early on the <history|staged|unstaged> scan`. What its report
+  holds still counts as findings. gitleaks' stderr is never printed, since it can hold a file name or a scanned line.
+
+  These cases are not checked, exit 4, with one line that names the file: a `$GIT_DIR/info/attributes` that sets
+  `-diff`, `!diff`, `diff=`, `binary`, `-text` or `filter=`, since git reads it whatever the attribute source says;
+  and, on a git older than 2.42, any `.gitattributes` file in the tree (tracked, new or ignored) that sets one of them.
+
+  A key that a merged branch added shows up twice in a first-parent history: in the branch's commit and in the
+  merge. Findings with the same rule, file and line whose lines in the commit's file are the same are counted once;
+  the lines are compared by a sha256 kept in memory only, never printed or saved.
+
+  git does not look inside a nested repository it does not track (a folder with a `.git` of its own that is not a
+  submodule), so its files are not scanned. Each one gets a line `secrets: not scanned: nested repository <path>`, up
+  to 10, then `secrets: not scanned: and N more nested repositories`; the journal keeps the count as `nestedRepos`.
+  The exit code does not change; scan such a repository on its own.
+- **Dependencies**, only when a lockfile is at the top folder: `package-lock.json` or `npm-shrinkwrap.json` goes to
+  `npm audit --json --package-lock-only --ignore-scripts --offline=false --include=dev --include=optional
+  --include=peer`, which installs nothing and runs no script. `--offline=false` stops an `offline` setting (an
+  `.npmrc` or `npm_config_offline`) from giving an empty report, and the `--include` flags audit every dependency
+  whatever `omit` or `NODE_ENV=production` say. `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`,
+  `Pipfile.lock`, `go.sum` (read through the `go.mod` beside it), `Cargo.lock` and `Gemfile.lock` go to
+  `osv-scanner scan source --format=json` when it is on `PATH`; its exit 128, no packages found in the lockfiles it
+  was given, is not checked, and so is an exit code that does not fit its report (0 with advisories, 1 without). An
+  npm report is read only when npm ended with 0 or 1 and its `metadata.vulnerabilities.total` counts as many packages
+  as it lists; any other is not checked. An advisory counts when its severity is at or above `--fail-on` (default
+  `high`); one with no severity counts as `high`. The ones below are named in a count only. With no lockfile it
+  prints `nothing to check`. So the ecosystems checked are JavaScript (npm, pnpm, yarn), Python, Go, Rust and Ruby;
+  PHP projects are not checked yet, and their lockfile counts as no lockfile. An `.npmrc` at the top folder that sets
+  a registry, and an `osv-scanner.toml`, are named on a line `security: dependencies: rules from the repository are
+  used: ...`; the registry address itself is never printed.
+  When npm cannot reach the registry, the line names only an error code from a fixed list (`ECONNREFUSED`,
+  `ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET`, `EAI_AGAIN`, `E401`, `E403`, `E404`, `E500`, `E502`, `E503`), or says `no
+  audit report`, since npm's own message can hold the registry address with a password in it.
+
+What goes over the network: npm audit sends the package names and versions of the lockfile to the registry npm is set
+up with, and osv-scanner sends them to the OSV service (osv.dev, and deps.dev for some lockfiles). gitleaks sends
+nothing. `--offline` checks no dependencies at all, so nothing is sent; a lockfile that is there then counts as not
+checked.
+
+Of each finding only the check, the tool and its version, the rule or advisory id, the file, the line, the short
+commit, the package and the severity are kept. The secret, the match and the line text are dropped as the report is
+read, before anything is printed, journalled or returned over MCP. Control characters are taken out of every printed
+value, and at most 20 findings are printed, then `and N more`.
+
+```
+security: secrets: gitleaks 8.30.1, the whole history, staged and unstaged changes and new files; 1 secret found
+security: dependencies: nothing to check, no lockfile at the top folder
+secret: rule github-pat, file config/settings.txt, line 3, commit 0a1b2c3d
+security: result: exit 1; 1 secret, 0 advisories at or above high
+```
+
+A `review:` line names the changed files whose path has a sign-in, payment, upload or secrets word, so a person or
+an agent looks at them closely. It is information only and never changes the exit code. The changed files are the
+same set as above: the staged, unstaged and new files, and with `--base` the commits since `<ref>` too. The path is
+split at `/`, `.`, `_` and `-` and where a capital letter starts a word (`authService.js`, `PaymentForm.tsx`), and
+each part, or two parts joined, is compared without case to `auth`, `login`,
+`signin`, `session`, `password`, `passwd`, `token`, `oauth`, `jwt`, `crypto`, `secret`, `credential`, `permission`,
+`role`, `admin`, `payment`, `billing`, `checkout`, `stripe`, `invoice`, `upload` and `webhook`, with or without a
+plural `s`. At most 10 names are given; the journal keeps the count as `review`.
+
+```
+review: 3 changed files touch sign-in, payment, upload or secrets code: api/upload_handler.py, src/auth/guard.js, web/sign-in.tsx
+```
+
+It exits 0 when every check that applies ran and found nothing at or above the limit, 1 for findings, and 4 when it
+found nothing but a check that applies could not run: a tool that is missing, a registry it could not reach, a tool
+that failed or gave no readable report, a scanner that stopped on an error of its own or was killed by a signal (the
+journal line then says `stopped`). Not checked is never a pass. Findings and a check that could not run give 1,
+and both are printed. A bad `--fail-on`, a `--base` that names no commit, and the other usage errors exit 2 before
+anything is queued; 3 is never given, since a scan is never refused for failing before. 75, 124, 127 and 130 keep the
+meaning they have for `run`.
+
+A job of kind `security`, this one or a `run --kind security`, is never skipped and never gives a pass
+stamp: a commit that was clean today can be found vulnerable tomorrow. `passed` ignores it, the [repeated-failure
+stop](#repeated-failures) never refuses it, and it never counts as [flaky](#flaky-checks). Its journal line gets
+`security`: `{ "secrets": 0, "dependencies": { "critical": 0, "high": 0, "moderate": 0, "low": 0 }, "notChecked": [],
+"tools": { "gitleaks": "8.30.1" }, "repoRules": false, "failOn": "high" }`, counts and names only, with `unknown` among
+the dependencies when an advisory had no severity. Exit 1 has the [failure reason](#failure-reasons) class `security`,
+exit 4 the class `not-checked`. The MCP tool `queue_security` starts this same command.
+
+### `release`
+
+```
+dotime-queue release [--dry-run] [--cwd <dir>] [--label "<project>: <task>"] [--max-wait <min>]
+```
+
+Ships one commit, and only after its checks pass. The whole release is one queue job of kind `release`, with the
+default label `<project>: release`, that holds one slot; every step runs inside it, in this order:
+
+1. **Before anything is queued.** The folder (`--cwd`, else the current one) must be in a git repository, with a
+   commit on HEAD and a clean tree, by the same rule as [`passed`](#passed), `dotime.release.json` tracked by git and
+   byte for byte the one in the commit, which is the file the release and its job read (else exit 5), and no other
+   release of the same repository may be running. A repository is its common git folder: the main worktree and every
+   linked worktree of it are one repository, with one claim and one release history, while a separate clone is another
+   repository. The claim is a file in `release-locks/`, taken with a hard link that
+   only one process can make. The release job adds itself and the step it runs to it, so the claim stays held while
+   the `release` process, the release job or that step lives: a deploy left running by a `release` process that died
+   still holds it, and so does one left running by a release job that died while its `release` process lived: that
+   process then marks only itself as left and keeps the file, and the next release frees it once the deploy has ended.
+   Each is known by its pid and its start marks, the step by the process that leads its process group: a pid or group
+   number the system has given to another process since then, such as a shell job or a dev server, holds nothing.
+   A claim whose holders are all gone is freed through the same claim as the slot of a [cut-off run](#cut-off-runs),
+   so two releases that find it at once cannot both take it. The refusal names the
+   holders that live, such as `the release process pid 120, its deploy step pid 140 (node)`, and the claim's file
+   (see **A stuck claim** below). The job then
+   waits in line as any job does, and checks again, once it holds its slot, that HEAD has not moved and the tree is
+   clean.
+2. **Checks.** Each entry of `checks` is a [nested run](#run) with the label `<project>: <label>` and its command: it
+   takes no slot, and it is skipped only by the strict rule of `run` itself (same folder, label, command line and code
+   fingerprint, on a clean commit). A pass of another command under the same label never skips it. A check whose
+   command has a hidden value (see **Secrets** below) is never skipped, since the journal does not keep the value a
+   stamp would be compared on. A check that is refused because it failed twice on unchanged code exits 3 like any
+   run. Any exit but 0 refuses the release.
+3. **Security.** [`security`](#security), the full check, fresh on this commit and never skipped, with `--fail-on` from
+   `security.failOn` (default `high`). Exit 1 (findings) and exit 4 (a check could not run) both refuse the release:
+   not checked is never a pass. Without gitleaks on `PATH` every release is refused.
+4. **Build**, when set: a nested run of kind `build`, so it is never skipped. Any exit but 0 refuses the release.
+5. **Clean tree again.** A step that changed a tracked file, or left a file git does not ignore, refuses the release.
+   Up to here nothing was deployed.
+6. A `started` line goes to the release log: the repository, the commit, the previous release, the check labels and
+   their redacted commands, the security counts, the other redacted commands and the time. It is written before the
+   deploy starts; when it cannot be written the release is refused, since a release that died during its deploy could
+   then not be told from one that never began. The release is refused as well when less of its job's run limit is
+   left than the deploy, the rollback and verify after both may take at their limits, and when a stop signal has
+   come by now.
+7. **Deploy**, run directly inside the job: not through the line, the [repeated-failure stop](#repeated-failures), the
+   wait limit or the skip rule. It gets `DOTIME_RELEASE_COMMIT` (the full commit) and `DOTIME_PREVIOUS_RELEASE` (the
+   commit of the previous release, empty when there is none) in its environment, runs at the top folder with stdin
+   closed, and has the run limit `run` would give a `deploy` job of the project. At the limit it gets TERM, and KILL
+   after `limits.killGraceMs`. INT, TERM or HUP sent to the release while the deploy runs is passed on to it the same
+   way, but only while the `release` process lives (see below).
+8. **Verify**, when set: up to `tries` (1 to 20, default 3) runs of its command, `everySec` (1 to 300, default 10)
+   seconds apart, each stopped after `timeoutSec` (1 to 600, default 60) seconds. The first exit 0 means verified.
+9. **Rollback**, only when the deploy failed, was cut off by its run limit or a signal, or verify never passed, and
+   only when `rollback` is set and there is a previous release: the rollback command runs directly, with the same
+   environment and run limit as the deploy, and then verify again when set. The rollback never waits in line and is
+   never refused for failing before. The deploy is never tried again. The rollback command must not wrap itself in
+   `dotime-queue run`: inside the release that would make it a nested run again, under the skip rule and the
+   repeated-failure stop it is kept out of.
+10. An `end` line goes to the release log with the outcome.
+
+| Exit | Outcome | Meaning |
+| --- | --- | --- |
+| 0 | `released` | Deployed, and verified when verify is set. It is the previous release of the next one. |
+| 5 | `refused` | Stopped before the deploy: nothing was deployed. The reason is printed and logged. |
+| 6 | `rolled-back` | The deploy or verify failed, the rollback ran, and verify passed after it: the previous release is live again. |
+| 7 | `not-restored` | The deploy or verify failed and nothing could put the previous release back: no rollback is set, there is no previous release (a first release), the rollback failed, or verify failed after it. The live state may be broken. |
+| 7 | `unknown` | A `started` line with no `end` line, or a release job that exited 0, 6 or 7 with no `end` line of its own: the release job died, or could not write the log, after its deploy began. |
+
+The previous release is always the newest `released` one of the same repository whose `end` line says that verify
+ran and passed, or that no verify was set; `unknown`, `rolled-back` and `not-restored` never are, so a release after a
+failed one still rolls back to the last one that worked. For 7, the
+release prints a `release: NOT RESTORED:` line and sends a [notice](#notices) as well, so a person looks at the live
+state. A release that gives up waiting for a slot exits 75 and one that leaves the line on a signal 130, as `run`
+does; both are logged as `refused`. Bad words, a missing or invalid `dotime.release.json` and a bad field in it exit 2
+before anything is queued, with a message that names the field.
+
+When the `release` process dies while its job runs, the queue stops the job, and the job sees that the `release`
+process is gone: after its deploy began it writes an `unknown` end line and sends the notice before it ends, and
+before that it writes a `refused` one. The stop is not passed on to a deploy that runs then: a deploy stopped halfway
+is the worst state to leave the live target in, so it is left to finish on its own, and so are a rollback and a
+verify try. The claim stays held while that step lives, so no other release of the repository starts over it. A
+stop sent while the `release` process lives, such as Ctrl-C, still stops the deploy. Such a step writes through a
+small relay that leads its process group, so it never meets a broken pipe: once the `release` process is gone, or a
+write to the job's output fails, its stdout and stderr go on to the file they already went to when that is a regular
+file, and to `/dev/null` otherwise; a pipe is then let go of, with `/dev/null` put in its place, so a shell or an agent
+that reads the release command's output to its end is not kept waiting for a step left to finish. The relay ends with
+the step's own exit code or signal; a step ended by SIGPIPE ends it with 141 and one ended by SIGUSR1 with 128 plus its
+number, as `run` gives them. A step's output is a pipe,
+not a terminal, so a tool that colours only a terminal prints plain text there.
+
+**A stuck claim.** A claim frees itself once the `release` process, its job and the step it ran have all ended. If a
+release is refused because another one is running and none is, the refusal names the file, in `release-locks/` under
+the state folder, with one file per repository. Look at the pids it names first: while one of them is a deploy or
+rollback that still runs, wait for it. Only when no deploy, rollback or release of that repository is running, remove
+that one file; leave the other files there alone.
+
+The release job's own run limit is the limits of all its steps added up, with the deploy and the rollback at the
+deploy limit and every verify try counted twice, plus 5 minutes, so the queue never stops a release before its own
+steps do. Its failures never trip the repeated-failure stop, and it never gives a pass stamp.
+
+`--dry-run` reads and checks `dotime.release.json`, then prints the commit and whether the tree is clean, the previous
+release, and each step in order with its redacted command, and for each check whether `run` would skip it now. It runs
+nothing, writes nothing and queues nothing, and exits 0, or 2 for a bad config file.
+
+```
+release: dry run, nothing is run; repository /home/you/shop, commit 0a1b2c3d, tree clean
+release: previous release 9f8e7d6c, the one a rollback goes back to
+release: 1. check "shop: tests": would be skipped, passed on commit 0a1b2c3d; command npm test
+release: 2. security: runs fresh on this commit, the full check, fail-on high; never skipped
+release: 3. build: would run, never skipped; command npm run build
+release: 4. clean tree again: a step that changed the tree refuses the release before the deploy
+release: 5. deploy: run limit 30 min; command npm run deploy -- --token "***"
+release: 6. verify: up to 5 tries, 10 s apart, each stopped after 60 s; command node scripts/health.mjs
+release: 7. rollback, only after a failed deploy or verify and with a previous release: command npm run deploy:previous
+```
+
+**The config file.** `dotime.release.json` lives at the git top folder and must be tracked, so a change to it shows in
+review like any code: a file git does not track, such as one it ignores, refuses the release with exit 5. Each command
+is a list of words, never a shell string: it is started without a shell. Only `deploy` is required; `checks` is a list
+of `{ "label", "command" }` with labels unique and without a colon; an unknown field anywhere is refused, so a
+misspelled `rollback` is never dropped without a word.
+
+```json
+{ "checks": [{ "label": "tests", "command": ["npm", "test"] }],
+  "build": ["npm", "run", "build"],
+  "deploy": ["npm", "run", "deploy"],
+  "verify": { "command": ["node", "scripts/health.mjs"], "tries": 5, "everySec": 10 },
+  "rollback": ["npm", "run", "deploy:previous"],
+  "security": { "failOn": "high" } }
+```
+
+**Secrets.** Every printed line and the release log show commands with the value hidden as `***`: after a flag whose
+name holds `token`, `key`, `secret`, `pass`, `auth`, `bearer`, `credential`, `cookie` or `session`, in both spellings
+(`--token x` and `--token=x`); after `-t` and `-p`; the password in the value of `-u` and `--user` (`user:***`); in a
+`NAME=value` word with such a name; after `Bearer`; in the value of an `Authorization:` or `Cookie:` header, or of a
+header whose name ends in `key`, `token`, `secret` or `auth`, such as `X-Api-Key:`; and in the user and password of a
+URL (the part between `://` and `@`). Hiding one value too many, such as the folder of `mkdir -p`, is the price of
+never showing one. Each word is
+looked at part by part, split at spaces, so `sh -c "deploy --token x"` is redacted too. The checks and the build keep
+their command redacted the same way in the journal and in their slot file. The environment is never logged. Only the
+commands are redacted: what the deploy, verify and rollback print is your own output and is shown as it is. The
+commands themselves get the real values, and the process list of the computer shows them while they run; keep real
+credentials in the environment or in a file, not in the words.
+
+**What it is and is not.** A release stops honest mistakes: untested code, a failed health check, a stale build, a
+deploy over uncommitted changes, two releases racing each other. It is not a boundary against an agent that edits
+`dotime.release.json`, which can change any step, or that holds the deploy credentials itself and can deploy without
+the queue. A staged rollout, such as a canary or a percentage of traffic, belongs in your deploy command for now.
+
+### `releases`
+
+```
+dotime-queue releases [--cwd <dir>] [--limit <n>]
+```
+
+Lists the releases of the repository (`--cwd`, else the current folder), newest first, at most `--limit` of them
+(default 20), from the release log: the outcome, the commit, the previous release, the time, the checks and the
+reason. Exits 0, or 2 for bad words or a folder outside git.
+
+```
+releases: /home/you/shop, 3 of 3, newest first
+rolled-back: commit 4d5e6f70, previous 0a1b2c3d, <date and time> UTC, checks tests, verify failed 5 times after the deploy
+released: commit 0a1b2c3d, previous none, <date and time> UTC, checks tests
+refused: commit 0a1b2c3d, previous none, <date and time> UTC, check "shop: tests" exited 1
 ```
 
 ### `setup`
@@ -484,6 +810,8 @@ from the top: `deploy tests` is a `deploy` job, and `build tests` is a `test` jo
 | --- | --- |
 | `debug` | `debug`, `repro`, `bisect`, `probe`, or a question mark in the label's task part. See below. |
 | `deploy` | `deploy`, `release`, `publish` |
+| `security` | No words: only [`dotime-queue security`](#security) and `--kind security` set it, so `shop: security tests` stays a `test` job. |
+| `release` | Never guessed: only [`release`](#release) sets it, on the one job that holds a whole release. |
 | `test` | `test`, `tests`, `check`, `suite`, `spec`, `e2e`, `vitest`, `jest`, `playwright`, `node --test` |
 | `build` | `build`, `bundle`, `compile` |
 | `lint` | `lint`, `typecheck`, `tsc`, `format` |
@@ -613,6 +941,8 @@ could not be read back. A run limit or a stop is known without the output.
 | `network` | `ECONNRESET`, `ETIMEDOUT`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, `socket hang up`, `getaddrinfo`. |
 | `test` | A test runner's failure summary: `# fail N` or `ℹ fail N` (node:test), `Tests: N failed` and `FAIL` (vitest, jest), `N failing` (mocha), `N failed` (pytest), `--- FAIL` (go), or an assertion error. |
 | `build` | `error TS` (tsc), or a compiler's `error:` with a file and line. |
+| `security` | Given by [`dotime-queue security`](#security) only, for exit 1: it found a secret or an advisory at or above its limit. |
+| `not-checked` | Given by `dotime-queue security` only, for exit 4: it found nothing, but a check that applies could not run. |
 | `unknown` | None of these. `source` says why the output was not read (see above), or is `lost` when the wrapper sent no reading. |
 
 A run limit comes first, then a signal. A test or build summary wins over an environment sign, which is then named in
@@ -876,6 +1206,10 @@ with an MCP client" in the README). Exit codes do not change.
 | 0 | Also a `test` or `lint` job that was skipped because it already passed on this commit; see [`run`](#run). |
 | 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. |
 | 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
+| 4 | `security` only: it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed). Not a pass; see [`security`](#security). |
+| 5 | `release` only: refused before the deploy, nothing was deployed; see [`release`](#release). |
+| 6 | `release` only: the deploy or verify failed and the rollback put the previous release back. |
+| 7 | `release` only: the deploy or verify failed and the previous release could not be put back, or the outcome is unknown. The live state may be broken. |
 | 75 | Gave up waiting after `--max-wait`. Not a test failure. |
 | 124 | Stopped at the run limit. |
 | 127 | The job's command could not be started. Journalled as `could-not-start`, not as a failure. |
@@ -1272,6 +1606,8 @@ Environment variables:
 | `journal.jsonl` | One line per job. |
 | `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
+| `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`. Only ever added to. |
+| `release-locks/` | One file per repository while a release of it runs, naming the `release` process that holds it, the release job (`job`) and the step it runs (`step`: the pid that leads its process group, its start marks, its name and the name of its program). Remove a file by hand only when no release, deploy or rollback of that repository runs. |
 | `notify.log` | Every notice sent. |
 | `reaper-state.json` | CPU samples between reaper runs. |
 | `health.json` | The last health reading of a waiting job, with the live CPU reading when one was taken, the time the reading ended and the CPU times it ended on. Other waiting jobs reuse the reading for up to `pollMs`, and never once it is 5 seconds old; the next reading measures the CPU from the saved CPU times. A temporary `health.json.tmp-<pid>` that a process left behind when it died while writing is removed by the next saved reading once it is a minute old. |
@@ -1298,15 +1634,15 @@ Each line of `journal.jsonl` is one JSON object with `v` (the format, now 1), `l
 `limitBasis` and `fp` (the hash of the code, used by the repeated-failure stop). Some lines add `stem`, `afterFix`,
 `signal`, `stopFailed`, `stoppedAt`, `reason` (on a failed, timed-out or stopped run: see [Failure
 reasons](#failure-reasons)), `longRunAt`, `warnedAt`, `nested` with `parentPid` (the `pid` of the job it ran in),
-`isolate` (an isolated run), `stamp` (on a line with outcome `skipped`: the passing run it relied on), `scheduled` (the
-id of the scheduled job that started the run), `rerunOf` (the MCP job that this run starts again) or `extraSlot` (the
-job ran in an extra slot). Outcome `lost` marks a [cut-off run](#cut-off-runs). The schedule tick also
-writes lines of its own, with `scheduled` and outcome `missed` (with `missed`, the number of missed times, and
-`missedFrom` and `missedTo`), `busy` (with `busyPid`, the last run that still went), `could-not-start`, or `lost` (with
-`lostPid` and `lastStart`, a last run that ended with no line of its own). Lines written
-by `run` also carry `pid`, the pid of the `run` process, so whoever started that process can find its own line. Copies
-of the queue that share a state folder all read the same fields, so a field keeps its name; a new field is only ever
-added.
+`isolate` (an isolated run), `security` (the counts of a [security](#security) job), `stamp` (on a line with outcome
+`skipped`: the passing run it relied on), `scheduled` (the id of the scheduled job that started the run), `rerunOf` (the
+MCP job that this run starts again) or `extraSlot` (the job ran in an extra slot). Outcome `lost` marks a [cut-off
+run](#cut-off-runs). The schedule tick also writes lines of its own, with `scheduled` and outcome `missed` (with
+`missed`, the number of missed times, and `missedFrom` and `missedTo`), `busy` (with `busyPid`, the last run that still
+went), `could-not-start`, or `lost` (with `lostPid` and `lastStart`, a last run that ended with no line of its own).
+Lines written by `run` also carry `pid`, the pid of the `run` process, so whoever started that process can find its own
+line. Copies of the queue that share a state folder all read the same fields, so a field keeps its name; a new field is
+only ever added.
 
 The journal and the logs are only ever added to; nothing trims them. Delete or move them when they grow too large:
 the queue starts new ones. The run limits, the stamps and the repeated-failure stop then start again from no
@@ -1321,15 +1657,23 @@ another service.
 
 All code lives in `queue/`, one module per job. An entry point is started as a script; it reads the settings, the
 state folder and the time zone once and hands them to the libraries, which read none of them by themselves. No
-module opens a network connection; only a `DOTIME_NOTIFY_CMD` that you set can.
+module opens a network connection itself; a `DOTIME_NOTIFY_CMD` that you set can, and so can the npm audit and
+osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 
 | Module | Purpose | Kind | Side effects it owns |
 | --- | --- | --- | --- |
-| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `setup`, `run`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
+| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `release`, `releases`, `setup`, `run`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
 | `run.mjs` | The `run` command in steps: plan the limit, wait for a slot (or a nested run's place), run the job. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |
 | `integrate.mjs` | The `integrate`, `discard` and `worktrees` commands. | library | Runs `git` that merges in a temporary worktree, fast-forwards your branch, removes worktrees and branches; removes `worktrees/` files. |
 | `job-wrapper.mjs` | Starts the job in a process group of its own and ends the way the job ended; after a failure, sends its reason class. | entry point | Starts the job, signals its own process group, writes to file descriptor 3. |
+| `release.mjs` | The `release` and `releases` commands: their words, `dotime.release.json` as the commit holds it, the claim of one release per repository and who holds it, the run limit of the release job, `--dry-run`, and the exit code once the job has ended. | library | Reads `dotime.release.json`; runs `git` through `git.mjs`; writes and removes `release-locks/` files; appends to `releases.jsonl`; sends the outcome-unknown notice. |
+| `release-job.mjs` | The job of `release`: the checks, security and build as nested runs, then the deploy, verify and rollback run directly, each under a run limit; the end line and notice when its `release` process has died, with the running step left to finish. | entry point | Starts the deploy, verify and rollback in process groups of their own and signals them; writes its pid and the step's group into its `release-locks/` file; appends to `releases.jsonl`; sends the not-restored and outcome-unknown notices. |
+| `step-relay.mjs` | The go-between of each direct release step: copies its stdout and stderr to the job's, and to the same regular file or `/dev/null` once the `release` process is gone or a write fails, letting go of the pipe, so a step left to finish never dies of a broken pipe and never keeps the caller's pipe open. | entry point | Starts the step with pipes in the group it leads; watches the `release` process; closes descriptors 1 and 2 and opens `/dev/null` in their place; re-raises the step's signal on itself. |
+| `release-log.mjs` | The release log: its lines, the outcome of each release, the previous release, and the `releases` lines. | library | Reads and appends `releases.jsonl`. |
+| `redact.mjs` | Hides secret values in a command before it is printed or stored: of secret flags, `-t`, `-p`, the password of `-u` and `--user`, `NAME=value` words, `Bearer`, `Authorization:`, `Cookie:` and key, token, secret or auth headers and URL user info, in each space-separated part of a word. | library | None. |
+| `security.mjs` | The `security` command: its words, the checks on the folder and `--base`, the one queue job, and the summary for its journal line. | library | Makes and removes a private temp folder; reads the summary in it; runs `git rev-parse`. |
+| `security-scan.mjs` | The job of `security`: runs gitleaks, npm audit and osv-scanner, keeps only ids, files, lines, commits, packages and severities, prints them and writes the summary. | entry point | Runs `gitleaks`, `npm` and `osv-scanner`, which may use the network, and `git add --intent-to-add` and `git update-index --no-skip-worktree` and `--no-assume-unchanged` on a private copy of the index, each git with the attributes read from a `* diff` tree it writes to a private object folder; writes and removes 0600 report files, that copy and that folder, and writes the summary in the private folder. |
 | `outputfile.mjs` | What a failed job added to the file its stdout or stderr goes to, read back for its reason class. | library | Reads the file again, read only; runs `lsof` on macOS. |
 | `schedule.mjs` | The `schedule` commands: add, list, remove, enable and disable, and the hand-over to the tick and to install. | library | Reads the journal; writes `schedule.json` through `timetable.mjs`. |
 | `timetable.mjs` | The scheduled jobs in `schedule.json`, the checks on a stored job, and the lock. | library | Reads and writes `schedule.json` and `schedule.lock`. |
@@ -1360,7 +1704,7 @@ module opens a network connection; only a `DOTIME_NOTIFY_CMD` that you set can.
 | `idle.mjs` | Idle verdicts from CPU samples; the dev-server test. | library | None. |
 | `stray.mjs` | Finds large test runs outside the queue. | library | None. |
 | `commands.mjs` | The test, shell and launcher command patterns, each with its reason. | library | None. |
-| `git.mjs` | The queue's git calls, read-only and with time limits; the repository's top folder for `setup`. | library | Runs `git`. |
+| `git.mjs` | The queue's git calls, read-only and with time limits; whether a tree is clean, skip-worktree and assume-unchanged marks included; the repository's top folder for `setup`, the common git folder that names a repository for `release`, and whether a file is tracked. | library | Runs `git`. |
 | `project.mjs` | The project of a job: label prefix, repository name or folder name. | library | Runs `git` through `git.mjs`. |
 | `probes.mjs` | Readings from the operating system, one function each, with a macOS and a Linux branch where they differ. | library | Runs `ps`, on macOS also `memory_pressure`, `sysctl`, `pmset`, `osascript`, `launchctl`, `plutil`, on Linux `notify-send`; reads `/proc/meminfo` and the disk through `statfs`. |
 | `linux.mjs` | Readings Linux keeps in `/proc` and `/sys`, with their parsers. | library | Reads `/proc/meminfo`, `/proc/<pid>/stat` and `/sys/class/power_supply`. |

@@ -4,6 +4,7 @@
 // reads and writes the journal file; the git facts in a line come from git.mjs.
 import { readFileSync } from "node:fs";
 import { dateTime, dayOf, dayStart, shiftDay } from "./clock.mjs";
+import { UNSTAMPED_KINDS } from "./kinds.mjs";
 import { jobProject } from "./project.mjs";
 import { pctl } from "./stats.mjs";
 import { appendLine } from "./files.mjs";
@@ -84,8 +85,10 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
     if (!folder.clean) return none("the working tree has uncommitted changes");
     const runs = parseLines(lines)
         .filter((row) => row.project === folder.project && row.head && row.outcome === "ran" && !isStopped(row))
-        // An isolated run ran in a worktree of its own and changed files there: it vouches for nothing here.
-        .filter((row) => !row.isolate)
+        // An isolated run ran in a worktree of its own and changed files there: it vouches for nothing here. A
+        // security scan that was clean today may find something on the same commit tomorrow, and a release depends on
+        // the live target.
+        .filter((row) => !row.isolate && !UNSTAMPED_KINDS.includes(row.kind))
         .filter((row) => !wanted || `${row.label ?? ""}\n${row.cmd ?? ""}`.toLowerCase().includes(wanted))
         .sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt));
     const scope = `project ${folder.project}${wanted ? `, filter "${match}"` : ""}`;

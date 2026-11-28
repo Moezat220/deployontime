@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { git as testGit, isolateProcess, makeRepo, tempDir } from "./testkit.mjs";
 
 isolateProcess("git");
-const { git, gitState, isRepository, porcelainClean, readOnlyGit, repoName, repoTop } = await import("./git.mjs");
+const { git, gitState, hiddenFiles, isRepository, porcelainClean, readOnlyGit, repoName, repoTop } = await import("./git.mjs");
 const { folderProject } = await import("./project.mjs");
 
 test("git: the output as text or bytes, and null when git fails", () => {
@@ -71,6 +71,39 @@ test("gitState: reports the commit, and clean until a file changes or appears", 
     assert.equal(before.clean, true);
     writeFileSync(join(repo, "lib", "tax.js"), "export const rate = 0.1;\n");
     assert.deepEqual(gitState(repo), { head: before.head, clean: false });
+});
+
+/** The three ways a repository's own git settings hide an edit from git status, each applied to a fresh repository:
+ *  the edit it hides is made after the trick. */
+const editPrice = (repo) => writeFileSync(join(repo, "lib", "price.js"), "export const vat = 0;\n");
+const HIDING_TRICKS = [
+    ["skip-worktree", (repo) => testGit(repo, "update-index", "--skip-worktree", "lib/price.js"), editPrice],
+    ["assume-unchanged", (repo) => testGit(repo, "update-index", "--assume-unchanged", "lib/price.js"), editPrice],
+    ["status.showUntrackedFiles=no", (repo) => testGit(repo, "config", "status.showUntrackedFiles", "no"),
+        (repo) => writeFileSync(join(repo, "lib", "tax.js"), "export const rate = 0;\n")],
+];
+
+test("gitState: an edit hidden by skip-worktree, assume-unchanged or status.showUntrackedFiles=no is a change", () => {
+    for (const [trick, hide, edit] of HIDING_TRICKS) {
+        const repo = makeRepo(join(tempDir("git-hide"), "shop-api"), { "lib/price.js": "export const vat = 0.2;\n" });
+        hide(repo);
+        edit(repo);
+        assert.equal(testGit(repo, "status", "--porcelain"), "", `${trick}: plain git status shows nothing`);
+        assert.equal(gitState(repo).clean, false, trick);
+        assert.equal(gitState(join(repo, "lib")).clean, false, `${trick}, from a subfolder`);
+    }
+});
+
+test("gitState: a file flagged skip-worktree or assume-unchanged counts as a change even before it is edited", () => {
+    for (const flag of ["--skip-worktree", "--assume-unchanged"]) {
+        const repo = makeRepo(join(tempDir("git-flag"), "shop-api"), { "lib/price.js": "export const vat = 0.2;\n", "readme.md": "# shop\n" });
+        testGit(repo, "update-index", flag, "lib/price.js");
+        assert.equal(gitState(repo).clean, false, flag);
+        assert.deepEqual(hiddenFiles(join(repo, "lib")), ["lib/price.js"], `${flag}: named from the top folder`);
+        testGit(repo, "update-index", flag.replace("--", "--no-"), "lib/price.js");
+        assert.deepEqual([gitState(repo).clean, hiddenFiles(repo)], [true, []], `${flag} cleared`);
+    }
+    assert.equal(hiddenFiles(tempDir("git-none")), null);
 });
 
 test("gitState: a node_modules symlink escapes the `node_modules/` ignore rule, and the tree still counts as clean", () => {

@@ -92,7 +92,7 @@ test("flagError: run ignores everything behind the --, which belongs to the job"
 
 test("FLAGS: lists the subcommands the usage text names", () => {
     assert.deepEqual(Object.keys(FLAGS), [
-        "run", "status", "passed", "history", "flaky", "reasons", "setup", "integrate", "discard", "worktrees",
+        "run", "status", "passed", "history", "flaky", "reasons", "security", "release", "releases", "setup", "integrate", "discard", "worktrees",
     ]);
     for (const name of Object.keys(FLAGS)) assert.match(USAGE, new RegExp(`^  dotime-queue ${name}\\b`, "m"), name);
 });

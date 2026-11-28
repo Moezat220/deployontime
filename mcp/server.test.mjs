@@ -112,7 +112,7 @@ test("handshake: initialize answers with the client's version or the newest it s
     assert.equal((await server.request("initialize", { protocolVersion: "2099-01-01" })).result.protocolVersion, "2025-11-25");
     assert.equal((await server.request("initialize", {})).error.code, -32602);
     const list = await server.request("tools/list");
-    assert.equal(list.result.tools.length, 5);
+    assert.equal(list.result.tools.length, 6);
     assert.equal((await server.close()).code, 0);
 });
 
@@ -120,7 +120,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const box = sandbox();
     const server = startServer(box);
     const plain = await server.request("tools/list");
-    assert.equal(plain.result.tools.length, 5);
+    assert.equal(plain.result.tools.length, 6);
     assert.equal(plain.result.resultType, undefined);
     const discover = await server.request("server/discover", { _meta: MODERN_META });
     assert.deepEqual(discover.result.supportedVersions, ["2026-07-28", "2025-11-25"]);
@@ -131,7 +131,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const modern = await server.request("tools/list", { _meta: MODERN_META });
     assert.equal(modern.result.resultType, "complete");
     assert.equal(modern.result.cacheScope, "public");
-    assert.equal(modern.result.tools.length, 5);
+    assert.equal(modern.result.tools.length, 6);
     const status = await server.call("queue_status", {}, MODERN_META);
     assert.equal(status.resultType, "complete");
     assert.equal(status.isError, false);
@@ -148,11 +148,11 @@ test("no handshake: a request that names its version in _meta is served stateles
     await server.close();
 });
 
-test("tools/list: the five tools in a fixed order, each with a strict object schema", async () => {
+test("tools/list: the six tools in a fixed order, each with a strict object schema", async () => {
     const box = sandbox();
     const server = startServer(box);
     const { tools } = (await server.request("tools/list")).result;
-    assert.deepEqual(tools.map((t) => t.name), ["queue_status", "queue_passed", "queue_history", "queue_run", "queue_job"]);
+    assert.deepEqual(tools.map((t) => t.name), ["queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_job"]);
     for (const tool of tools) {
         assert.equal(tool.inputSchema.type, "object", tool.name);
         assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
@@ -162,7 +162,7 @@ test("tools/list: the five tools in a fixed order, each with a strict object sch
     const byName = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema]));
     assert.deepEqual(byName.queue_run.required, ["label", "command"]);
     assert.deepEqual(byName.queue_run.properties.command.items, { type: "string", maxLength: 32768 });
-    assert.deepEqual(byName.queue_run.properties.kind.enum, ["test", "lint", "build", "deploy", "debug", "other"]);
+    assert.deepEqual(byName.queue_run.properties.kind.enum, ["test", "lint", "build", "deploy", "security", "debug", "other"]);
     const runArgs = ["label", "command", "cwd", "kind", "maxRunMin", "noSkip", "afterFix", "isolate", "rerunIfLost"];
     assert.deepEqual(Object.keys(byName.queue_run.properties), runArgs);
     assert.equal(byName.queue_run.properties.isolate.type, "boolean");
@@ -419,7 +419,7 @@ test("argument checks: every bad argument is a tool error that says what is wron
         ["queue_run", { ...run, cwd: "shop" }, /cwd must be an absolute path/],
         ["queue_run", { ...run, cwd: join(box.repo, "missing") }, /cwd does not exist/],
         ["queue_run", { ...run, cwd: file }, /cwd is not a folder/],
-        ["queue_run", { ...run, kind: "fast" }, /kind must be one of test, lint, build, deploy, debug, other/],
+        ["queue_run", { ...run, kind: "fast" }, /kind must be one of test, lint, build, deploy, security, debug, other/],
         ["queue_run", { ...run, maxRunMin: 0 }, /maxRunMin must be above 0/],
         ["queue_run", { ...run, maxRunMin: "5" }, /maxRunMin must be a number/],
         ["queue_run", { ...run, noSkip: "yes" }, /noSkip must be a boolean/],
@@ -575,6 +575,23 @@ test("tasks: queue_run with the tasks extension answers with a task, and tasks/g
     const job = await server.call("queue_job", { jobId: created.taskId });
     assert.deepEqual(done.result.content, job.content);
     assert.equal(done.lastUpdatedAt, job.structuredContent.endedAt);
+    await server.close();
+});
+
+test("tasks: queue_security with the tasks extension answers with a task, completed with its exit code and counts", async () => {
+    const box = sandbox();
+    // No gitleaks on this PATH: the check cannot run, which is exit 4, not a pass.
+    const server = startServer(box, { env: { ...box.env, PATH: [dirname(NODE), "/usr/bin", "/bin"].join(":") } });
+    const created = await server.call("queue_security", { cwd: box.repo, offline: true }, TASKS_META);
+    assert.equal(created.resultType, "task", JSON.stringify(created));
+    const pidFile = jobFiles(jobsFolder(box), created.taskId).pid;
+    await until(() => existsSync(pidFile));
+    track(JSON.parse(readFileSync(pidFile, "utf8")).runnerPid, { group: true });
+    const done = await taskUntil(server, created.taskId);
+    assert.deepEqual([done.status, done.result.isError, done.result.structuredContent.exitCode], ["completed", true, 4]);
+    assert.deepEqual(done.result.structuredContent.reason, { class: "not-checked" });
+    assert.deepEqual(done.result.structuredContent.security.notChecked, ["secrets"]);
+    assert.match(done.result.structuredContent.tail, /^security: secrets: not checked; gitleaks was not found on PATH$/m);
     await server.close();
 });
 

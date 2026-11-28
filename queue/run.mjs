@@ -28,7 +28,7 @@ import { isFailure } from "./reasons.mjs";
 import {
     addWait, append, cmdString, isFailedRun, jobEnd, parseLines, readLines, record, SKIPPABLE_KINDS, skipStamp,
 } from "./journal.mjs";
-import { alsoBuilds, cmdStem, kindOf } from "./kinds.mjs";
+import { alsoBuilds, cmdStem, kindOf, UNSTAMPED_KINDS } from "./kinds.mjs";
 import { decideLimit, kindStats, stemStats } from "./limits.mjs";
 import { addNotice as storeNotice, doneAlert, longRunAlert } from "./notices.mjs";
 import {
@@ -36,6 +36,7 @@ import {
 } from "./nested.mjs";
 import { killTree, signalGroup } from "./proctree.mjs";
 import { folderProject, jobProject } from "./project.mjs";
+import { hasSecret, redactedCommand } from "./redact.mjs";
 import { capacityOf } from "./settings.mjs";
 import { addNested, enqueue, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
 import { afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
@@ -67,7 +68,9 @@ export function planJob(request, settings, journalRows) {
     const stemRuns = stemStats(journalRows, { ...window, stem });
     const limit = decideLimit({ maxRun, kind, stats, stem: stemRuns, priority }, limits);
     const check = { label, cmd: command, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt };
-    const verdict = failStop(journalRows, check, limits, tz);
+    // A security scan can find something new on the same code tomorrow, and a release depends on the live target, so
+    // their failures never stop the next one.
+    const verdict = UNSTAMPED_KINDS.includes(kind) ? { refuse: false } : failStop(journalRows, check, limits, tz);
     const details = {
         kind,
         ...(stem ? { stem } : {}),
@@ -277,7 +280,9 @@ export async function waitForPlace(job, deps) {
  *  timer, later(ms, fn) a short one, each returning a function that cancels it, kill(pid, signal) sends a signal,
  *  addNotice(key, entry, file) stores a notice, gitState(cwd) reads the commit, and signals is the process whose INT,
  *  TERM, HUP and exit events are watched. Every handler and timer it adds is removed at the end. A run limit whose last
- *  KILL is refused is reported, and journalled with stopFailed, as a stop that failed. */
+ *  KILL is refused is reported, and journalled with stopFailed, as a stop that failed. job.extraEnv, when given, is
+ *  added to the job's environment, and job.endFields({ exit, outcome }), when given, gives fields for the journal line
+ *  of a job that ran and ended, which win over the reason worked out here. */
 export function runJob(job, slot, deps) {
     const { pid, label, project, limit, settings, files, tz, journal } = job;
     const killGraceMs = settings.limits.killGraceMs;
@@ -300,7 +305,9 @@ export function runJob(job, slot, deps) {
     // File descriptor 3 is a pipe on which the wrapper reports a command that could not be started. Whether the
     // job inherits it depends on the system, so the run ends when the wrapper exits and not when the pipe closes.
     const stdio = ["inherit", "inherit", "inherit", "pipe"];
-    const env = { ...process.env, [JOB_MARKER]: job.slotMarker ?? markerOf(slot), [PARENT_MARKER]: markerOf(slot) };
+    const env = {
+        ...process.env, ...job.extraEnv, [JOB_MARKER]: job.slotMarker ?? markerOf(slot), [PARENT_MARKER]: markerOf(slot),
+    };
     // Only this job's own --no-skip, or the one it was handed as a nested run, reaches the runs nested in it.
     delete env[NO_SKIP_MARKER];
     if (job.noSkip) env[NO_SKIP_MARKER] = "1";
@@ -414,7 +421,7 @@ export function runJob(job, slot, deps) {
         const stoppedAt = new Date(receivedAt ?? deps.now()).toISOString();
         const stopped = how.signal ? { signal: how.signal, stoppedAt } : {};
         const reason = viaNested(reasonOf(how, ended), { pid, startedAt, journalFile: files.journal });
-        journal.finish(how.outcome, exit, { ...stamps(), ...stopped, ...reason });
+        journal.finish(how.outcome, exit, { ...stamps(), ...stopped, ...reason, ...ownFields(job, exit, how.outcome) });
         if (how.signal) {
             say(`stopped: signal ${how.signal}, ${minutesSince(startedAt, deps.now())} min run, `
                 + "journalled as stopped and not as failed");
@@ -428,6 +435,12 @@ export function runJob(job, slot, deps) {
         end(EXIT.noStart);
     });
     return result;
+}
+
+/** The fields job.endFields({ exit, outcome }) adds to the journal line of a job that ran and ended, or {} without
+ *  it; one that throws adds none. */
+function ownFields(job, exit, outcome) {
+    try { return job.endFields?.({ exit, outcome }) ?? {}; } catch { return {}; }
 }
 
 /** The reason field of a job that ran and ended: { reason } for a failure or a stop, {} for a pass. how: from
@@ -519,7 +532,8 @@ export function jobFolder(ctx, deps) {
     }
 }
 
-/** Runs `dotime-queue run <args>` and resolves with its exit code. ctx: { settings, files, tz, cwd, runIn, capacity };
+/** Runs `dotime-queue run <args>` and resolves with its exit code. ctx: { settings, files, tz, cwd, runIn, capacity,
+ *  jobEnv, endFields }, where jobEnv and endFields are handed to runJob as extraEnv and endFields;
  *  capacity is the plan of capacityPlan(), capacityOf(settings) when not given; without
  *  cwd the current folder is read, and only after the arguments were found valid, so a usage error is reported the
  *  same way in a folder that was removed; runIn, when given, is the folder the command starts in, when that is not
@@ -536,7 +550,8 @@ export function jobFolder(ctx, deps) {
  *  leaves none, and the command runs there. The check stays the one of the folder the run was started in, so the
  *  repeated-failure stop and the flaky flag see isolated runs as runs of that folder. A run that the schedule tick started
  *  (see tick.mjs) finds its job id in deps.env and keeps it as `scheduled` in its journal line; nothing else about it
- *  differs. */
+ *  differs. With ctx.redact, as a release gives its steps, the command is journalled with its secret values hidden
+ *  (see redact.mjs), and a command that has one is never skipped. */
 export async function runCommand(args, ctx, deps) {
     const { settings, files, tz } = ctx;
     const { say, signals } = deps;
@@ -560,7 +575,8 @@ export async function runCommand(args, ctx, deps) {
     const { label, cmd, priority, maxWait, maxRun, afterFix } = parsed;
     const queuedAt = deps.now();
     const folder = folderProject(cwd);
-    const command = cmdString(cmd);
+    // A step of a release keeps its command with the secret values hidden, in the journal and the slot file alike.
+    const command = ctx.redact ? redactedCommand(cmd) : cmdString(cmd);
     const project = jobProject({ label, project: folder, cwd });
     const before = deps.gitState(cwd);
     const print = fingerprint(cwd, cmd, settings.outputDirs);
@@ -592,7 +608,8 @@ export async function runCommand(args, ctx, deps) {
         return EXIT.refused;
     }
     // --no-skip on the outer job reaches every run nested in it.
-    const noSkip = parsed.noSkip || (!!outer && deps.env?.[NO_SKIP_MARKER] === "1");
+    // A command with a hidden value is never skipped: the journal does not keep the value a stamp would be compared on.
+    const noSkip = parsed.noSkip || (!!outer && deps.env?.[NO_SKIP_MARKER] === "1") || (!!ctx.redact && hasSecret(cmd));
     const skipCheck = { kind: plan.kind, kindGiven: parsed.kind !== undefined, label, command };
     const where = { cwd, fingerprint: print, folderProject: folder, commit: before };
     // An isolated run changes files, so a pass before it says nothing about it.
@@ -622,6 +639,8 @@ export async function runCommand(args, ctx, deps) {
         noSkip: noSkip || !canSkip(skipCheck),
         ...(ctx.runIn ? { runIn: ctx.runIn } : {}),
         ...(ctx.capacity ? { capacity: ctx.capacity } : {}),
+        ...(ctx.jobEnv ? { extraEnv: ctx.jobEnv } : {}),
+        ...(ctx.endFields ? { endFields: ctx.endFields } : {}),
     };
     let made = null;
     if (isolated) {

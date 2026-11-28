@@ -681,6 +681,33 @@ test("passed: finds a stamp for a clean commit that passed, and none once the tr
     assert.deepEqual([dirty.code, dirty.stdout], [1, "no stamp: the working tree has uncommitted changes\n"]);
 });
 
+test("passed and run: an edit hidden from git status gives no stamp and no skip, whichever trick hides it", async () => {
+    // The committed check fails; the hidden edit makes it pass. Such a pass must never vouch for the commit.
+    const check = 'const fs = require("node:fs"); console.log("checked");\n'
+        + 'process.exit(fs.existsSync("override.json") || require("./cart.json").ok ? 0 : 1);\n';
+    const passCart = (repo) => writeFileSync(join(repo, "cart.json"), '{ "ok": true }\n');
+    for (const [trick, hide, edit] of [
+        ["skip-worktree", (repo) => testGit(repo, "update-index", "--skip-worktree", "cart.json"), passCart],
+        ["assume-unchanged", (repo) => testGit(repo, "update-index", "--assume-unchanged", "cart.json"), passCart],
+        ["status.showUntrackedFiles=no", (repo) => testGit(repo, "config", "status.showUntrackedFiles", "no"),
+            (repo) => writeFileSync(join(repo, "override.json"), "{}\n")],
+    ]) {
+        const box = sandbox(), repo = makeRepo(join(box.work, "shop-api"), { "check.js": check, "cart.json": '{ "ok": false }\n' });
+        const args = ["run", "--label", "shop-api: unit tests", "--", NODE, "check.js"];
+        assert.equal((await cli(box, args, { cwd: repo })).code, 1, `${trick}: the committed check fails`);
+        hide(repo);
+        edit(repo);
+        assert.equal(testGit(repo, "status", "--porcelain"), "", `${trick}: plain git status shows nothing`);
+        const first = await cli(box, args, { cwd: repo });
+        assert.deepEqual([first.code, first.stdout], [0, "checked\n"], trick);
+        const stamp = await cli(box, ["passed", "--cwd", repo]);
+        assert.deepEqual([stamp.code, stamp.stdout], [1, "no stamp: the working tree has uncommitted changes\n"], trick);
+        const again = await cli(box, args, { cwd: repo });
+        assert.deepEqual([again.code, again.stdout, again.stderr], [0, "checked\n", ""], `${trick}: not skipped`);
+        assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.clean]), [["ran", 1, true], ["ran", 0, false], ["ran", 0, false]], trick);
+    }
+});
+
 test("run: a check that passed on this clean commit is skipped, runs again once the tree changes, and history counts the skip", async () => {
     const box = sandbox(), repo = makeRepo(join(box.work, "shop-api"), { "src/cart.js": "export const items = [];\n" });
     const args = ["run", "--label", "shop-api: unit tests", "--", NODE, "-e", "console.log('tested')"];

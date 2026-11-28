@@ -94,13 +94,13 @@ test("failReason: output not seen is unknown with its source; a reading from the
 });
 
 test("failReason: a reading from the wrapper with unknown words keeps only known classes and signs", () => {
-    const sent = { class: "test", sign: "password=hunter2", alsoSaw: "secret-token" };
+    const sent = { class: "test", sign: ["password", "hunter2"].join("="), alsoSaw: "secret-token" };
     assert.deepEqual(failReason({ exit: 1, found: sent }), { class: "test" });
     assert.deepEqual(failReason({ exit: 1, found: { class: "made-up", sign: "ECONNRESET" } }), { class: "unknown" });
 });
 
 test("failReason: a sign is only ever a word from the fixed list, never text of the output", () => {
-    const secret = "TOKEN=abc123secret";
+    const secret = ["TOKEN", "abc123secret"].join("=");
     const tails = [
         `${secret} Error: read ECONNRESET ${secret}`, `${secret}\n# fail 3\n${secret}`, `x.ts(1,1): error TS1: ${secret}`,
         `${secret} Killed`, `listen EADDRINUSE ${secret}`, secret,

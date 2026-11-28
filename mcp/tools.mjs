@@ -15,6 +15,7 @@ import { readHealth } from "../queue/health.mjs";
 import { cmdString, findStamp, historyWindow, isFailedRun, lineProject, parseLines, readLines } from "../queue/journal.mjs";
 import { isLost, LOST_TEXT } from "../queue/lost.mjs";
 import { folderProject } from "../queue/project.mjs";
+import { checkFolder, FAIL_ON_LEVELS, securityLabel, securityWords } from "../queue/security.mjs";
 import { snapshot } from "../queue/slots.mjs";
 import {
     activeJobs, claimRerun, createJob, JOB_ID_RE, jobFiles, jobIds, jobsDir, KEEP_DAYS, newJobId, pruneJobs, readJob, runnerActive, sameProcess,
@@ -22,7 +23,7 @@ import {
 } from "./jobs.mjs";
 
 const RUNNER = fileURLToPath(new URL("./runner.mjs", import.meta.url));
-export const KINDS = Object.freeze(["test", "lint", "build", "deploy", "debug", "other"]);
+export const KINDS = Object.freeze(["test", "lint", "build", "deploy", "security", "debug", "other"]);
 // A usage error is the one end of dotime-queue run that writes no journal line (see queue/README.md, Exit codes).
 const USAGE_EXIT = 2;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -107,6 +108,34 @@ export const TOOLS = Object.freeze([
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     {
+        name: "queue_security",
+        title: "Secret and dependency check through the queue",
+        description: "Starts `dotime-queue security` in a git checkout as one queue job and returns at once with a job "
+            + "id; poll queue_job for its state and result. gitleaks scans the commits, the staged and unstaged "
+            + "changes and the new files for secrets; npm audit (package-lock.json) or osv-scanner (other lockfiles at the top folder) "
+            + "checks the dependencies, which sends the package list to the registry or to the OSV service unless "
+            + "offline is true. Exit 0: nothing found; 1: findings; 4: no findings, but a check could not run, which "
+            + "is not a pass. It is never skipped and never gives a pass stamp. Only rule ids, files, lines, short "
+            + "commits, packages and severities are reported, never a secret.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                cwd: cwdProperty("inside the git checkout to check"),
+                base: text("string", "For day-to-day runs: scan only the commits <base>..HEAD for secrets, such as \"main\", "
+                    + "and check the dependencies only when a lockfile or manifest changed since it (a skip is said in the "
+                    + "output). Default: the whole history.", { minLength: 1, maxLength: 200 }),
+                full: text("boolean", "The full check even with base: the whole history and every lockfile, as for a "
+                    + "release. Default: false."),
+                failOn: text("string", "The lowest advisory severity that counts as a finding. Default: high.", { enum: [...FAIL_ON_LEVELS] }),
+                offline: text("boolean", "Check no dependencies, so nothing is sent over the network; they count as not checked."),
+                wait: text("integer", "Minutes to wait for a slot before giving up (exit 75); 0 waits without limit. Default: the "
+                    + "queue's maxWaitMin.", { minimum: 0, maximum: 10080 }),
+            },
+            additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    {
         name: "queue_job",
         title: "Job state",
         description: "The state of a job started with queue_run: starting, waiting, running, finished or lost (its "
@@ -115,8 +144,9 @@ export const TOOLS = Object.freeze([
             + "journal (ran, skipped, refused, timed-out, gave-up, left, stopped, could-not-start). flaky is null, or "
             + "for a failed or refused run of a check that also passed on the same clean commit, the counts and a note. "
             + "A failed, timed-out or stopped run carries reason, the class of the failure from the queue journal "
-            + "(run-limit, signal, port, network, disk, files, memory, test, build or unknown). Also the "
-            + "last lines of its output.",
+            + "(run-limit, signal, port, network, disk, files, memory, test, build, security, not-checked or unknown). "
+            + "A job of queue_security also carries security: the counts of secrets and of advisories by severity, the "
+            + "checks that could not run, and the tool versions; never a secret. Also the last lines of its output.",
         inputSchema: {
             type: "object",
             properties: {
@@ -254,6 +284,44 @@ function queueRun(args, ctx) {
         fail("afterFix must be one line of text");
     }
     const cwd = folderOf(args.cwd, ctx);
+    const request = {
+        label, command: args.command, cwd,
+        queueArgs: queueArgs({ ...args, label, afterFix: args.afterFix?.trim() }),
+        ...(args.kind ? { kind: args.kind } : {}),
+        ...(args.maxRunMin !== undefined ? { maxRunMin: args.maxRunMin } : {}),
+        ...(args.noSkip ? { noSkip: true } : {}),
+        ...(args.afterFix !== undefined ? { afterFix: args.afterFix.trim() } : {}),
+        ...(args.isolate ? { isolate: true } : {}),
+        ...(args.rerunIfLost ? { rerunIfLost: true } : {}),
+    };
+    const id = startJob(request, ctx);
+    const lines = [
+        `started job ${id}: "${label}", command ${cmdString(args.command)}, in ${cwd}`,
+        "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and output",
+    ];
+    return result(lines, { jobId: id, state: "starting", label, command: args.command, cwd });
+}
+
+/** Starts `dotime-queue security` for the request, through the same runner as queue_run: the folder and base are
+ *  checked here by the same function the command uses, so a bad one is an argument error at once. */
+function queueSecurity(args, ctx) {
+    const cwd = folderOf(args.cwd, ctx);
+    const checked = checkFolder(cwd, args.base);
+    if (checked.error) fail(checked.error.replace(/^security: /, ""));
+    const label = securityLabel(cwd);
+    const words = securityWords({ label, base: args.base, failOn: args.failOn, offline: args.offline, full: args.full, maxWait: args.wait });
+    const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: "security" };
+    const id = startJob(request, ctx);
+    const lines = [
+        `started job ${id}: "${label}", the secret and dependency check, in ${cwd}`,
+        "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and result",
+    ];
+    return result(lines, { jobId: id, state: "starting", label, command: request.command, cwd });
+}
+
+/** Stores a new job's request and starts its runner; returns the job id. A refusal when mcpMaxJobs jobs started here
+ *  are still waiting or running. */
+function startJob(fields, ctx) {
     const dir = jobsDir(ctx.files.home);
     pruneJobs(dir, { check: ctx.sameProcess });
     const max = ctx.settings.mcpMaxJobs;
@@ -263,23 +331,10 @@ function queueRun(args, ctx) {
             + `${max}; wait until one has finished (see queue_job and queue_status), then start this one again`);
     }
     const id = newJobId();
-    const request = {
-        v: 1, id, label, command: args.command, cwd, createdAt: Date.now(),
-        queueArgs: queueArgs({ ...args, label, afterFix: args.afterFix?.trim() }),
-        ...(args.kind ? { kind: args.kind } : {}),
-        ...(args.maxRunMin !== undefined ? { maxRunMin: args.maxRunMin } : {}),
-        ...(args.noSkip ? { noSkip: true } : {}),
-        ...(args.afterFix !== undefined ? { afterFix: args.afterFix.trim() } : {}),
-        ...(args.isolate ? { isolate: true } : {}),
-        ...(args.rerunIfLost ? { rerunIfLost: true } : {}),
-    };
-    createJob(dir, id, request);
+    const { label, command, cwd, ...rest } = fields;
+    createJob(dir, id, { v: 1, id, label, command, cwd, createdAt: Date.now(), ...rest });
     ctx.startRunner(dir, id, cwd, ctx.files.home);
-    const lines = [
-        `started job ${id}: "${label}", command ${cmdString(args.command)}, in ${cwd}`,
-        "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and output",
-    ];
-    return result(lines, { jobId: id, state: "starting", label, command: args.command, cwd });
+    return id;
 }
 
 /** Starts the runner of a job detached: in a session and process group of its own, with no tie to this process's
@@ -430,12 +485,14 @@ function queueJob(args, ctx) {
             ...(job.exit.error ? { error: job.exit.error } : {}),
             ...(row?.stamp ? { stamp: row.stamp } : {}),
             ...(row?.reason ? { reason: row.reason } : {}),
+            ...(row?.security ? { security: row.security } : {}),
             flaky,
         });
         head += `, exit ${job.exit.exit ?? "none"}${job.exit.signal ? ` (signal ${job.exit.signal})` : ""}`;
         head += `, outcome ${outcome ?? "unknown (no journal line found)"}`;
         if (job.exit.error) head += `; ${job.exit.error}`;
         if (flaky) head += `; ${flaky.note}`;
+        if (row?.security) head += `; ${securityText(row.security)}`;
     }
     const count = args.tailLines ?? 40;
     const tail = tailLines(job.files.log, count);
@@ -445,8 +502,19 @@ function queueJob(args, ctx) {
     return result(lines, info);
 }
 
+/** One clause on the security counts of a journal line: counts and names only. */
+export function securityText(s) {
+    const deps = Object.entries(s.dependencies ?? {}).map(([level, n]) => `${level} ${n}`).join(", ");
+    const missing = s.notChecked?.length ? `, not checked: ${s.notChecked.join(" and ")}` : "";
+    const skipped = s.skipped?.length ? `, skipped: ${s.skipped.join(" and ")}` : "";
+    const review = s.review ? `, review ${s.review}` : "";
+    const nested = s.nestedRepos ? `, nested repositories not scanned ${s.nestedRepos}` : "";
+    return `security: secrets ${s.secrets}, advisories ${deps}${missing}${skipped}${review}${nested}`;
+}
+
 const HANDLERS = {
-    queue_status: queueStatus, queue_passed: queuePassed, queue_history: queueHistory, queue_run: queueRun, queue_job: queueJob,
+    queue_status: queueStatus, queue_passed: queuePassed, queue_history: queueHistory, queue_run: queueRun,
+    queue_security: queueSecurity, queue_job: queueJob,
 };
 
 /** The deps a real server hands to the tools, on top of the settings, files and zone read for each call. */

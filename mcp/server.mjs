@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The dotime-mcp command: an MCP server on standard input and output that offers the machine queue as tools
-// (queue_status, queue_passed, queue_history, queue_run, queue_job). It is JSON-RPC 2.0, one message per line, written
+// (queue_status, queue_passed, queue_history, queue_run, queue_security, queue_job). It is JSON-RPC 2.0, one message per line, written
 // by hand with no SDK. It serves both kinds of MCP client:
 // - revision 2026-07-28, which has no handshake: every request names its protocol version in
 //   _meta["io.modelcontextprotocol/protocolVersion"], and server/discover lists the versions this server supports;
@@ -101,7 +101,7 @@ export function createServer({ context, log = () => {} }) {
             const out = callTool(params.name, args, ctx);
             if (!out) return { error: `Unknown tool: ${short(params.name)}` };
             // A job that started becomes a task for a client that asked for one; a refusal stays a plain result.
-            if (modern && params.name === "queue_run" && !out.isError && wantsTasks(params)) {
+            if (modern && ["queue_run", "queue_security"].includes(params.name) && !out.isError && wantsTasks(params)) {
                 return { result: createdTask(out.structuredContent.jobId, ctx) };
             }
             return { result: out };

@@ -208,6 +208,7 @@ folder the server starts in, and its jobs are handed that absolute path.
 | `queue_passed` | `match`, `cwd` | The stamp or no-stamp line of `dotime-queue passed`, with `stamp` as `true` or `false` |
 | `queue_history` | `days` (1 to 365, default 7) | The lines of `dotime-queue history` |
 | `queue_run` | `label`, `command` (a list of words), `cwd`, `kind`, `maxRunMin`, `noSkip`, `afterFix`, `isolate`, `rerunIfLost` | Starts `dotime-queue run` in the background and returns a job id at once |
+| `queue_security` | `cwd`, `base`, `full`, `failOn` (`low`, `moderate`, `high` or `critical`), `offline`, `wait` (minutes in line, 0 for no limit) | Starts [`dotime-queue security`](queue/README.md#security) in the background and returns a job id at once; `queue_job` then gives its exit code (0, 1 for findings, 4 for not checked) and `security`, the counts only, never a secret |
 | `queue_job` | `jobId`, `tailLines` (0 to 500, default 40) | `starting`, `waiting`, `running`, `finished` or `lost`; for a lost job `lostAt` (when the journal recorded it) and `rerunAs` (the job that started it again, or null); for a finished job its exit code and outcome (`ran`, `skipped`, `refused`, `timed-out`, `gave-up` and the others), `flaky` (null, or the counts and note for a failed or refused run of a flaky check), `reason` (the class of a failed, timed-out or stopped run), and the last lines of its output |
 
 `cwd` is an absolute path to an existing folder; without it, the folder the server was started in is used. The label
@@ -224,10 +225,11 @@ revision 2026-07-28 (no handshake: each request names its version in `_meta`, an
 versions) and 2025-11-25 and earlier (opened with `initialize`).
 
 A client with the MCP tasks extension (`io.modelcontextprotocol/tasks`, revision 2026-07-28), such as Claude Code,
-gets the result without polling. It asks for the extension in its request, and `queue_run` then answers with a task
-whose id is the job id. The client polls `tasks/get` itself and hands the agent the result once the job has finished:
-the same text and fields as `queue_job`, marked as an error unless the job passed or was skipped. `tasks/cancel`
-takes a waiting job out of the line or stops a running one, as a signal to `dotime-queue run` does.
+gets the result without polling. It asks for the extension in its request, and `queue_run` or `queue_security` then
+answers with a task whose id is the job id. The client polls `tasks/get` itself and hands the agent the result once
+the job has finished: the same text and fields as `queue_job`, marked as an error unless the job passed or was
+skipped. `tasks/cancel` takes a waiting job out of the line or stops a running one, as a signal to `dotime-queue run`
+does.
 
 A job cut off by a restart or a dead queue process is [journalled as `lost`](queue/README.md#cut-off-runs); its task
 answers `failed` with `the run was cut off: the machine restarted or the queue process died; nothing ran to the end`

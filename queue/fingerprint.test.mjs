@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isolateProcess, makeRepo, tempDir } from "./testkit.mjs";
+import { git as testGit, isolateProcess, makeRepo, tempDir } from "./testkit.mjs";
 
 isolateProcess("fingerprint");
 const { fingerprint: fingerprintIn, UNTRACKED } = await import("./fingerprint.mjs");
@@ -23,6 +23,22 @@ test("fingerprint: stable while nothing changes, different after an edit to trac
     const added = fingerprint(repo, ["pnpm", "test"]);
     write(repo, "src/cart.test.js", "// second draft\n");
     assert.equal(new Set([start, edited, added, fingerprint(repo, ["pnpm", "test"])]).size, 4);
+});
+
+test("fingerprint: moves with an edit hidden by skip-worktree, assume-unchanged or status.showUntrackedFiles=no", () => {
+    for (const [trick, hide, name] of [
+        ["skip-worktree", (repo) => testGit(repo, "update-index", "--skip-worktree", "src/cart.js"), "src/cart.js"],
+        ["assume-unchanged", (repo) => testGit(repo, "update-index", "--assume-unchanged", "src/cart.js"), "src/cart.js"],
+        ["status.showUntrackedFiles=no", (repo) => testGit(repo, "config", "status.showUntrackedFiles", "no"), "src/extra.js"],
+    ]) {
+        const repo = makeRepo(join(tempDir("fp-hide"), "shop-api"), { "src/cart.js": "export const items = [];\n" });
+        hide(repo);
+        const before = fingerprint(repo, ["pnpm", "test"]);
+        write(repo, name, "export const items = [1];\n");
+        const first = fingerprint(repo, ["pnpm", "test"]);
+        write(repo, name, "export const items = [2];\n");
+        assert.equal(new Set([before, first, fingerprint(repo, ["pnpm", "test"])]).size, 3, trick);
+    }
 });
 
 test("fingerprint: output folders and binary files do not count as code", () => {

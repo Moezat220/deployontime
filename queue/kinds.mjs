@@ -5,13 +5,20 @@ import { labelTask } from "./project.mjs";
 
 /** The label a job gets when --label is missing. The repeated-failure stop never takes two such jobs for one check. */
 export const UNLABELLED = "unnamed";
+/** The kind of the one queue job that holds a whole `release` (see release.mjs). */
+export const RELEASE_KIND = "release";
+/** Kinds whose result says nothing lasting about the code: a scan can find something new on the same commit tomorrow,
+ *  and a release depends on the live target. Their runs never give a pass stamp, never count as flaky, and their
+ *  failures never trip the repeated-failure stop. */
+export const UNSTAMPED_KINDS = Object.freeze(["security", RELEASE_KIND]);
 
 const DEBUG_WORDS = "debug|repro|bisect|probe";
 export const DEBUG_LABEL_RE = new RegExp(`\\b(${DEBUG_WORDS})\\b|\\?`, "i");
 // In a command the word must not be followed by "=", so setting a DEBUG variable does not make a debug job.
 export const DEBUG_CMD_RE = new RegExp(`\\b(${DEBUG_WORDS})\\b(?!=)`, "i");
 
-// Ordered from heaviest to lightest; the first match wins.
+// Ordered from heaviest to lightest; the first match wins. The kind security is never read from words: only
+// `dotime-queue security` and a given --kind set it.
 export const KINDS = [
     ["deploy", /\b(deploy|release|publish)\b/i],
     ["test", TEST_KIND_RE],

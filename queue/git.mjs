@@ -1,6 +1,7 @@
 // The queue's own git calls. They only look at a repository: no index lock is taken, and no watcher program named
 // in a repository's settings is started. Every call has a time limit, and a call that fails answers null.
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 /** The environment for the queue's git calls. GIT_OPTIONAL_LOCKS=0: the index lock is never taken, so an agent's
@@ -34,11 +35,31 @@ export function porcelainClean(status) {
     return String(status).split("\n").filter(Boolean).every((entry) => /^\?\? (.*\/)?node_modules$/.test(entry));
 }
 
-/** Returns { head, clean }, each null when git has no answer. */
+/** The `git status --porcelain` call of the queue. A repository's own settings cannot hide a change from it: new files
+ *  are listed whatever status.showUntrackedFiles says, and a changed submodule whatever its ignore setting says. */
+export const STATUS_ARGS = ["-c", "status.showUntrackedFiles=normal", "status", "--porcelain", "--untracked-files=normal",
+    "--ignore-submodules=none"];
+
+/** The tag `git ls-files -v` gives a tracked file git is told not to look at: S for skip-worktree, a lower-case
+ *  letter for assume-unchanged. */
+export const HIDDEN_TAG_RE = /^([a-z]|S) /;
+
+/** The tracked files git is told not to look at: marked skip-worktree (tag S in `git ls-files -v`) or assume-unchanged
+ *  (a lower-case tag). git status and git diff show no edit of such a file, so the queue counts each one as a change.
+ *  Names are from the top folder, sorted; null when git has no answer. */
+export function hiddenFiles(cwd) {
+    const listed = git(cwd, ["ls-files", "-v", "-z", "--full-name", "--", ":/"], { timeout: 15_000, maxBuffer: 256 * 1024 * 1024 });
+    if (listed === null) return null;
+    return listed.split("\0").filter((entry) => HIDDEN_TAG_RE.test(entry)).map((entry) => entry.slice(2)).sort();
+}
+
+/** Returns { head, clean }, each null when git has no answer. Clean means git status shows no change (see
+ *  STATUS_ARGS) and no tracked file is hidden from it (see hiddenFiles). */
 export function gitState(cwd) {
     const head = git(cwd, ["rev-parse", "HEAD"])?.trim() || null;
-    const status = head ? git(cwd, ["status", "--porcelain"]) : null;
-    return { head, clean: status == null ? null : porcelainClean(status) };
+    const status = head ? git(cwd, STATUS_ARGS) : null;
+    const hidden = status == null ? null : hiddenFiles(cwd);
+    return { head, clean: hidden == null ? null : porcelainClean(status) && hidden.length === 0 };
 }
 
 /** Is the folder inside a git repository? True also for a repository that has no commits yet. */
@@ -58,4 +79,18 @@ export function repoName(cwd) {
  *  git. */
 export function repoTop(cwd) {
     return git(cwd, ["rev-parse", "--show-toplevel"], { timeout: 3000 })?.trim() || null;
+}
+
+/** What names one repository whatever worktree a folder is in: the real path of its common git folder, the same for
+ *  the main worktree and every linked one, or null outside git. A separate clone has a git folder of its own and so is
+ *  another repository. */
+export function repoKey(cwd) {
+    const gitDir = git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 3000 })?.trim();
+    if (!gitDir) return null;
+    try { return realpathSync(gitDir); } catch { return null; }
+}
+
+/** Whether git tracks the file (a path from the folder): it is in the index. */
+export function isTracked(cwd, file) {
+    return git(cwd, ["ls-files", "--error-unmatch", "--", file], { timeout: 3000 }) !== null;
 }
