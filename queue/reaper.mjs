@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
+import { privateState } from "./statedir.mjs";
 import { snapshot } from "./slots.mjs";
 import { idleText, sampleKeepMs, serverIdleVerdict, serverTest } from "./idle.mjs";
 import { LAUNCHER_RE, TEST_RUN_RE } from "./commands.mjs";
@@ -251,12 +252,13 @@ async function main() {
     }
     const dry = process.argv.includes("--dry");
     const now = Date.now();
+    privateState(paths().home);
     const settings = loadSettings();
     const files = paths();
     const stateFile = files.reaperState;
     const state = readJson(stateFile, {});
     // A dry run changes nothing, so it records no lost run either.
-    const { holders, queue } = snapshot({ dirs: files, prune: !dry, lost: !dry });
+    const { holders, queue } = snapshot({ dirs: files, prune: !dry, lost: !dry, graceMs: settings.limits.killGraceMs });
     const { load, cores } = probeLoad();
     const run = await reap({
         rows: parseProcessTable(probeProcessTable()), holders, queue, state, now, dry, settings, tz: timeZone(),

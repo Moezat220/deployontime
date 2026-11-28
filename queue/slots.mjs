@@ -3,13 +3,15 @@
 // claimed with a hard link, which only one process can win. Every file is written under a temporary name and then
 // moved into place, so a reader never meets half a file.
 import { linkSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 import { join } from "node:path";
-import { probeProcessAges } from "./probes.mjs";
+import { probeGroupUsers, probeProcessAges } from "./probes.mjs";
 import { parseElapsed } from "./ps.mjs";
-import { alive, sameTicks } from "./proctree.mjs";
+import { alive, sameProcess, sameTicks } from "./proctree.mjs";
 import { bootId, startMarks, startTicks } from "./linux.mjs";
 import { dropOldTemp, readJson, tempName, writeJsonAtomic } from "./files.mjs";
-import { claimHolder, finishAbandoned, freeBroken, recordLost } from "./lost.mjs";
+import { claimBase, claimHolder, finishAbandoned, freeBroken, GROUP_END, recordLost } from "./lost.mjs";
+import { DEFAULTS } from "./settings.mjs";
 
 // When this process started (wall clock, ms). Its own entries carry it, so a reader can tell this process from a newer
 // one that was given the same pid after it ended without cleaning up.
@@ -29,8 +31,8 @@ const processAges = (pids) => parseElapsed(probeProcessAges(pids));
 const isEntryName = (name) => name.endsWith(".json");
 // dirs: the slots and waitingLine folders, as paths() names them.
 function makeDirs(dirs) {
-    mkdirSync(dirs.slots, { recursive: true });
-    mkdirSync(dirs.waitingLine, { recursive: true });
+    mkdirSync(dirs.slots, { recursive: true, mode: PRIVATE_DIR });
+    mkdirSync(dirs.waitingLine, { recursive: true, mode: PRIVATE_DIR });
 }
 /** True while a process group with this id has a member. */
 export const groupAlive = (pgid) => alive(-pgid);
@@ -65,6 +67,86 @@ function freeHolder(file, data, dirs, now) {
     const won = claimHolder(file, data, dirs.lost);
     if (won) rmSync(won.claim, { force: true });
 }
+/** The rows of `ps -Ao pid=,pgid=,uid=,stat=` text, as { pid, pgid, uid }. A zombie, which has ended and only waits to
+ *  be reaped, is left out, as are lines that do not start with three numbers. */
+export function parseGroupUsers(text) {
+    const rows = [];
+    for (const line of String(text).split("\n")) {
+        const [pid, pgid, uid, stat = ""] = line.trim().split(/\s+/);
+        const row = { pid: Number(pid), pgid: Number(pgid), uid: Number(uid) };
+        if (Object.values(row).every(Number.isInteger) && !stat.startsWith("Z")) rows.push(row);
+    }
+    return rows;
+}
+
+/** The pids of this user's processes still in the process group of a slot holder that is gone, but only while that
+ *  group is provably the one its job ran in; else none. entry: the slot entry, with pgid and leader ({ born, ticks?,
+ *  boot? }, the start of the wrapper that led the group). While a group has a member no new process can be given its
+ *  id, so with the leader gone the members are the job's own. A live process with the leader's pid counts only when
+ *  its start is the leader's (sameProcess, strict); any other is a new process, and a group it leads is a new group
+ *  that is never signalled. deps: { isAlive, ages, now, readTicks, readBoot, readGroup, uid }: readGroup gives the
+ *  rows of parseGroupUsers(), uid is this user's. */
+export function oldGroupMembers(entry, { isAlive, ages, now, readTicks, readBoot, readGroup, uid }) {
+    const pgid = entry?.pgid;
+    if (!holderPid(pgid)) return [];
+    if (isAlive(pgid)) {
+        const leader = entry.leader;
+        if (!leader || !Number.isFinite(leader.born)) return [];
+        const same = sameProcess(pgid, leader.born, { isAlive, ages, now, strict: true, ticks: leader.ticks, boot: leader.boot, readTicks, readBoot });
+        if (!same) return [];
+    }
+    return readGroup().filter((row) => row.pgid === pgid && row.uid === uid && row.pid !== process.pid).map((row) => row.pid);
+}
+
+const signalEach = (pids, signal, kill) => {
+    for (const pid of pids) {
+        try { kill(pid, signal); } catch { /* gone already */ }
+    }
+};
+
+// What `status` shows of a stop under way: { termAt, killAt } once KILL was sent, else { termAt, killDue }, in ms.
+function stopTimes(note, graceMs) {
+    const termAt = Number.isFinite(note.termAt) ? note.termAt : null;
+    if (Number.isFinite(note.killAt)) return { termAt, killAt: note.killAt };
+    return { termAt, killDue: termAt === null ? null : termAt + graceMs };
+}
+
+/** Stops what a slot holder that is gone left in its process group, one step for each look (see snapshot): TERM to
+ *  the members first, KILL once graceMs have passed, and the slot is held until the group is empty. The steps are
+ *  noted in the claims folder under the run's claim name with GROUP_END, created by one finder only. Returns { hold:
+ *  true, stop } while the slot stays held, stop from stopTimes(), else { hold: false } with leftInGroup when something was stopped: { stoppedBy }
+ *  with the last signal sent, or { stoppedBy: null, refused } when members are still there graceMs after KILL. */
+function stopLeftInGroup(data, dirs, now, deps) {
+    const pids = oldGroupMembers(data, deps);
+    const note = join(dirs.lost, `${claimBase(data)}${GROUP_END}`);
+    const seen = readJson(note);
+    if (!pids.length) {
+        if (!seen) return { hold: false };
+        return { hold: false, note, leftInGroup: { stoppedBy: seen.killAt ? "SIGKILL" : "SIGTERM" } };
+    }
+    if (!seen) {
+        try {
+            mkdirSync(dirs.lost, { recursive: true, mode: PRIVATE_DIR });
+            writeFileSync(note, JSON.stringify({ pgid: data.pgid, termAt: now }), { flag: "wx", mode: PRIVATE_FILE });
+        } catch {
+            // Another finder noted it a moment ago, or the note cannot be made.
+            return { hold: true, stop: stopTimes(readJson(note) ?? { termAt: now }, deps.graceMs) };
+        }
+        signalEach(pids, "SIGTERM", deps.kill);
+        return { hold: true, stop: stopTimes({ termAt: now }, deps.graceMs) };
+    }
+    if (!Number.isFinite(seen.killAt)) {
+        if (now - seen.termAt >= deps.graceMs) {
+            try { writeJsonAtomic(note, { ...seen, killAt: now }); } catch { /* the KILL is sent all the same */ }
+            signalEach(pids, "SIGKILL", deps.kill);
+            return { hold: true, stop: stopTimes({ ...seen, killAt: now }, deps.graceMs) };
+        }
+        return { hold: true, stop: stopTimes(seen, deps.graceMs) };
+    }
+    if (now - seen.killAt < deps.graceMs) return { hold: true, stop: stopTimes(seen, deps.graceMs) };
+    return { hold: false, note, leftInGroup: { stoppedBy: null, refused: `KILL did not end pid ${pids.join(", ")} of group ${data.pgid}` } };
+}
+
 const lineOrder = (a, b) => Number(!!b.priority) - Number(!!a.priority) || a.at - b.at || a.pid - b.pid;
 
 /** Returns { holders, queue }: the jobs holding a slot, and the line in start order; each entry carries the path of
@@ -75,14 +157,20 @@ const lineOrder = (a, b) => Number(!!b.priority) - Number(!!a.priority) || a.at 
  *  the slot of a dead job comes free; `status` and other readers change nothing else. The one exception is a slot
  *  whose holder is gone after its command had started: with lost (by default when dirs names the lost and journal
  *  files, as paths() does) its run is recorded as lost, once, and its slot file goes (see lost.mjs). Slot and place
- *  files are freed through the same claim, so an old reading never frees the file of a newer holder. hasGroup: whether
+ *  files are freed through the same claim, so an old reading never frees the file of a newer holder. Before that, what
+ *  such a holder left running in its process group is stopped (stopLeftInGroup): TERM, then KILL graceMs later, and
+ *  the slot stays held, its entry among the holders with stopping and stop (the times of stopTimes), until the group
+ *  is empty; its lost line then gets
+ *  leftInGroup. readGroup, kill and uid are the process table, the signal sender and this user, for tests. hasGroup: whether
  *  a process group still has a member, readTicks the start of a pid in clock ticks and readBoot this boot's id (see
  *  pidReused). An entry
  *  whose pid is not a whole number above 1 names no holder and is freed like one that is gone. */
 export function snapshot({
     dirs, isAlive = alive, ages = processAges, now = Date.now(), prune = false, lost = !!(dirs.lost && dirs.journal), hasGroup = groupAlive,
-    readTicks = startTicks, readBoot = bootId,
+    readTicks = startTicks, readBoot = bootId, readGroup = () => parseGroupUsers(probeGroupUsers()), kill = (pid, signal) => process.kill(pid, signal),
+    graceMs = DEFAULTS.limits.killGraceMs, uid = process.getuid(),
 }) {
+    const groupDeps = { isAlive, ages, now, readTicks, readBoot, readGroup, kill, graceMs, uid };
     if (prune) makeDirs(dirs);
     if (lost) finishAbandoned(dirs, now);
     const liveEntries = (dir) => {
@@ -105,7 +193,15 @@ export function snapshot({
         for (const { file, data, ok } of found) {
             const seconds = ok && Number.isFinite(data.born) ? known.get(data.pid) : undefined;
             if (ok && !pidReused(data, seconds, now, hasGroup, { readTicks, readBoot })) entries.push({ file, ...data });
-            else if (lost && dir === dirs.slots && Number.isFinite(data?.startedAt)) recordLost(file, data, dirs, now);
+            else if (lost && dir === dirs.slots && Number.isFinite(data?.startedAt)) {
+                // What the job left running in its group is stopped first, and its slot held until then.
+                const left = stopLeftInGroup(data, dirs, now, groupDeps);
+                if (left.hold) entries.push({ file, ...data, stopping: true, stop: left.stop });
+                else {
+                    recordLost(file, data, dirs, now, { fields: left.leftInGroup ? { leftInGroup: left.leftInGroup } : undefined });
+                    if (left.note) rmSync(left.note, { force: true });
+                }
+            }
             // A slot and a place are taken again under the same name, so they are freed through a claim.
             else if (prune && (dir === dirs.slots || dir === dirs.places)) freeHolder(file, data, dirs, now);
             else if (prune) rmSync(file, { force: true });
@@ -129,7 +225,7 @@ export function snapshot({
  *  named nested-<pid>.json, and its name without the ending is the marker of the direct parent the run hands its own
  *  job. Returns the file; deleting it removes the note. */
 export function addNested(pid, label, outer, dirs, { waiting = false, now = Date.now() } = {}) {
-    mkdirSync(dirs.nested, { recursive: true });
+    mkdirSync(dirs.nested, { recursive: true, mode: PRIVATE_DIR });
     const file = join(dirs.nested, `nested-${pid}.json`);
     const from = { outer: outer.marker, outerPid: outer.pid, outerBorn: outer.born, ...(outer.slot ? { slot: outer.slot } : {}) };
     writeJsonAtomic(file, { pid, label, ...from, at: now, ...(waiting ? { waiting: true } : {}), ...bornOf(pid) });
@@ -139,11 +235,11 @@ export function addNested(pid, label, outer, dirs, { waiting = false, now = Date
 /** Claims one of the max places under a parent job for a nested run. parent: the key of that job, from placeKey().
  *  Returns the place file, or null when all are taken. releaseSlot() frees it. */
 export function takePlace(pid, label, parent, max, dirs, now = Date.now()) {
-    mkdirSync(dirs.places, { recursive: true });
+    mkdirSync(dirs.places, { recursive: true, mode: PRIVATE_DIR });
     for (let n = 0; n < max; n++) {
         const place = join(dirs.places, `${parent}.${n}.json`);
         const temp = tempName(place);
-        writeFileSync(temp, JSON.stringify({ pid, label, parent, at: now, ...bornOf(pid) }));
+        writeFileSync(temp, JSON.stringify({ pid, label, parent, at: now, ...bornOf(pid) }), { mode: PRIVATE_FILE });
         try {
             linkSync(temp, place);
             return place;
@@ -168,7 +264,7 @@ export function takeSlot(pid, label, max, meta, dirs) {
         const slot = join(dirs.slots, `slot-${n}.json`);
         const temp = tempName(slot);
         const fields = typeof meta === "function" ? meta(n) : meta;
-        writeFileSync(temp, JSON.stringify({ pid, label, at: Date.now(), ...fields, ...bornOf(pid) }));
+        writeFileSync(temp, JSON.stringify({ pid, label, at: Date.now(), ...fields, ...bornOf(pid) }), { mode: PRIVATE_FILE });
         try {
             linkSync(temp, slot);
             return slot;

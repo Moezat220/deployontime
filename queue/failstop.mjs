@@ -2,6 +2,7 @@
 import { clockTime } from "./clock.mjs";
 import { isFailedRun, isStopped, lineProject, parseLines } from "./journal.mjs";
 import { UNLABELLED } from "./kinds.mjs";
+import { commandsDiffer, sameCommand } from "./redact.mjs";
 import { HOUR } from "./units.mjs";
 
 // A run that ended by itself or at its limit; a stopped run says nothing about the code.
@@ -16,10 +17,11 @@ const printOf = (row) => row.fp ?? row.fingerprint;
 export function sameCheck(job, row) {
     const sameFolder = !job.cwd || !row.cwd || row.cwd === job.cwd;
     return (job.label !== UNLABELLED && row.label === job.label)
-        || (!!job.cmd && row.cmd === job.cmd && lineProject(row) === job.project && sameFolder);
+        || (!!job.cmd && sameCommand(row.cmd, job.cmd) && lineProject(row) === job.project && sameFolder);
 }
 /** Should this run be refused because the same check just failed twice on the same code?
- *  job = { label, cmd, project, cwd, head, fingerprint, at }.
+ *  job = { label, cmd, cmdKey, project, cwd, head, fingerprint, at }. Commands are compared by their keyed hash when
+ *  both sides have one, else with their secret values hidden (redact.mjs).
  *  Returns { refuse: false }, { refuse: false, changed: "commit" | "files" | "command" }, or
  *  { refuse: true, reason }. */
 export function failStop(lines, job, limitSettings, tz) {
@@ -31,10 +33,10 @@ export function failStop(lines, job, limitSettings, tz) {
     const sincePrevious = (job.at ?? Date.now()) - Date.parse(previous.endedAt);
     if (sincePrevious > limitSettings.failWindowHours * HOUR) return { refuse: false };
     const codeMoved = last.head !== previous.head || bothDiffer(printOf(last), printOf(previous));
-    if (codeMoved || bothDiffer(last.cmd, previous.cmd)) return { refuse: false };
+    if (codeMoved || commandsDiffer(last, previous)) return { refuse: false };
     if (last.head !== undefined && last.head !== job.head) return { refuse: false, changed: "commit" };
     if (bothDiffer(printOf(last), job.fingerprint)) return { refuse: false, changed: "files" };
-    if (bothDiffer(last.cmd, job.cmd)) return { refuse: false, changed: "command" };
+    if (commandsDiffer(last, job)) return { refuse: false, changed: "command" };
     const ending = (row) => {
         const how = row.outcome === "timed-out" ? "run limit hit" : `exit ${row.exit}`;
         return `${how} at ${clockTime(Date.parse(row.endedAt), tz)}`;

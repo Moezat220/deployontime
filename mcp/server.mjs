@@ -12,6 +12,7 @@
 // asks for that extension, and tasks/get, tasks/cancel and tasks/update serve it. Other clients poll queue_job.
 import { readFileSync } from "node:fs";
 import { isMainModule, loadSettings, paths, timeZone } from "../queue/settings.mjs";
+import { privateState } from "../queue/statedir.mjs";
 import { jobsDir, pruneJobs } from "./jobs.mjs";
 import { cancelTask, createdTask, getTask, TASKS_EXTENSION, updateTask, wantsTasks } from "./tasks.mjs";
 import { callTool, lookAfterLost, realToolDeps, TOOLS } from "./tools.mjs";
@@ -201,6 +202,7 @@ export async function main(env = process.env) {
     const log = (text) => process.stderr.write(`dotime-mcp: ${text}\n`);
     // Read again for every call, as each run of dotime-queue reads them, so a change to config.json counts at once.
     const context = () => ({ settings: loadSettings(env), files: paths(env), tz: timeZone(env), ...realToolDeps(env) });
+    privateState(paths(env).home, { say: (text) => log(text.replace(/^dotime-queue: /, "")) });
     try { pruneJobs(jobsDir(paths(env).home)); } catch (e) { log(`old jobs could not be pruned: ${e.message}`); }
     const server = createServer({ context, log });
     let closed = false;

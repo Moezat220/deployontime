@@ -26,21 +26,23 @@ import { NO_START_EXIT, readReason, readStartFailure, wrapperEnd } from "./job-w
 import { failReason } from "./failreason.mjs";
 import { isFailure } from "./reasons.mjs";
 import {
-    addWait, append, cmdString, isFailedRun, jobEnd, parseLines, readLines, record, SKIPPABLE_KINDS, skipStamp,
+    addWait, append, cmdString, isFailedRun, jobEnd, record, SKIPPABLE_KINDS, skipStamp,
 } from "./journal.mjs";
+import { journalWarning, readWindow, runWindowMs } from "./journal-window.mjs";
 import { alsoBuilds, cmdStem, kindOf, UNSTAMPED_KINDS } from "./kinds.mjs";
 import { decideLimit, kindStats, stemStats } from "./limits.mjs";
 import { addNotice as storeNotice, doneAlert, longRunAlert } from "./notices.mjs";
 import {
     JOB_MARKER, markerOf, NO_SKIP_MARKER, PARENT_MARKER, parentJob, placeKey, slotMarkerOf, stillRunning,
 } from "./nested.mjs";
-import { killTree, signalGroup } from "./proctree.mjs";
+import { startMarks } from "./linux.mjs";
+import { killTree, signalGroup, stopLeftGroup } from "./proctree.mjs";
 import { folderProject, jobProject } from "./project.mjs";
-import { hasSecret, redactedCommand } from "./redact.mjs";
+import { commandHash, commandKey, hasSecret, redactedCommand } from "./redact.mjs";
 import { capacityOf } from "./settings.mjs";
 import { addNested, enqueue, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
 import { afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
-import { MINUTE } from "./units.mjs";
+import { DAY, HOUR, MINUTE } from "./units.mjs";
 import { SCHEDULED_MARKER } from "./tick.mjs";
 import { finishIsolate, journalFacts, makeWorktree, prepareIsolate } from "./worktree.mjs";
 
@@ -54,7 +56,8 @@ const FORWARD_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 /** Decides the run limit of a job and whether it is refused, from the journal rows alone; reads and changes
  *  nothing. request: { label, command (the command line as text), kind (given with --kind, or undefined), maxRun,
- *  priority, afterFix, project, cwd, head, fingerprint, queuedAt, tz }.
+ *  priority, afterFix, project, cwd, head, fingerprint, cmdKey (the keyed hash of the raw command, or null), rawCommand
+ *  (the command line as typed, used only by the repeated-failure stop and never stored), queuedAt, tz }.
  *  Returns { kind, stem, limit, refusal, afterFixUsed, details }: refusal is null or { reason }; afterFixUsed is true
  *  when --after-fix let through a run that would have been refused; details go into the journal line, with the
  *  fingerprint as fp. */
@@ -67,7 +70,8 @@ export function planJob(request, settings, journalRows) {
     const stats = kindStats(journalRows, { ...window, kind });
     const stemRuns = stemStats(journalRows, { ...window, stem });
     const limit = decideLimit({ maxRun, kind, stats, stem: stemRuns, priority }, limits);
-    const check = { label, cmd: command, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt };
+    const { cmdKey } = request;
+    const check = { label, cmd: command, cmdKey, raw: request.rawCommand, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt };
     // A security scan can find something new on the same code tomorrow, and a release depends on the live target, so
     // their failures never stop the next one.
     const verdict = UNSTAMPED_KINDS.includes(kind) ? { refuse: false } : failStop(journalRows, check, limits, tz);
@@ -78,6 +82,7 @@ export function planJob(request, settings, journalRows) {
         limitBasis: limit.basis,
         // Stored as fp, the name every copy of the queue that shares the journal reads.
         fp: request.fingerprint,
+        ...(cmdKey ? { cmdKey } : {}),
         ...(afterFix ? { afterFix } : {}),
     };
     return {
@@ -102,13 +107,13 @@ export function canSkip(job) {
  *  and with the same code fingerprint, that passed on this commit with a clean tree, while the tree is still clean
  *  now, with no failure of it on the commit since. A job whose label or command also names a build or a deploy is
  *  never skipped on a guessed kind, since its output may be needed; only --kind test or --kind lint allows it.
- *  job: { kind, kindGiven (true when --kind was given), label, command, cwd, fingerprint, folderProject (the
+ *  job: { kind, kindGiven (true when --kind was given), label, command, cmdKey, cwd, fingerprint, folderProject (the
  *  project of the folder, as journal lines store it in project), commit ({ head, clean }, read when the job was
  *  queued), noSkip, at, tz }. rows: the journal rows. */
 export function skipFor(job, rows) {
     if (job.noSkip || !canSkip(job)) return null;
     const folder = { project: job.folderProject, ...job.commit };
-    const check = { label: job.label, cmd: job.command, cwd: job.cwd, fp: job.fingerprint };
+    const check = { label: job.label, cmd: job.command, cmdKey: job.cmdKey, cwd: job.cwd, fp: job.fingerprint };
     return skipStamp(rows, folder, check, { tz: job.tz, at: job.at });
 }
 
@@ -148,7 +153,7 @@ export async function waitForSlot(job, deps) {
     for (;;) {
         const signal = deps.leaving?.() ?? null;
         if (signal) return { left: signal, tally };
-        const snap = snapshot({ dirs: files, prune: true });
+        const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
         // One reading per poll, taken only when something needs it; the extra-slot rule and the message reuse it.
         let reading = null;
         let verdict = null;
@@ -224,7 +229,7 @@ export async function waitForPlace(job, deps) {
     for (;;) {
         const signal = deps.leaving?.() ?? null;
         if (signal) return { left: signal, tally };
-        const snap = snapshot({ dirs: files, prune: true });
+        const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
         if (!stillRunning(parent, snap)) return { parentGone: true, tally, waitFrom };
         const taken = snap.places.filter((p) => p.parent === key).length;
         const waiters = snap.nested.filter((n) => n.waiting && under(n)).sort((a, b) => a.at - b.at || a.pid - b.pid);
@@ -317,7 +322,9 @@ export function runJob(job, slot, deps) {
     const where = runIn ? { cwd: runIn } : {};
     const child = deps.spawn(process.execPath, [WRAPPER, String(pid), ...job.cmd], { stdio, detached: true, env, ...where });
     // The journal fields so far go into the slot, so a run cut off by a restart can still be recorded (lost.mjs).
-    updateSlot(slot, pid, { pgid: child.pid, startedAt, ...(journal.draft ? { run: journal.draft() } : {}) });
+    // The group leader's own start, so a finder can tell it from a later process given the same pid (slots.mjs).
+    const leader = { born: Date.now(), ...startMarks(child.pid) };
+    updateSlot(slot, pid, { pgid: child.pid, leader, startedAt, ...(journal.draft ? { run: journal.draft() } : {}) });
     const signalJob = (signal) => {
         if (signalGroup(child.pid, signal, deps.kill).sent) return;
         try { child.kill(signal); } catch { /* already gone */ }
@@ -407,21 +414,30 @@ export function runJob(job, slot, deps) {
             } catch { /* a notice that fails must not disturb the job */ }
         });
     }
-    wrapperEnd(child, child.stdio[3]).then(({ code, signal, report }) => {
+    wrapperEnd(child, child.stdio[3]).then(async ({ code, signal, report }) => {
         if (pastLimit) return endTimedOut();
+        // A wrapper that ended by a signal, as one killed with KILL, can leave the job's command running in the group
+        // with nothing to stop it: what is left there is stopped before the slot is freed, so it never runs on outside
+        // the slots and the run limit. A job that exited by itself may leave a process on purpose, such as a dev
+        // server, or nested runs that go on alone once their parent ended; those are left alone.
+        const left = signal ? await stopLeftGroup(child.pid, { graceMs: killGraceMs, sleep: deps.sleep ?? sleepFor, kill: deps.kill }) : null;
+        if (pastLimit) return endTimedOut();
+        if (ended) return;
+        if (left) say(leftText(left, label, killGraceMs));
+        const leftInGroup = left ? { leftInGroup: left } : {};
         const startFailed = readStartFailure(report);
         if (startFailed !== null) {
-            journal.finish("could-not-start", EXIT.noStart, stamps());
+            journal.finish("could-not-start", EXIT.noStart, { ...stamps(), ...leftInGroup });
             say(`start failed: exit ${EXIT.noStart}, ${startFailed}`);
             return end(EXIT.noStart);
         }
         const exit = code ?? (signal ? 1 : 0);
         const how = jobEnd({ code, signal, received });
-        const ended = { code, signal: signal ?? received, report };
+        const endedBy = { code, signal: signal ?? received, report };
         const stoppedAt = new Date(receivedAt ?? deps.now()).toISOString();
         const stopped = how.signal ? { signal: how.signal, stoppedAt } : {};
-        const reason = viaNested(reasonOf(how, ended), { pid, startedAt, journalFile: files.journal });
-        journal.finish(how.outcome, exit, { ...stamps(), ...stopped, ...reason, ...ownFields(job, exit, how.outcome) });
+        const reason = viaNested(reasonOf(how, endedBy), { pid, startedAt, journalFile: files.journal });
+        journal.finish(how.outcome, exit, { ...stamps(), ...stopped, ...reason, ...leftInGroup, ...ownFields(job, exit, how.outcome) });
         if (how.signal) {
             say(`stopped: signal ${how.signal}, ${minutesSince(startedAt, deps.now())} min run, `
                 + "journalled as stopped and not as failed");
@@ -435,6 +451,14 @@ export function runJob(job, slot, deps) {
         end(EXIT.noStart);
     });
     return result;
+}
+
+/** The line that says what stopLeftGroup() did with the processes a job left in its group. */
+export function leftText(left, label, graceMs) {
+    const head = `left behind: processes of "${label}" were still in its group after it ended`;
+    if (!left.stoppedBy) return `${head}; stop failed, ${left.refused}`;
+    return left.stoppedBy === "SIGTERM" ? `${head}; stopped with TERM`
+        : `${head}; stopped with KILL, ${graceMs / 1000} s after TERM`;
 }
 
 /** The fields job.endFields({ exit, outcome }) adds to the journal line of a job that ran and ended, or {} without
@@ -457,7 +481,7 @@ export function reasonOf(how, { code, signal, report }) {
 export function viaNested(field, { pid, startedAt, journalFile, rows }) {
     if (!field.reason) return field;
     let lines = rows;
-    try { lines ??= parseLines(readLines(journalFile)); } catch { return field; }
+    try { lines ??= readWindow(journalFile, { since: startedAt }).rows; } catch { return field; }
     const inner = lines.some((row) => row.nested === true && row.parentPid === pid && isFailure(row)
         && Date.parse(row.endedAt) >= startedAt);
     return inner ? { reason: { ...field.reason, via: "nested" } } : field;
@@ -468,8 +492,10 @@ export function viaNested(field, { pid, startedAt, journalFile, rows }) {
  *  finish() writes the line once and ignores later calls, and written() gives that line, or null before. draft() gives
  *  the fields of the line known so far, in the form record() takes, without endedAt, outcome and exit.
  *  pid, when given, is the pid of the `run` process, kept with the line so a caller that started that process can
- *  find its own line. */
-export function journalWriter({ label, folder, cwd, priority, queuedAt, command, details, file, now, pid }) {
+ *  find its own line. The command is kept with its secret values hidden in both, as the draft goes into the slot file.
+ */
+export function journalWriter({ label, folder, cwd, priority, queuedAt, command: given, details, file, now, pid }) {
+    const command = commandKey(given);
     const known = { startedAt: null, commit: { head: null, clean: null }, tally: {}, details, extra: {} };
     let written = null;
     return {
@@ -532,6 +558,29 @@ export function jobFolder(ctx, deps) {
     }
 }
 
+/** Reads the journal window of a run (runWindowMs) and judges the run from it: the plan of planJob(), the pass stamp
+ *  of skipFor() it is skipped on, or null, and for a refused run the flaky note, or null. Only those come back, so the
+ *  rows are dropped before the job waits or runs. A journal that cannot be read, or whose window is larger than the
+ *  bytes read at most, gives one warning line through say: no run is skipped on it, and the line says when the
+ *  repeated-failure stop could not be judged, because the rows read do not reach back over its window. request: as
+ *  planJob takes it; skipAsk: the job of skipFor() without its kind, or null when the run is never skipped; check and
+ *  flakyOptions: as flakyNoteFor() takes them. ctx.journalRead, for tests, holds options for readWindow(). */
+export function judgeFromJournal(request, skipAsk, { check, flakyOptions }, ctx, say) {
+    const { settings, files, tz } = ctx;
+    const read = readWindow(files.journal, { since: request.queuedAt - runWindowMs(settings), ...ctx.journalRead });
+    const rows = read.rows;
+    const failFrom = request.queuedAt - settings.limits.failWindowHours * HOUR;
+    const failJudged = !read.problem && (read.complete || (read.reachedAt !== null && read.reachedAt <= failFrom));
+    const what = `no run is skipped on a pass stamp${failJudged ? "" : ", and the repeated-failure stop could not be judged"}`;
+    const warning = journalWarning(read, files.journal, { tz, what });
+    if (warning) say(warning);
+    const plan = planJob(request, settings, rows);
+    const refusalNote = plan.refusal ? flakyNoteFor(rows, check, flakyOptions) : null;
+    const trusted = !warning && skipAsk && !plan.refusal;
+    const stamp = trusted ? skipFor({ ...skipAsk, kind: plan.kind }, rows) : null;
+    return { plan, stamp, refusalNote };
+}
+
 /** Runs `dotime-queue run <args>` and resolves with its exit code. ctx: { settings, files, tz, cwd, runIn, capacity,
  *  jobEnv, endFields }, where jobEnv and endFields are handed to runJob as extraEnv and endFields;
  *  capacity is the plan of capacityPlan(), capacityOf(settings) when not given; without
@@ -575,18 +624,31 @@ export async function runCommand(args, ctx, deps) {
     const { label, cmd, priority, maxWait, maxRun, afterFix } = parsed;
     const queuedAt = deps.now();
     const folder = folderProject(cwd);
-    // A step of a release keeps its command with the secret values hidden, in the journal and the slot file alike.
+    // Every command is journalled and kept in the slot file with its secret values hidden (journalWriter); a step of a
+    // release is also planned and checked in that form. cmdKey, the keyed hash of the raw words, tells apart two
+    // commands that differ only in a hidden value.
     const command = ctx.redact ? redactedCommand(cmd) : cmdString(cmd);
+    const cmdKey = commandHash(files.home, cmdString(cmd));
     const project = jobProject({ label, project: folder, cwd });
     const before = deps.gitState(cwd);
     const print = fingerprint(cwd, cmd, settings.outputDirs);
-    const request = { label, command, kind: parsed.kind, maxRun, priority, afterFix, project, cwd, queuedAt, tz };
-    // The journal is read and parsed once for the whole plan.
-    const rows = parseLines(readLines(files.journal));
-    const plan = planJob({ ...request, head: before.head, fingerprint: print }, settings, rows);
+    const request = { label, command, cmdKey, kind: parsed.kind, maxRun, priority, afterFix, project, cwd, queuedAt, tz };
     const pid = process.pid;
     const markers = deps.env?.[PARENT_MARKER] || deps.env?.[JOB_MARKER];
     const outer = markers ? parentJob({ env: deps.env, pid, ...snapshot({ dirs: files }) }) : null;
+    // The check as the repeated-failure stop and the flaky flag know it.
+    const check = { label, cmd: command, project, cwd };
+    const flakyOptions = { now: queuedAt, windowDays: settings.flakyWindowDays };
+    // --no-skip on the outer job reaches every run nested in it.
+    // A command with a hidden value is never skipped: the journal does not keep the value a stamp would be compared on.
+    const noSkip = parsed.noSkip || (!!outer && deps.env?.[NO_SKIP_MARKER] === "1") || (!!ctx.redact && hasSecret(cmd));
+    const where = { cwd, fingerprint: print, folderProject: folder, commit: before };
+    // An isolated run changes files, so a pass before it says nothing about it.
+    const skipAsk = isolated ? null : { ...where, kindGiven: parsed.kind !== undefined, label, command, cmdKey, noSkip, at: queuedAt, tz };
+    // The raw line goes only to the repeated-failure stop, to compare with journal lines written before redaction.
+    const planAsk = { ...request, rawCommand: cmdString(cmd), head: before.head, fingerprint: print };
+    const judged = judgeFromJournal(planAsk, skipAsk, { check, flakyOptions }, ctx, say);
+    const { plan, stamp } = judged;
     // A run that `schedule tick` started names its job; a run started any other way gets no such field.
     const scheduled = scheduledBy(deps.env);
     // The re-run of a lost MCP job names that job; see lost.mjs.
@@ -597,23 +659,14 @@ export async function runCommand(args, ctx, deps) {
     const journal = journalWriter({
         label, folder, cwd, priority, queuedAt, command, details, file: files.journal, now: deps.now, pid,
     });
-    // The check as the repeated-failure stop and the flaky flag know it.
-    const check = { label, cmd: command, project, cwd };
-    const flakyOptions = { now: queuedAt, windowDays: settings.flakyWindowDays };
     if (plan.refusal) {
         journal.note({ commit: before });
         journal.finish("refused", EXIT.refused);
-        const note = flakyNoteFor(rows, check, flakyOptions);
+        const note = judged.refusalNote;
         say(`refused: exit ${EXIT.refused}; ${plan.refusal.reason}${note ? `; ${note}` : ""}`);
         return EXIT.refused;
     }
-    // --no-skip on the outer job reaches every run nested in it.
-    // A command with a hidden value is never skipped: the journal does not keep the value a stamp would be compared on.
-    const noSkip = parsed.noSkip || (!!outer && deps.env?.[NO_SKIP_MARKER] === "1") || (!!ctx.redact && hasSecret(cmd));
-    const skipCheck = { kind: plan.kind, kindGiven: parsed.kind !== undefined, label, command };
-    const where = { cwd, fingerprint: print, folderProject: folder, commit: before };
-    // An isolated run changes files, so a pass before it says nothing about it.
-    const stamp = isolated ? null : skipFor({ ...skipCheck, ...where, noSkip, at: queuedAt, tz }, rows);
+    const skipCheck = { kind: plan.kind, kindGiven: parsed.kind !== undefined, label, command, cmdKey };
     if (stamp) {
         const ago = Math.max(0, Math.round((deps.now() - Date.parse(stamp.endedAt)) / MINUTE));
         journal.note({ commit: before });
@@ -700,11 +753,11 @@ function sendDone(row, minMin, notify) {
 }
 
 /** The flaky note for a job that ended as a failed run, or null: for a pass, a stop, a run limit or anything else that
- *  is not a failed run, and for a check that is not flaky. The journal is read again, so the run that just ended
- *  counts, as do runs that ended while it ran; its own line is added when the write of it failed. */
+ *  is not a failed run, and for a check that is not flaky. The flaky window of the journal is read again, so the run
+ *  that just ended counts, as do runs that ended while it ran; its own line is added when the write of it failed. */
 function failedRunNote(row, check, journalFile, options) {
     if (!row || !isFailedRun(row)) return null;
-    const rows = parseLines(readLines(journalFile));
+    const rows = readWindow(journalFile, { since: options.now - options.windowDays * DAY }).rows;
     const own = rows.some((r) => r.pid === row.pid && r.queuedAt === row.queuedAt && r.endedAt === row.endedAt);
     return flakyNoteFor(own ? rows : [...rows, row], check, options);
 }

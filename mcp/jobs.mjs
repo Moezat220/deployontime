@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { readJson, writeJsonAtomic } from "../queue/files.mjs";
 import { sameProcess } from "../queue/proctree.mjs";
+import { PRIVATE_DIR, PRIVATE_FILE } from "../queue/statedir.mjs";
 
 export { sameProcess };
 
@@ -36,7 +37,7 @@ export function jobFiles(dir, id) {
 
 /** Writes the request of a new job and returns its files. */
 export function createJob(dir, id, request) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
     const files = jobFiles(dir, id);
     writeJsonAtomic(files.request, request);
     return files;
@@ -55,7 +56,7 @@ export function readJob(dir, id) {
 export function claimRerun(dir, id, next, now = Date.now(), notStarted = null) {
     try {
         const note = next ? { id: next, at: now } : { notStarted, at: now };
-        writeFileSync(jobFiles(dir, id).rerun, JSON.stringify(note), { flag: "wx" });
+        writeFileSync(jobFiles(dir, id).rerun, JSON.stringify(note), { flag: "wx", mode: PRIVATE_FILE });
         return true;
     } catch {
         return false;

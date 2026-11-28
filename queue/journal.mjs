@@ -8,6 +8,7 @@ import { UNSTAMPED_KINDS } from "./kinds.mjs";
 import { jobProject } from "./project.mjs";
 import { pctl } from "./stats.mjs";
 import { appendLine } from "./files.mjs";
+import { commandKey, sameRunCommand } from "./redact.mjs";
 import { MINUTE, oneDecimal } from "./units.mjs";
 
 const minutes = (ms) => oneDecimal(ms / MINUTE);
@@ -60,7 +61,8 @@ export function record(job) {
         waitMin: minutes((startedAt ?? endedAt) - queuedAt), runMin: startedAt ? minutes(endedAt - startedAt) : 0,
         outcome, exit: exit ?? null,
         waitBy: Object.fromEntries(Object.entries(tally ?? {}).map(([gate, ms]) => [gate, minutes(ms)])),
-        cmd: cmd ?? null, head: head ?? null, clean: clean ?? null, ...(extra ?? {}),
+        // Stored with its secret values hidden (redact.mjs); the command that ran is never changed.
+        cmd: commandKey(cmd) ?? null, head: head ?? null, clean: clean ?? null, ...(extra ?? {}),
     };
 }
 export const lineProject = (row) => row.projectKey ?? jobProject(row);
@@ -89,7 +91,7 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
         // security scan that was clean today may find something on the same commit tomorrow, and a release depends on
         // the live target.
         .filter((row) => !row.isolate && !UNSTAMPED_KINDS.includes(row.kind))
-        .filter((row) => !wanted || `${row.label ?? ""}\n${row.cmd ?? ""}`.toLowerCase().includes(wanted))
+        .filter((row) => !wanted || `${row.label ?? ""}\n${commandKey(row.cmd) ?? ""}`.toLowerCase().includes(wanted))
         .sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt));
     const scope = `project ${folder.project}${wanted ? `, filter "${match}"` : ""}`;
     const ended = (row) => dateTime(Date.parse(row.endedAt), tz);
@@ -107,7 +109,7 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
     }
     const ago = Math.max(0, Math.round((at - Date.parse(run.endedAt)) / MINUTE));
     const text = `stamp: commit ${shortId(run.head)}, passed ${ago} min ago by "${run.label}", `
-        + `command ${run.cmd ?? "not recorded"}, run time ${run.runMin} min, tree clean at start, `
+        + `command ${commandKey(run.cmd) ?? "not recorded"}, run time ${run.runMin} min, tree clean at start, `
         + `finished ${ended(run)}`;
     return { stamp: run, text };
 }
@@ -116,8 +118,9 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
  *  needed, so those always run. */
 export const SKIPPABLE_KINDS = Object.freeze(["test", "lint"]);
 
-/** The pass stamp that lets `run` skip a job, or null. job = { label, cmd, cwd, fp }: the stamp must come from a run
- *  with the same label and the same command line, in the same folder, found by findStamp under its own conditions (a
+/** The pass stamp that lets `run` skip a job, or null. job = { label, cmd, cmdKey, cwd, fp }: the stamp must come from a
+ *  run with the same label and the same command (see sameRunCommand in redact.mjs: by the keyed hash of the raw
+ *  command), in the same folder, found by findStamp under its own conditions (a
  *  clean folder at a commit, and a newest clean run of that check on the commit that passed). Its code fingerprint
  *  must equal the job's, so a changed file that the command names outside git is not skipped; a missing fingerprint
  *  on either side is no match. On top of that, no run of the same check on that commit may have failed, hit its run
@@ -125,7 +128,7 @@ export const SKIPPABLE_KINDS = Object.freeze(["test", "lint"]);
  *  findStamp only takes runs that ran. */
 export function skipStamp(lines, folder, job, { tz, at = Date.now() }) {
     const sameCheck = parseLines(lines)
-        .filter((row) => row.label === job.label && row.cmd === job.cmd && row.cwd === job.cwd);
+        .filter((row) => row.label === job.label && sameRunCommand(row, job) && row.cwd === job.cwd);
     const { stamp } = findStamp(sameCheck, folder, "", { tz, at });
     const stampPrint = stamp?.fp ?? stamp?.fingerprint;
     if (!stamp || !job.fp || !stampPrint || stampPrint !== job.fp) return null;

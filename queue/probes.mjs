@@ -114,6 +114,8 @@ export function probeProcessCpu({ platform = process.platform, run = runTool } =
     return run("ps", [withChildren, "-Ao", "pid=,ppid=,pgid=,time="], 10_000);
 }
 export const probeProcessTree = () => runTool("ps", ["-Ao", "pid=,ppid=,pgid="]);
+/** `ps -Ao pid=,pgid=,uid=,stat=`: the process group, the user and the state of every process. */
+export const probeGroupUsers = () => runTool("ps", ["-Ao", "pid=,pgid=,uid=,stat="]);
 /** `ps -o pid=,etime=` for the given pids; empty text for none. */
 export const probeProcessAges = (pids) => {
     if (!pids.length) return "";

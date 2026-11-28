@@ -210,7 +210,7 @@ folder the server starts in, and its jobs are handed that absolute path.
 
 | Tool | Arguments | What it gives |
 | --- | --- | --- |
-| `queue_status` | none | The lines of `dotime-queue status`, with the slot and line counts as fields, and `base`, `max` and `source` for how many slots the computer has and why |
+| `queue_status` | none | The lines of `dotime-queue status`, with the slot and line counts as fields, `base`, `max` and `source` for how many slots the computer has and why, and `stopping` on a slot whose cut-off job's group is being stopped |
 | `queue_passed` | `match`, `cwd` | The stamp or no-stamp line of `dotime-queue passed`, with `stamp` as `true` or `false` |
 | `queue_history` | `days` (1 to 365, default 7) | The lines of `dotime-queue history` |
 | `queue_run` | `label`, `command` (a list of words), `cwd`, `kind`, `maxRunMin`, `noSkip`, `afterFix`, `isolate`, `rerunIfLost` | Starts `dotime-queue run` in the background and returns a job id at once |

@@ -7,11 +7,14 @@
 // project's agent files; `integrate`, `discard` and `worktrees` handle the worktrees of isolated runs; `schedule`
 // adds, lists and changes scheduled jobs, starts the ones that are due on each tick, and installs that tick. queue/README.md describes each in full.
 import { capacityOf, isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
-import { minutesSince } from "./clock.mjs";
+import { privateState } from "./statedir.mjs";
+import { commandHash } from "./redact.mjs";
+import { clockTime, minutesSince } from "./clock.mjs";
 import { extraInQuestion, gateReason, inExtraSlot, slotRoom, takenText } from "./gate.mjs";
 import { cachedHealth, healthVerdict, readHealth, savedCpuTimes } from "./health.mjs";
 import { gitState, isRepository, repoTop } from "./git.mjs";
-import { cmdString, findStamp, historyWindow, readLines, summarize } from "./journal.mjs";
+import { cmdString, findStamp, historyWindow, summarize } from "./journal.mjs";
+import { reportRows, stampFromWindow } from "./journal-window.mjs";
 import { flakyChecks, flakyCounts, flakyLines } from "./flaky.mjs";
 import { REASONS_DAYS, reasonsLines, reasonsReport } from "./reasons.mjs";
 import { notify } from "./notify.mjs";
@@ -26,7 +29,7 @@ import { cmdRelease, cmdReleases } from "./release.mjs";
 import { fingerprint } from "./fingerprint.mjs";
 import { kindOf } from "./kinds.mjs";
 import { afterMinutes } from "./timer.mjs";
-import { MINUTE } from "./units.mjs";
+import { DAY, MINUTE } from "./units.mjs";
 import { spawn as spawnProcess } from "node:child_process";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -51,10 +54,14 @@ const insideOf = (entry, h) => !!h.file && entry.outer === markerOf(h.file) && e
  *  run inside a nested run is shown one step further in; they hold no slot and are not counted. One that waits for a
  *  place under its parent says so; its minutes count from when it began to wait, and once it runs, from when it
  *  started. */
-export function statusLines({ holders, queue, nested = [], gate, max, room = null, capacity = null, now = Date.now() }) {
+export function statusLines({ holders, queue, nested = [], gate, max, room = null, capacity = null, now = Date.now(), tz = "UTC" }) {
     const why = capacity ? `; ${capacity.reason}` : "";
     const lines = [`slots: ${takenText(holders, max)}, ${queue.length} waiting${why}`];
     for (const h of holders) {
+        if (h.stopping) {
+            lines.push(stoppingLine(h, tz));
+            continue;
+        }
         const began = h.startedAt ?? h.at;
         const ranMin = (now - began) / MINUTE;
         const facts = [`pid ${h.pid}`];
@@ -77,6 +84,14 @@ export function statusLines({ holders, queue, nested = [], gate, max, room = nul
     });
     lines.push(gate ? `gate: shut; ${gate}` : room?.why ? `gate: open; ${room.why}` : "gate: open");
     return lines;
+}
+
+/** The line of a slot held while what its gone holder left in its process group is stopped (see snapshot()). */
+export function stoppingLine(h, tz = "UTC") {
+    const at = (ms, unknown) => (Number.isFinite(ms) ? clockTime(ms, tz) : unknown);
+    const stop = h.stop ?? {};
+    const kill = Number.isFinite(stop.killAt) ? `KILL at ${at(stop.killAt)}` : `KILL due ${at(stop.killDue, "after the grace")}`;
+    return `stopping what "${h.label}" left in group ${h.pgid}: TERM at ${at(stop.termAt, "a moment ago")}, ${kill}`;
 }
 
 // The nested runs inside parent, each followed by its own, depth steps in. A run is shown once at most.
@@ -129,8 +144,8 @@ const DAYS_ERROR = "--days: needs a whole number of days, 1 or more";
  *  is it also handed liveCpu, so the live CPU reading, which can take a second, is taken only when it decides whether
  *  the next job may start. While nobody waits, no extra slot is in question, and the gate line says it is judged
  *  once a job waits. */
-export function statusView({ settings, files, capacity = capacityOf(settings) }, read = readHealth, now = Date.now) {
-    const { holders, queue, nested } = snapshot({ dirs: files });
+export function statusView({ settings, files, tz, capacity = capacityOf(settings) }, read = readHealth, now = Date.now) {
+    const { holders, queue, nested } = snapshot({ dirs: files, graceMs: settings.limits.killGraceMs });
     const cpuSince = savedCpuTimes(files.healthCache);
     const extra = queue.length > 0 && extraInQuestion(holders, capacity);
     const reading = read({ limits: settings.health, cpuSince, ...(extra ? { liveCpu: true } : {}) });
@@ -138,7 +153,7 @@ export function statusView({ settings, files, capacity = capacityOf(settings) },
     const busyCpuPct = extra ? reading.busyCpuPct : null;
     const room = slotRoom({ holders, nested, busyCpuPct, cpuAsked: extra, now: now() }, capacity);
     const gate = gateReason({ holders, health, room, base: capacity.base }, room.max);
-    const lines = statusLines({ holders, queue, nested, gate, max: capacity.base, room, capacity, now: now() });
+    const lines = statusLines({ holders, queue, nested, gate, max: capacity.base, room, capacity, now: now(), tz });
     return { holders, queue, nested, gate, capacity, lines };
 }
 
@@ -150,7 +165,7 @@ export function cmdStatus(ctx, { readHealth: read = readHealth, print = console.
 
 /** Prints the pass stamp of the folder in --cwd, else of the current folder, and returns 0, or 1 when there is none.
  *  A current folder that was removed is a usage error, with a line that points to --cwd. */
-function cmdPassed(args, { files, tz }) {
+function cmdPassed(args, { settings, files, tz }) {
     const read = jobFolder({ cwd: opt(args, "--cwd") || undefined }, { cwd: () => process.cwd() });
     if (read.error) {
         say("the current folder was removed; run passed from a folder that exists, or name one with --cwd <dir>");
@@ -159,7 +174,8 @@ function cmdPassed(args, { files, tz }) {
     const { cwd } = read;
     const commit = gitState(cwd);
     const folder = { project: folderProject(cwd), ...commit, repository: commit.head !== null || isRepository(cwd) };
-    const found = findStamp(readLines(files.journal), folder, opt(args, "--match") || "", { tz });
+    const found = stampFromWindow(files.journal, settings, (rows) => findStamp(rows, folder, opt(args, "--match") || "", { tz }), { tz });
+    if (found.warning) say(found.warning);
     console.log(found.text);
     return found.stamp ? 0 : 1;
 }
@@ -176,34 +192,37 @@ function cmdHistory(args, { files, tz }) {
         return EXIT.usage;
     }
     const range = historyWindow({ day, days: daysText === undefined ? 7 : Number(daysText), tz });
-    for (const line of historyLines(readLines(files.journal), range).lines) console.log(line);
+    const { rows } = reportRows(files.journal, range.from, { tz, warn: say });
+    for (const line of historyLines(rows, range).lines) console.log(line);
     return 0;
 }
 
 /** `flaky`: one line per check that passed and failed on one clean commit in the last --days days (by default the
  *  flakyWindowDays setting), newest first, or one line that there is none. Exits 0, or 2 for a bad --days. */
-export function cmdFlaky(args, { settings, files }, { print = console.log, warn = say, now = Date.now() } = {}) {
+export function cmdFlaky(args, { settings, files, tz }, { print = console.log, warn = say, now = Date.now() } = {}) {
     const daysText = opt(args, "--days");
     if (daysText !== undefined && !/^[1-9]\d*$/.test(daysText)) {
         warn(DAYS_ERROR);
         return EXIT.usage;
     }
     const windowDays = daysText === undefined ? settings.flakyWindowDays : Number(daysText);
-    for (const line of flakyLines(readLines(files.journal), { now, windowDays })) print(line);
+    const { rows } = reportRows(files.journal, now - windowDays * DAY, { tz, warn });
+    for (const line of flakyLines(rows, { now, windowDays })) print(line);
     return 0;
 }
 
 /** `reasons`: the failures that ended in the last --days days (7 by default) by class, most first, with how many
  *  passed on a plain re-run of the same clean commit; with --json the report as one JSON object. Exits 0, or 2 for a
  *  bad --days. */
-export function cmdReasons(args, { files }, { print = console.log, warn = say, now = Date.now() } = {}) {
+export function cmdReasons(args, { files, tz, journalRead }, { print = console.log, warn = say, now = Date.now() } = {}) {
     const daysText = opt(args, "--days");
     if (daysText !== undefined && !/^[1-9]\d*$/.test(daysText)) {
         warn(DAYS_ERROR);
         return EXIT.usage;
     }
     const days = daysText === undefined ? REASONS_DAYS : Number(daysText);
-    const report = reasonsReport(readLines(files.journal), { now, days });
+    const { rows } = reportRows(files.journal, now - days * DAY, { tz, warn, options: journalRead });
+    const report = reasonsReport(rows, { now, days });
     if (args.includes("--json")) print(JSON.stringify(report));
     else for (const line of reasonsLines(report)) print(line);
     return 0;
@@ -274,6 +293,8 @@ export async function main(args = process.argv.slice(2)) {
     // The settings, the state folder and the zone are read once here and handed to the command. The current folder
     // is read only by the commands that use it, so status and history still work in a folder that was removed, and
     // `run` reads it only after its arguments were found valid.
+    // Every command below may write state, so the state folder is made private first (see statedir.mjs).
+    privateState(paths().home);
     const settings = loadSettings();
     const ctx = { settings, files: paths(), tz: timeZone(), capacity: capacityOf(settings) };
     if (command === "status") return cmdStatus(ctx);
@@ -310,11 +331,13 @@ export async function main(args = process.argv.slice(2)) {
 }
 
 /** For `release --dry-run`: whether `run` would skip a check of the release now, as { skip, why }, by skipFor() with
- *  the same words a release gives it. check: { label, command }; where: { top, commit, rows }. */
-export function wouldSkip({ label, command }, { top, commit, rows }, { settings, tz }) {
+ *  the same words a release gives it, and the same keyed hash of them (cmdKey) that `run` compares stamps on.
+ *  check: { label, command }; where: { top, commit, rows }. */
+export function wouldSkip({ label, command }, { top, commit, rows }, { settings, files, tz }) {
     const line = cmdString(command);
     const job = {
-        kind: kindOf(label, line), kindGiven: false, label, command: line, cwd: top, fingerprint: fingerprint(top, command, settings.outputDirs),
+        kind: kindOf(label, line), kindGiven: false, label, command: line, cmdKey: commandHash(files.home, line), cwd: top,
+        fingerprint: fingerprint(top, command, settings.outputDirs),
         folderProject: folderProject(top), commit, noSkip: false, at: Date.now(), tz,
     };
     const stamp = skipFor(job, rows);

@@ -2,6 +2,7 @@
 // apart from runs of another. Both are read from the label and the command line only.
 import { SHELLS, TEST_KIND_RE } from "./commands.mjs";
 import { labelTask } from "./project.mjs";
+import { commandKey } from "./redact.mjs";
 
 /** The label a job gets when --label is missing. The repeated-failure stop never takes two such jobs for one check. */
 export const UNLABELLED = "unnamed";
@@ -94,9 +95,11 @@ function stemOfWords(words) {
     return [program, ...args.slice(0, 1).filter(isPlainWord)].join(" ");
 }
 const stemCache = new Map();
-/** The stem of a command line as written by cmdString(), or null when it has none (inline code, empty line). */
+/** The stem of a command line as written by cmdString(), or null when it has none (inline code, empty line). It is
+ *  taken from the line with its secret values hidden, so a journal line, stored that way, has the stem of the
+ *  command it came from. */
 export function cmdStem(command) {
     const line = String(command ?? "");
-    if (!stemCache.has(line)) stemCache.set(line, stemOfWords(splitWords(line)) || null);
+    if (!stemCache.has(line)) stemCache.set(line, stemOfWords(splitWords(commandKey(line))) || null);
     return stemCache.get(line);
 }

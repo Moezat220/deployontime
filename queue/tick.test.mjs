@@ -261,6 +261,33 @@ test("tick: no lost line when the last run wrote its own, when a claim of its sl
     assert.deepEqual(slot.journal().map((r) => [r.outcome, r.reason.source, r.scheduled]), [["lost", "slot", "0a1b2c3d"]]);
 });
 
+test("tick: a start held up 6 s by a slow notice keeps the run's own start, so a tick during the run says busy, not lost", async () => {
+    // The clock is the real one, shifted: the tick begins 6 s before the notice returns, as when DOTIME_NOTIFY_CMD is
+    // slow. Process ages come from ps, with no start ticks, as on macOS.
+    let shift = -6000;
+    const b = bench([job({ createdAt: iso(Date.now() - 10 * MINUTE) })]);
+    const pids = [];
+    Object.assign(b.deps, {
+        now: () => Date.now() + shift,
+        notify: (title, message) => { b.seen.notices.push([title, message]); shift = 0; },
+        spawn: () => {
+            const child = track(spawn(NODE, ["-e", "setTimeout(() => {}, 30_000)"], { detached: true, stdio: "ignore" }), { group: true });
+            pids.push(child.pid);
+            return child;
+        },
+        isGone: (owner) => processGone(owner, { readTicks: () => null }),
+    });
+    assert.equal(runTick(b.files, b.deps), 0);
+    assert.deepEqual([pids.length, b.seen.notices.length], [1, 1], "one start, after one notice for the missed times");
+    await new Promise((done) => setTimeout(done, 1200));
+    shift = Date.parse(b.stored()[0].lastDue) + MINUTE + 1000 - Date.now();
+    assert.equal(runTick(b.files, b.deps), 0, "the next due time, while the run still goes");
+    assert.equal(pids.length, 1, "no second start beside the run that still goes");
+    assert.deepEqual(b.journal().map((r) => r.outcome), ["missed", "busy"]);
+    assert.equal(b.seen.printed.at(-1), `schedule tick: busy 0a1b2c3d "shop-api: lint", not started; the last run, pid ${pids[0]}, still waits or runs`);
+    process.kill(-pids[0], "SIGKILL");
+});
+
 test("tick: a gap while the last run still goes is reported, and nothing starts", () => {
     const b = bench([job({ lastPid: 5000, lastBorn: T0 })], { live: new Set([5000]) });
     b.tick(T0 + 10 * MINUTE);
@@ -371,6 +398,17 @@ test("tick: a run with noSkip is started with run --no-skip, and its log is for 
     b.tick(T0 + MINUTE);
     assert.deepEqual(b.seen.starts[0].words, ["/opt/deployontime/queue/cli.mjs", "run", "--label=shop-api: lint", "--no-skip", "--", "npm", "run", "lint"]);
     assert.equal(statSync(join(b.files.scheduleRuns, "0a1b2c3d.log")).mode & 0o777, 0o600);
+});
+
+test("tick: the schedule-runs folder is made 0700, and an old 0644 log is made 0600 when the next run opens it", () => {
+    const b = bench([job()]);
+    b.tick(T0 + MINUTE);
+    assert.equal(statSync(b.files.scheduleRuns).mode & 0o777, 0o700, "a new folder is private");
+    const log = join(b.files.scheduleRuns, "0a1b2c3d.log");
+    chmodSync(log, 0o644);
+    b.tick(T0 + 2 * MINUTE);
+    assert.equal(b.seen.starts.length, 2);
+    assert.equal(statSync(log).mode & 0o777, 0o600, "the old log is made private");
 });
 
 test("history: the tick's own could-not-start lines count as jobs but not in the wait median and p90", () => {
@@ -582,4 +620,16 @@ test("noticeBook: when its own file cannot be saved either, as on a full disk, a
         noticeBook(book, (title) => told.push(title), Date.parse(`2040-01-01T10:${minute}:05Z`)).once("save", "ENOSPC", "stopped", "x");
     }
     assert.deepEqual(told, ["stopped"], "with a file that saves, still once, at any minute");
+});
+
+test("tick: a journal read cut off by its cap never makes the last run lost, and the tick says why it did not judge it", () => {
+    const b = bench([job({ lastPid: 5000, lastBorn: T0, lastStart: iso(T0), lastDue: iso(T0) })]);
+    let text = `${JSON.stringify({ scheduled: "0a1b2c3d", pid: 5000, outcome: "ran", exit: 0, queuedAt: iso(T0 + 1000), endedAt: iso(T0 + 2000) })}\n`;
+    for (let i = 0; i < 50; i++) text += `${JSON.stringify({ label: "docs-site: build", outcome: "ran", exit: 0, endedAt: iso(T0 + 3000 + i) })}\n`;
+    appendFileSync(b.files.journal, text);
+    b.deps.journalRead = { maxBytes: 1024, chunk: 512 };
+    b.tick(T0 + MINUTE);
+    assert.deepEqual(b.journal().filter((r) => r.outcome === "lost"), [], "no lost line while the run's own line was not read");
+    assert.equal(b.seen.printed[0], 'schedule tick: not judged lost 0a1b2c3d "shop-api: lint", the last run, pid 5000, is gone, but the '
+        + "journal could not be read back to its start (over the read cap); it counts as free");
 });

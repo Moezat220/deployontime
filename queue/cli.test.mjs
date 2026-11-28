@@ -107,6 +107,17 @@ test("statusLines: one line per running job, per waiting job and for the gate", 
     ]);
 });
 
+test("statusLines: a slot held while what its gone holder left in its group is stopped says so, with the times in the zone", () => {
+    const now = Date.UTC(2031, 5, 9, 10, 0);
+    const gone = { label: "shop-api: e2e", pid: 3101, pgid: 3101, startedAt: now - 5 * MINUTE, limitMin: 30, killMin: 30, stopping: true };
+    const show = (stop) => statusLines({ holders: [{ ...gone, stop }], queue: [], gate: "", max: 2, now, tz: "Europe/Berlin" })[1];
+    assert.equal(show({ termAt: now - 4000, killDue: now + 6000 }),
+        'stopping what "shop-api: e2e" left in group 3101: TERM at 11:59 GMT+2, KILL due 12:00 GMT+2');
+    assert.equal(show({ termAt: now - 60_000, killAt: now - 50_000 }),
+        'stopping what "shop-api: e2e" left in group 3101: TERM at 11:59 GMT+2, KILL at 11:59 GMT+2');
+    assert.equal(show(undefined), 'stopping what "shop-api: e2e" left in group 3101: TERM at a moment ago, KILL due after the grace');
+});
+
 test("statusLines: a job in an extra slot says so, and the count names a free base slot while jobs hold extra slots", () => {
     const now = Date.UTC(2031, 5, 9, 10, 0);
     const inSlot = (n, fields) => ({ file: `/state/slots/slot-${n}.json`, startedAt: now - 2 * MINUTE, ...fields });

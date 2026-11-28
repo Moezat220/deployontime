@@ -5,6 +5,43 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The journal is read in windows**: nothing reads `journal.jsonl` whole any more. `run` reads it from the end only as
+  far back as its rules need (the largest of the run-limit, flaky and fail-stop windows, 14 days by default), at most
+  32 MB, and drops the rows before the job waits; `history`, `reasons` and `flaky` read their `--days`. A journal
+  that cannot be read, or whose window is larger than that, gives one `journal:` warning line, never skips a run, and
+  says when the repeated-failure stop could not be judged. A pass stamp older than the window no longer skips a check.
+- **A killed wrapper leaves nothing running**: when the wrapper of a job ends by a signal, as after `kill -9`, `run`
+  sends TERM and then KILL to what is left in the job's process group before it frees the slot, prints a
+  `left behind:` line and journals `leftInGroup`; the run stays journalled as stopped.
+- **A run killed with its wrapper leaves nothing running either**: when `run` dies with the wrapper, as after
+  `pkill -9 node`, the queue command that finds its slot sends TERM and then KILL to this user's processes left in the
+  job's group, only while that group is provably the job's own, holds the slot until the group is empty, and journals
+  `leftInGroup` on the `lost` line.
+- **Window reads keep their window**: one journal line with a clock far in the past no longer ends the read early,
+  the day of slack before a window is no longer returned (a pass 14 to 15 days old no longer skips), and `release`,
+  `schedule list` and the MCP server's lost-job checks read windows too. A read cut off by its cap never makes the
+  tick journal a scheduled run as lost.
+- **`status` says a slot is stopping**: a slot held while what a cut-off run left in its group is stopped shows as
+  `stopping what "<label>" left in group <N>: TERM at <time>, KILL due <time>`, not as a running job with a dead pid,
+  and `queue_status` gives it as `stopping` on the job's entry.
+- **Wrong-clock lines never end a window read**: a journal line more than a window length (and more than a year)
+  older than the window is skipped without counting toward the stop, so a run of them no longer hides the newer
+  lines before them; only the 32 MB cap ends such a read, with its warning.
+- **A scheduled run's start is its own**: the tick keeps the time read right after the run was started as `lastBorn`,
+  so a slow notice before the start no longer makes the next tick take the live run for lost and start a second one.
+- **Private state folder**: every process that writes to the state folder makes it with mode 700 first, and one that
+  already exists with group or other bits is made 700 with one line on stderr (another user's folder is left alone,
+  with a warning). The queue's folders in it are 700 and its files 600, the MCP job logs included; an older journal or
+  log is made 600 at its next line. The umask the jobs inherit is not changed.
+- **Commands are stored redacted**: the journal `cmd`, the MCP request file and what `passed`, `queue_passed` and
+  `queue_run` print hide secret values as `release` already did, and so do the slot files and `queue_job`, also for
+  an older request. Each journal line keeps a keyed hash of the command as it ran (`cmdKey`, with the key in the new
+  `command-key` file), so `jest -t login` and `jest -t logout` are different checks: a pass of one never skips the
+  other, and a retry with a new hidden value is not refused as unchanged, also after two failures journalled by an
+  older version. An old line without the hash stamps only a command with no hidden value. Every windowed read above
+  matches commands this way, and `release --dry-run` judges a skip by `cmdKey` as `run` does. An MCP job whose command
+  held a secret gets its real words on the runner's command line only and is not started again when it is lost; the
+  label is not looked at, so `oauth: unit tests` is no secret.
 - **Clean means clean**: a tracked file marked skip-worktree or assume-unchanged, or a repository's own
   `status.showUntrackedFiles=no` or submodule ignore setting, no longer hides an edit: the tree is not clean, so no
   pass stamp, no skip and no release; the security scan clears those marks in its private index copy and scans the

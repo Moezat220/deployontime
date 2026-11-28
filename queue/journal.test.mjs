@@ -9,6 +9,7 @@ const {
     addWait, append, clockMinutes, cmdString, findStamp, historyWindow, isFailedRun, isStopped, isTickNote, jobEnd,
     lineProject, parseLines, readLines, record, skipStamp, summarize,
 } = await import("./journal.mjs");
+const commandKeys = await import("./redact.mjs");
 
 const MINUTE = 60_000, START = Date.UTC(2031, 2, 14, 16, 30);
 const iso = (minutesLater) => new Date(START + minutesLater * MINUTE).toISOString();
@@ -296,4 +297,31 @@ test("summarize: scheduled runs are counted as jobs and as scheduled; the tick's
     assert.deepEqual([all.jobs, all.failed, all.refused, all.scheduled, all.missed, all.busy, all.waitMinTotal], [3, 1, 1, 2, 2, 1, 0]);
     assert.deepEqual([byProject["shop-api"].jobs, byProject["shop-api"].missed, byProject["docs-site"].jobs, byProject["docs-site"].missed], [3, 1, 0, 1]);
     assert.equal(isTickNote({ outcome: "missed" }) && isTickNote({ outcome: "busy" }) && !isTickNote({ outcome: "ran" }), true);
+});
+
+test("record and skipStamp: the command is stored with its secrets hidden, and only an equal hash or a plain old line stamps it", () => {
+    const { commandKey } = commandKeys;
+    const raw = 'npm test "--api-key=k1" --token k2';
+    const row = record({ label: "mobile-app: unit tests", cwd: "/srv/mobile-app", queuedAt: START, endedAt: START, outcome: "ran", cmd: raw });
+    assert.equal(row.cmd, 'npm test "--api-key=***" --token "***"');
+    assert.equal(commandKey(row.cmd), row.cmd, "redacting the stored form again changes nothing");
+    assert.equal(record({ label: "x: y", outcome: "lost", cmd: null }).cmd, null);
+    const folder = { project: "mobile-app", head: "1a2b3c4d5e6f", clean: true };
+    const check = { label: "mobile-app: unit tests", cmd: raw, cwd: "/srv/mobile-app", fp: "c0ffee" };
+    const opts = { tz: "UTC", at: START + 60 * MINUTE };
+    const line = (cmd, more = {}) => run({ label: check.label, cwd: check.cwd, fp: check.fp, endedAt: iso(0), cmd, ...more });
+    // A line without the keyed hash of the command cannot tell two values of a hidden part apart, so it
+    // stamps only a command with no hidden part; with the hash on both sides, the hashes decide.
+    assert.equal(skipStamp([line(row.cmd)], folder, check, opts), null, "a redacted line without a hash");
+    assert.equal(skipStamp([line(raw)], folder, check, opts), null, "a line written before redaction, without a hash");
+    const hashed = (cmd, cmdKey) => line(cmd, { cmdKey });
+    assert.equal(skipStamp([hashed(row.cmd, "aa11")], folder, { ...check, cmdKey: "aa11" }, opts)?.endedAt, iso(0), "equal hashes");
+    assert.equal(skipStamp([hashed(row.cmd, "aa11")], folder, { ...check, cmdKey: "bb22" }, opts), null, "other hashes");
+    assert.equal(skipStamp([hashed(row.cmd, "aa11")], folder, check, opts), null, "a job without a hash");
+    const plain = { ...check, cmd: "npm test" };
+    assert.equal(skipStamp([line("npm test")], folder, { ...plain, cmdKey: "cc33" }, opts)?.endedAt, iso(0), "an old plain line");
+    assert.equal(skipStamp([line(row.cmd)], folder, plain, opts), null, "another command");
+    const found = findStamp([line(raw)], folder, "k1", opts);
+    assert.equal(found.stamp, null, "the hidden value is not found by --match");
+    assert.equal(findStamp([line(raw)], folder, "unit", opts).text.includes("k1"), false, "nor printed");
 });

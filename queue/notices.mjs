@@ -1,6 +1,7 @@
 // The done, long-run and idle-slot notices: their text, the per-slot CPU sampling that finds a quiet job, and the store
 // of notices already sent, a folder in the state folder.
 import { linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
 import { tempName } from "./files.mjs";
@@ -119,8 +120,8 @@ export function addNotice(key, entry, dir) {
     try {
         const file = noticeFile(dir, key);
         temp = tempName(file);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(temp, JSON.stringify(entry, null, 1));
+        mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
+        writeFileSync(temp, JSON.stringify(entry, null, 1), { mode: PRIVATE_FILE });
         linkSync(temp, file);
         return true;
     } catch {

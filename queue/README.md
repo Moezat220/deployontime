@@ -113,7 +113,17 @@ dotime-queue run --label "<project>: <task>" [options] -- <command> [args]
 Waits for a slot, runs the command, and exits with the command's exit code. Input and output pass through as
 usual. Stopping a job stops every process it started, because `run` starts the job in a new session with a process group
 of its own. The job therefore has no controlling terminal: a program that opens `/dev/tty`, for example to ask for a
-password, cannot do so.
+password, cannot do so. When the wrapper that leads that group ends by a signal, for example because `kill -9`, the
+OOM killer or memory pressure ended it, anything still left in the group is stopped before the slot is freed: TERM to
+the group, then KILL `limits.killGraceMs` (10 seconds) later, so the command never runs on outside the slots and the
+run limit. The wrapper ends by the job's own signal when the job ended by one, so this also stops the leftovers of a
+job that died of a signal itself, such as a crash with SIGSEGV or a Ctrl-C passed on to it. A job that exits by
+itself may leave a process running on purpose, such as a dev server; that one is left alone. `run` prints
+`left behind: processes of "<label>" were still in its group after it ended; stopped with TERM` (or
+`with KILL, 10 s after TERM`, or `stop failed, KILL refused for group N (EPERM)`), and the journal line gets
+`leftInGroup` with `stoppedBy`. A job whose wrapper was killed is journalled as stopped, as before. When `run` dies
+with the wrapper, as after `pkill -9 node`, the next queue command that finds its slot does the same before it frees
+it (see [Cut-off runs](#cut-off-runs)).
 
 | Option | Effect |
 | --- | --- |
@@ -187,10 +197,12 @@ It skips a job only when all of these hold:
   `build.test.js` is run each time. Only `--kind test` or `--kind lint`, given on the command line, lets such a job
   be skipped.
 - The folder is a git checkout at a commit, with no uncommitted or untracked changes now.
-- The journal holds a pass stamp for this check, found by the rules of [`passed`](#passed) but only among runs
-  started in the same folder, with the same label and the same command line: on this commit, begun with a clean tree,
-  and the newest of them exited 0. Stopped and timed-out runs are left out, as `passed` leaves them out. A pass in
-  another folder of the same repository, such as another package, never counts.
+- The journal holds a pass stamp for this check, found by the rules of [`passed`](#passed) but only among runs that
+  ended in the [window `run` reads](#the-journal-window) and were started in the same folder, with the same label and
+  the same command, told by its keyed hash `cmdKey` (see [Files in the state folder](#files-in-the-state-folder)): on
+  this commit, begun with a clean tree, and the newest of them exited 0. `release --dry-run` judges its checks the
+  same way. Stopped and timed-out runs are left out, as `passed` leaves them out. A pass in another folder of the same
+  repository, such as another package, never counts.
 - That passing run has the same code fingerprint as the job now (see [Repeated failures](#repeated-failures)). With a
   clean tree, the fingerprint covers the files the command names, so a script outside git that has changed since,
   such as `node ../tools/check.js`, makes the job run. Only a file given as a word of its own counts: not a path
@@ -324,6 +336,13 @@ younger than half a second make it wait only for the rest of the half second.
 `status` only reads the state folder and never changes it. The file of a job that has ended is still left out of
 what it prints, but the file itself stays until a waiting `run` or the reaper removes it.
 
+A slot whose job was [cut off](#cut-off-runs) while its command left processes in the job's group is shown as
+`stopping what "shop-api: e2e" left in group 4120: TERM at 14:02 UTC, KILL due 14:02 UTC` (or `KILL at <time>` once
+KILL was sent), with the times in the configured time zone, and not as a running job. Each look takes one step of
+that stop, so it is finished by the next queue command that looks at the slots: a waiting `run`, `status`, an MCP
+tool, the schedule tick or the reaper. `queue_status` gives the same as `stopping: { group, termAt, killDue }` (or
+`killAt`) on the job's entry in `running`.
+
 ### `passed`
 
 ```
@@ -337,7 +356,9 @@ at every run in the repository, not only at those of one folder, label, command 
 stamp for a check that `run` rightly runs again.
 
 It works only on a clean, committed tree: the folder must have no uncommitted or untracked changes now, and the run
-it finds must have started with none. With local changes it always prints `no stamp:` and exits 1.
+it finds must have started with none. With local changes it always prints `no stamp:` and exits 1. It looks in the
+[window `run` reads](#the-journal-window), and when that window could not be read whole it prints the `journal:`
+warning and `no stamp:`, as `run` then skips nothing.
 
 It looks at runs started in a repository of the same name, on the commit the folder is at now, that began with a
 clean tree. Runs that were stopped or timed out are left out, since they say nothing about the code, and so are
@@ -716,8 +737,9 @@ name holds `token`, `key`, `secret`, `pass`, `auth`, `bearer`, `credential`, `co
 header whose name ends in `key`, `token`, `secret` or `auth`, such as `X-Api-Key:`; and in the user and password of a
 URL (the part between `://` and `@`). Hiding one value too many, such as the folder of `mkdir -p`, is the price of
 never showing one. Each word is
-looked at part by part, split at spaces, so `sh -c "deploy --token x"` is redacted too. The checks and the build keep
-their command redacted the same way in the journal and in their slot file. The environment is never logged. Only the
+looked at part by part, split at spaces, so `sh -c "deploy --token x"` is redacted too. Every `run`, the checks and
+the build of a release included, keeps its command redacted the same way in the journal and in its slot file. The
+environment is never logged. Only the
 commands are redacted: what the deploy, verify and rollback print is your own output and is shown as it is. The
 commands themselves get the real values, and the process list of the computer shows them while they run; keep real
 credentials in the environment or in a file, not in the words.
@@ -875,7 +897,7 @@ under another label still belong when command, project and folder are all identi
 What is compared between the failures and the new run:
 
 - the command line: a new run of the check with another command is let through, and two failures count as the same
-  failure twice only when they ran the same command;
+  failure twice only when they ran the same command, told by `cmdKey` as for a pass stamp;
 - the commit;
 - uncommitted changes to tracked files, wherever they are, and the list of changed and untracked paths as
   `git status` prints it;
@@ -1115,9 +1137,10 @@ the due times since the last one it handled:
   **once** to catch up, never once per missed time, and goes on at its normal times. Each due time is either started
   or counted as missed; none is dropped without a word;
 - its last scheduled run still waits or runs (its process is alive and is the one that was started, checked the way
-  slots are): no second start, and one journal line with outcome `busy` for that due time. Runs never pile up. A run
-  whose pid could not be saved counts as still going until a journal line of the job from its start on comes, for at
-  most a day;
+  slots are, against the start time read right after the run was started, so a slow notice before the start never
+  makes a live run look gone): no second start, and one journal line with outcome `busy` for that due time. Runs
+  never pile up. A run whose pid could not be saved counts as still going until a journal line of the job from its
+  start on comes, for at most a day;
 - its last scheduled run is gone with no journal line of its own, as after a restart: each tick first journals the
   [cut-off runs](#cut-off-runs) it finds in the slots, and a last run that never reached its slot gets a line with
   outcome `lost`, `lostPid` and `lastStart` from the tick. The job then counts as free, and the rules above decide:
@@ -1180,6 +1203,15 @@ never frees the slot of the job that holds it now. A holder that was still in li
 line, and neither does a run that wrote its own line before it died; its slot is freed through the same claim. A
 claim whose finder died is finished by the next finder after a minute, and a line that could not be written stays
 claimed for it.
+
+When such a holder's job left processes running in its process group, they are stopped first: the finder sends TERM
+to this user's processes in the group, KILL to those still there `limits.killGraceMs` (10 seconds) later, and the slot
+stays held, so no other job starts in it, until the group is empty; the `lost` line then gets `leftInGroup` with
+`stoppedBy`, or with `stoppedBy` null and `refused` when processes were still there a grace after KILL. Each look
+takes one step, so `status` and a waiting `run` never wait for the grace. A group is signalled only while it is
+provably the job's own: its leader, the wrapper, is gone (no new process can get the group's id while it has a
+member), or is still the wrapper by its start. A live process with that pid that started at another time leads a new
+group, which is never signalled.
 
 An isolated run that is cut off while `git worktree add` makes its worktree gets no line: its command never started.
 Its worktree may remain under `$DOTIME_HOME/worktrees`; `dotime-queue worktrees` lists it and `discard` removes it.
@@ -1599,14 +1631,24 @@ Environment variables:
 
 ## Files in the state folder
 
+The state folder is for its user alone. Every command that writes to it (`dotime-queue`, `dotime-mcp`, its job runner,
+the reaper, the scheduled-job report and the schedule tick, which runs as `dotime-queue`) first makes it with mode 700.
+When it already exists with bits for the group or for others, they are taken away, and one line on stderr says so:
+`dotime-queue: made the state folder <path> private: mode 0755 -> 0700`. A state folder that belongs to another user
+is left as it is, with a warning, and the command goes on. The folders the queue makes in it are 700 and its files 600;
+a journal or log an earlier release left wider is made 600 the next time a line is added. The umask is never changed,
+as the jobs inherit it: the files a job writes, also in the worktree of an isolated run, keep the job's own modes, and
+only the private state folder around them keeps other users out.
+
 | File | Content |
 | --- | --- |
 | `config.json` | Settings. Optional. |
+| `command-key` | 32 random bytes, the key of the hash `cmdKey` that journal lines keep of the command as it ran (see below). Made with mode 600 by the first `run` that needs it, written in full before it is put in place, and never changed; an empty or cut-off one, left by a process that died, is replaced once; removed, it is made again, and older lines then match no new run. |
 | `nested/` | One small file per nested run while it waits for a place and while it runs, so `status` can show it under its parent job; it names the slot or nested run, pid and start time of that job, so it never shows under a later job in the same slot. Its name without `.json` is the `DOTIME_PARENT` the run hands its own job, and it names the outer slot the run hands on in `DOTIME_JOB`. Removed by the run when it ends; the file of a run that died goes the same way as one in `slots/`. |
 | `places/` | One small file per place a running nested run holds under its parent job, named after that job's marker and start time and the place number. Claimed and freed the same way as a slot, and the file of a run that died goes the same way as one in `slots/`. |
 | `slots/`, `line/` | One small file per running and per waiting job. The files of ended processes are removed by a `run` that waits in line and by the reaper (not with `--dry`); `status` leaves them, except the slot of a [cut-off run](#cut-off-runs), which any of them journals as `lost` and removes. |
 | `journal.jsonl` | One line per job. |
-| `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. |
+| `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. While what a cut-off run left in its group is stopped, a `.group` note under the run's claim name keeps when TERM and KILL were sent. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
 | `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`. Only ever added to. |
 | `release-locks/` | One file per repository while a release of it runs, naming the `release` process that holds it, the release job (`job`) and the step it runs (`step`: the pid that leads its process group, its start marks, its name and the name of its program). Remove a file by hand only when no release, deploy or rollback of that repository runs. |
@@ -1614,13 +1656,13 @@ Environment variables:
 | `reaper-state.json` | CPU samples between reaper runs. |
 | `health.json` | The last health reading of a waiting job, with the live CPU reading when one was taken, the time the reading ended and the CPU times it ended on. Other waiting jobs reuse the reading for up to `pollMs`, and never once it is 5 seconds old; the next reading measures the CPU from the saved CPU times. A temporary `health.json.tmp-<pid>` that a process left behind when it died while writing is removed by the next saved reading once it is a minute old. |
 | `schedule-check.json`, `schedule-check.jsonl` | Rules and results of the scheduled-job report. |
-| `schedule.json` | The [scheduled jobs](#scheduled-jobs): `{ "v": 1, "jobs": [...] }`, each with `id`, `label`, `cwd`, `command` (the words), `every` or `cron`, `enabled`, `isolate` and `noSkip` when given, `createdAt`, and once handled `lastDue`, `lastStart`, `lastPid` and `lastBorn`. Written whole, under the lock, with mode 600; the tick runs nothing from it while another user owns it or others may write it. |
+| `schedule.json` | The [scheduled jobs](#scheduled-jobs): `{ "v": 1, "jobs": [...] }`, each with `id`, `label`, `cwd`, `command` (the words), `every` or `cron`, `enabled`, `isolate` and `noSkip` when given, `createdAt`, and once handled `lastDue`, `lastStart`, `lastPid` and `lastBorn` (the time read right after the run was started). Written whole, under the lock, with mode 600; the tick runs nothing from it while another user owns it or others may write it. |
 | `schedule.lock` | Held by a tick or a `schedule` change while it works; the lock of a process that is gone is taken over, after it is first moved to a name of the taker's own (`schedule.lock.stale-<pid>-<random>`), so only one of two takers wins. |
 | `schedule-notes.json` | The problems of the tick that were sent as a notice, so each is sent once. |
 | `schedule-runs/` | The output of the last run of each scheduled job, `<id>.log`. |
 | `schedule.log` | The lines of the tick, when the system entry that `schedule install` wrote starts it. |
 | `worktrees/` | The worktrees of [isolated runs](#isolated-runs), `<repo>-<id>`, with one state file `<id>.json` per kept job, and the temporary worktrees of `integrate` while it runs. |
-| `mcp-jobs/` | The jobs `dotime-mcp` started: per job id the request (`.json`), the runner and queue pids (`.pid`), how the queue process ended (`.exit`), its output (`.log`) and, for a lost job that was started again, the new job's id (`.rerun`). Removed by `dotime-mcp` 7 days after the job started, or sooner beyond 200 finished jobs; a job whose runner is still alive is kept. |
+| `mcp-jobs/` | The jobs `dotime-mcp` started: per job id the request (`.json`; a command with a secret value is stored redacted, with `redacted: true`, and its real words reach the runner on its command line only, so such a job is never started again when it is lost), the runner and queue pids (`.pid`), how the queue process ended (`.exit`), its output (`.log`) and, for a lost job that was started again, the new job's id (`.rerun`). Removed by `dotime-mcp` 7 days after the job started, or sooner beyond 200 finished jobs; a job whose runner is still alive is kept. |
 
 A file in `slots/`, `line/`, `nested/` or `places/` is also removed when its pid now belongs to a process that
 started later, and when its pid is not a whole number above 1. On Linux each of these files also keeps its process's
@@ -1632,9 +1674,12 @@ whatever its age says.
 
 Each line of `journal.jsonl` is one JSON object with `v` (the format, now 1), `label`, `project`, `projectKey`, `cwd`,
 `priority`, `queuedAt`, `startedAt`, `endedAt` (times in ISO form), `waitMin`, `runMin`, `outcome`, `exit`, `waitBy`
-(minutes waited per gate), `cmd`, `head` and `clean` (the commit and whether the tree was clean), `kind`, `limitMin`,
-`limitBasis` and `fp` (the hash of the code, used by the repeated-failure stop). Some lines add `stem`, `afterFix`,
-`signal`, `stopFailed`, `stoppedAt`, `reason` (on a failed, timed-out or stopped run: see [Failure
+(minutes waited per gate), `cmd` (the command line with its secret values hidden, as `release` prints them: see
+`redact.mjs`), `head` and `clean` (the commit and whether the tree was clean), `kind`, `limitMin`,
+`limitBasis`, `fp` (the hash of the code, used by the repeated-failure stop) and `cmdKey` (a keyed hash of the command
+as it ran: HMAC-SHA256 with the key in `command-key`, 32 hex digits). Some lines add `stem`, `afterFix`,
+`signal`, `stopFailed`, `stoppedAt`, `leftInGroup` (what was stopped in the job's group after it ended, also on a
+`lost` line), `reason` (on a failed, timed-out or stopped run: see [Failure
 reasons](#failure-reasons)), `longRunAt`, `warnedAt`, `nested` with `parentPid` (the `pid` of the job it ran in),
 `isolate` (an isolated run), `security` (the counts of a [security](#security) job), `stamp` (on a line with outcome
 `skipped`: the passing run it relied on), `scheduled` (the id of the scheduled job that started the run), `rerunOf` (the
@@ -1642,18 +1687,54 @@ MCP job that this run starts again) or `extraSlot` (the job ran in an extra slot
 run](#cut-off-runs). The schedule tick also writes lines of its own, with `scheduled` and outcome `missed` (with
 `missed`, the number of missed times, and `missedFrom` and `missedTo`), `busy` (with `busyPid`, the last run that still
 went), `could-not-start`, or `lost` (with `lostPid` and `lastStart`, a last run that ended with no line of its own).
+The command that runs is never changed. Two commands that differ only in a hidden value, such as `jest -t login` and
+`jest -t logout`, have the same `cmd` but not the same `cmdKey`, so they are not the same command. A pass stamp needs
+an equal `cmdKey` on both lines; a line without one, written before the hash was kept, stamps only a command with no
+hidden value and the same redacted form. The repeated-failure stop takes a different `cmdKey` for a changed command,
+and compares lines without one in their redacted form; when that form has a hidden value, the new run's command as it
+was typed is also compared with the line's `cmd`, which an older version wrote as it ran, and any difference lets the
+run through. The flaky flag and the run limits compare the redacted forms,
+so a line written before commands were redacted still matches a new run of the same command. These rules hold the
+same way on the rows of a [journal window](#the-journal-window).
 Lines written by `run` also carry `pid`, the pid of the `run` process, so whoever started that process can find its own
 line. Copies of the queue that share a state folder all read the same fields, so a field keeps its name; a new field is
 only ever added.
 
-The journal and the logs are only ever added to; nothing trims them. Delete or move them when they grow too large:
-the queue starts new ones. The run limits, the stamps and the repeated-failure stop then start again from no
-history. For the same reason, on a computer that starts fresh for every job, such as many CI runners, the queue
-never has a history.
+The journal and the logs are only ever added to; nothing trims them. The journal is never read whole, though: see [The
+journal window](#the-journal-window). Delete or move them when they grow too large: the queue starts new ones. The run
+limits, the stamps and the repeated-failure stop then start again from no history. For the same reason, on a computer
+that starts fresh for every job, such as many CI runners, the queue never has a history.
 
-These files stay on the computer, but they hold working folders, full command lines, job labels and the labels and
-log paths of scheduled jobs. Keep that in mind before sharing them, and when `DOTIME_NOTIFY_CMD` forwards notices to
-another service.
+### The journal window
+
+Nothing reads the whole journal. It is read from its end, 1 MB at a time, only as far back as the reader needs. Lines
+from several processes may come a little out of order, so the read goes on past a line up to a day before the window
+without returning it, and stops only once lines more than a day before the window fill half a chunk in a row. Only
+lines close below the window count toward that stop: within one window length of it, or a year when that is longer.
+A line older than that was written under a wrong clock: it is skipped, and lines like it never end the read however
+many come in a row; only the 32 MB cap does, with the warning below. `run` reads the largest of
+`limits.windowDays` (14 days, for run limits), `flakyWindowDays` (14, for the flaky note) and `limits.failWindowHours`
+(6 hours, for the repeated-failure stop); pass stamps and `passed` are looked for in the same window, so a pass older
+than that no longer skips a check. `release` reads the same window for its learned run limits and for what
+`--dry-run` says `run` would skip. `history`, `reasons` and `flaky` read their `--days`; the schedule tick and
+`schedule list` read back to a day before a job's last start (or, for one that never started, before it was added);
+the MCP server reads back to a job's start for its lost line. The rows are read and judged before the job waits, and
+are not kept while it waits or runs.
+
+At most 32 MB are read for one window. A journal that cannot be read, or whose window holds more than that, never
+counts as empty without a word: one warning line says so, for example `journal: <file> cannot be read (EACCES); no
+run is skipped on a pass stamp, and the repeated-failure stop could not be judged; hint: check the file, or move it
+away to start a new one`. On such a read no run is skipped. The repeated-failure stop still refuses on what was read,
+and the line says when it could not be judged, because the rows read do not reach back over its window. `history`,
+`reasons` and `flaky` print the same kind of line on stderr, and `queue_passed` and `queue_history` add it to their
+text and as `warning`; `release` and `schedule list` print it too. On such a read the schedule tick never takes the
+last run for lost, and says so in `schedule.log`, and the MCP server does not start a lost job again.
+
+These files stay on the computer, but they hold working folders, command lines (with the secret values that
+`redact.mjs` knows hidden), job labels and the labels and log paths of scheduled jobs. The output of a job, in
+`mcp-jobs/<id>.log` and `schedule-runs/<id>.log`, is kept as the job printed it, secrets included: no redaction can
+know them all, so these logs are mode 600 in the private state folder. Keep that in mind before sharing them, and when
+`DOTIME_NOTIFY_CMD` forwards notices to another service.
 
 ## Code layout
 
@@ -1673,7 +1754,8 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `release-job.mjs` | The job of `release`: the checks, security and build as nested runs, then the deploy, verify and rollback run directly, each under a run limit; the end line and notice when its `release` process has died, with the running step left to finish. | entry point | Starts the deploy, verify and rollback in process groups of their own and signals them; writes its pid and the step's group into its `release-locks/` file; appends to `releases.jsonl`; sends the not-restored and outcome-unknown notices. |
 | `step-relay.mjs` | The go-between of each direct release step: copies its stdout and stderr to the job's, and to the same regular file or `/dev/null` once the `release` process is gone or a write fails, letting go of the pipe, so a step left to finish never dies of a broken pipe and never keeps the caller's pipe open. | entry point | Starts the step with pipes in the group it leads; watches the `release` process; closes descriptors 1 and 2 and opens `/dev/null` in their place; re-raises the step's signal on itself. |
 | `release-log.mjs` | The release log: its lines, the outcome of each release, the previous release, and the `releases` lines. | library | Reads and appends `releases.jsonl`. |
-| `redact.mjs` | Hides secret values in a command before it is printed or stored: of secret flags, `-t`, `-p`, the password of `-u` and `--user`, `NAME=value` words, `Bearer`, `Authorization:`, `Cookie:` and key, token, secret or auth headers and URL user info, in each space-separated part of a word. | library | None. |
+| `redact.mjs` | Hides secret values in a command before it is printed or stored: of secret flags, `-t`, `-p`, the password of `-u` and `--user`, `NAME=value` words, `Bearer`, `Authorization:`, `Cookie:` and key, token, secret or auth headers and URL user info, in each space-separated part of a word; and the keyed hash of a command as it ran (`cmdKey`), by which pass stamps and the repeated-failure stop tell apart commands that differ only in a hidden value. | library | Creates `command-key` once and reads it. |
+| `statedir.mjs` | Makes the state folder private before a process writes to it: creates it with mode 700, takes group and other bits off one that has them with one line on stderr, and warns about one that belongs to another user; names the modes of the folders (700) and files (600) the queue creates. | library | Creates the state folder and changes its mode. |
 | `security.mjs` | The `security` command: its words, the checks on the folder and `--base`, the one queue job, and the summary for its journal line. | library | Makes and removes a private temp folder; reads the summary in it; runs `git rev-parse`. |
 | `security-scan.mjs` | The job of `security`: runs gitleaks, npm audit and osv-scanner, keeps only ids, files, lines, commits, packages and severities, prints them and writes the summary. | entry point | Runs `gitleaks`, `npm` and `osv-scanner`, which may use the network, and `git add --intent-to-add` and `git update-index --no-skip-worktree` and `--no-assume-unchanged` on a private copy of the index, each git with the attributes read from a `* diff` tree it writes to a private object folder; writes and removes 0600 report files, that copy and that folder, and writes the summary in the private folder. |
 | `outputfile.mjs` | What a failed job added to the file its stdout or stderr goes to, read back for its reason class. | library | Reads the file again, read only; runs `lsof` on macOS. |
@@ -1701,6 +1783,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `flaky.mjs` | Flaky checks: the ones that passed and failed on one commit, the note `run` prints, and the `flaky` lines. | library | None. |
 | `fingerprint.mjs` | A short hash of the code under test. | library | Runs read-only git commands, reads files in the working tree. |
 | `journal.mjs` | Journal lines, pass stamps and `history` totals. | library | Reads and appends `journal.jsonl`. |
+| `journal-window.mjs` | Reads the journal from its end, only as far back as a window and at most a byte cap, and the warning when it could not. | library | Reads `journal.jsonl`. |
 | `notices.mjs` | Done, long-run and idle-slot notices and the notices store. | library | Writes `notices/`; runs `ps` for CPU samples. |
 | `notify.mjs` | Sends a notice: log line, desktop notice, `DOTIME_NOTIFY_CMD`. | library | Appends `notify.log`, runs `osascript` or `notify-send` and the notify command. |
 | `idle.mjs` | Idle verdicts from CPU samples; the dev-server test. | library | None. |
@@ -1711,7 +1794,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `probes.mjs` | Readings from the operating system, one function each, with a macOS and a Linux branch where they differ. | library | Runs `ps`, on macOS also `memory_pressure`, `sysctl`, `pmset`, `osascript`, `launchctl`, `plutil`, on Linux `notify-send`; reads `/proc/meminfo` and the disk through `statfs`. |
 | `linux.mjs` | Readings Linux keeps in `/proc` and `/sys`, with their parsers. | library | Reads `/proc/meminfo`, `/proc/<pid>/stat` and `/sys/class/power_supply`. |
 | `ps.mjs` | Parsers for `ps` output. | library | None. |
-| `proctree.mjs` | Process trees: descendants, ancestors, a job's pids and CPU; group signals and stops. | library | Sends signals; runs `ps` when no listing is given. |
+| `proctree.mjs` | Process trees: descendants, ancestors, a job's pids and CPU; group signals and stops, also of what a job left in its group. | library | Sends signals; runs `ps` when no listing is given. |
 | `files.mjs` | JSON read with warnings, atomic JSON write, removal of abandoned temporary files, append with folder. | library | Reads, writes and removes the files it is handed. |
 | `timer.mjs` | Timers that can be cancelled, also ones longer than one Node timer can hold, and a sleep that can be ended early. | library | Sets and clears timers. |
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |

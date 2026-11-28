@@ -78,3 +78,36 @@ test("failStop: journal lines that name the fingerprint in full still count", ()
     assert.deepEqual(verdict([older(95, "f00d"), older(40, "f00d")], { ...job, fingerprint: "beef" }), { refuse: false, changed: "files" });
     assert.deepEqual(verdict([older(95, "beef"), failure(40)]), { refuse: false });
 });
+
+test("failStop: a failed line stored redacted, or an old one stored as it ran, both count for the same command", () => {
+    const cmd = 'pnpm run test:integration "--api-key=k1"';
+    const stored = 'pnpm run test:integration "--api-key=***"';
+    const withKey = { ...job, label: UNLABELLED, cmd };
+    const lines = (a, b) => [failure(95, { label: UNLABELLED, cmd: a }), failure(40, { label: UNLABELLED, cmd: b })];
+    assert.equal(verdict(lines(stored, stored), withKey).refuse, true, "two redacted lines");
+    assert.equal(verdict(lines(cmd, cmd), withKey).refuse, true, "two lines written before redaction");
+    assert.equal(verdict(lines(cmd, stored), withKey).refuse, true, "one of each");
+    assert.equal(verdict(lines(stored, stored), { ...withKey, label: SUITE }).refuse, true, "under a label as well");
+    assert.equal(verdict(lines(stored, stored), { ...withKey, cmd: "pnpm run test:integration --runInBand" }).refuse, false);
+});
+
+test("failStop: a retry whose hidden value changed is a changed command; the same hash a third time is refused", () => {
+    const stored = 'node deploy.mjs "--token=***"';
+    const lines = (a, b) => [failure(95, { cmd: stored, cmdKey: a }), failure(40, { cmd: stored, cmdKey: b })];
+    const retry = (cmdKey) => ({ ...job, cmd: 'node deploy.mjs "--token=k2"', cmdKey });
+    assert.deepEqual(verdict(lines("aa11", "aa11"), retry("bb22")), { refuse: false, changed: "command" });
+    assert.equal(verdict(lines("aa11", "aa11"), retry("aa11")).refuse, true);
+    assert.deepEqual(verdict(lines("aa11", "bb22"), retry("bb22")), { refuse: false }, "the two failures ran different commands");
+    assert.equal(verdict(lines(undefined, "aa11"), retry("aa11")).refuse, true, "a line without a hash compares as before");
+});
+
+test("failStop: old lines that hold the raw command and no hash are compared with the raw line of the new run", () => {
+    const raw = (key) => `node deploy.mjs "--token=${key}"`;
+    const lines = [failure(95, { cmd: raw("k1") }), failure(40, { cmd: raw("k1") })];
+    const retry = (key, fields = {}) => ({ ...job, cmd: 'node deploy.mjs "--token=***"', cmdKey: "bb22", raw: raw(key), ...fields });
+    assert.deepEqual(verdict(lines, retry("k2")), { refuse: false, changed: "command" });
+    assert.equal(verdict(lines, retry("k1")).refuse, true, "the same value a third time");
+    assert.equal(verdict(lines, retry("k2", { raw: undefined })).refuse, true, "without the raw line, as before");
+    const plain = [failure(95), failure(40)];
+    assert.equal(verdict(plain, { ...job, raw: "pnpm run test:integration" }).refuse, true, "nothing hidden");
+});

@@ -4,6 +4,7 @@
 // owner alone, and the tick runs nothing from a file another user owns or may write (scheduleTrust).
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { PRIVATE_DIR } from "./statedir.mjs";
 import { dirname } from "node:path";
 import { parseCron, parseEvery } from "./cron.mjs";
 import { readJson, STALE_TEMP_MS, writeJsonAtomic } from "./files.mjs";
@@ -67,7 +68,7 @@ export function scheduleTrust(file, uid, stat = statSync) {
  *  lock another process had just taken puts it back. deps: { isGone(owner), now, fs (renameSync, linkSync and
  *  readFileSync, for tests) }. Returns a function that frees the lock. */
 export function takeLock(file, owner, { isGone, now = Date.now(), fs = { renameSync, linkSync, readFileSync } }) {
-    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(dirname(file), { recursive: true, mode: PRIVATE_DIR });
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
             writeFileSync(file, JSON.stringify(owner), { flag: "wx", mode: OWNER_ONLY });

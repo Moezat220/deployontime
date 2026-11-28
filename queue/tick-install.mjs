@@ -4,6 +4,7 @@
 // deps, so tests use a made-up home folder and stand-ins for launchctl and systemctl.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { PRIVATE_DIR } from "./statedir.mjs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { shellWord } from "./args.mjs";
 import { OWNER_ONLY } from "./timetable.mjs";
@@ -171,7 +172,7 @@ const commandText = (words) => words.map(shellWord).join(" ");
 
 /** Makes the tick's log for its owner alone, before the system entry writes to it: it names commands and folders. */
 export function makeLog(file) {
-    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(dirname(file), { recursive: true, mode: PRIVATE_DIR });
     writeFileSync(file, "", { flag: "a", mode: OWNER_ONLY });
     chmodSync(file, OWNER_ONLY);
 }

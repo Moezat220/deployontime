@@ -1,10 +1,13 @@
 // The file helpers of the modules that keep state on disk: a JSON read that tells a missing file from a broken one,
 // a JSON write that no reader ever sees half done, the removal of temporary files a dead process left behind, and an
-// append that creates the folder first.
+// append that creates the folder first. The files they create are private to the user (PRIVATE_FILE) and so are the
+// folders (PRIVATE_DIR): they all live in the state folder.
 import {
-    appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+    appendFileSync, closeSync, fchmodSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync,
+    writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 import { MINUTE } from "./units.mjs";
 
 /** How old a temporary file must be before it counts as abandoned by a process that died while writing it. */
@@ -49,13 +52,13 @@ export function readJson(file, fallback = null, problem = null) {
 
 /** Writes JSON under a temporary name and then moves it into place, creating the folder first. Throws when the
  *  file cannot be written; the temporary file is removed again in that case. mode: the permissions of the new file,
- *  by default those the umask leaves. */
-export function writeJsonAtomic(file, value, space = undefined, mode = undefined) {
-    mkdirSync(dirname(file), { recursive: true });
+ *  PRIVATE_FILE by default (the umask can only take bits away). */
+export function writeJsonAtomic(file, value, space = undefined, mode = PRIVATE_FILE) {
+    mkdirSync(dirname(file), { recursive: true, mode: PRIVATE_DIR });
     const temp = tempName(file);
     try {
         rmSync(temp, { force: true });
-        writeFileSync(temp, JSON.stringify(value, null, space), mode === undefined ? undefined : { mode });
+        writeFileSync(temp, JSON.stringify(value, null, space), { mode });
         renameSync(temp, file);
     } catch (e) {
         rmSync(temp, { force: true });
@@ -63,11 +66,18 @@ export function writeJsonAtomic(file, value, space = undefined, mode = undefined
     }
 }
 
-/** Appends text to a file, creating its folder first. Returns false, without throwing, when that fails. */
+/** Appends text to a file, creating its folder first. A new file gets PRIVATE_FILE; one that a release before this
+ *  rule left readable by the group or others is made private as well. Returns false, without throwing, when that
+ *  fails. */
 export function appendLine(file, text) {
+    let fd;
     try {
-        mkdirSync(dirname(file), { recursive: true });
-        appendFileSync(file, text);
+        mkdirSync(dirname(file), { recursive: true, mode: PRIVATE_DIR });
+        fd = openSync(file, "a", PRIVATE_FILE);
+        if (fstatSync(fd).mode & 0o077) fchmodSync(fd, PRIVATE_FILE);
+        appendFileSync(fd, text);
         return true;
-    } catch { return false; }
+    } catch { return false; } finally {
+        if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ }
+    }
 }

@@ -24,11 +24,12 @@ import { appendRelease, previousRelease, readReleases } from "./release-log.mjs"
 import {
     afterDeployNeedMs, checkLabel, committedReleaseConfig, RELEASE_EXIT, releaseLockHolder, stepEntry, stepLimit, updateReleaseLock,
 } from "./release.mjs";
-import { parseLines, readLines } from "./journal.mjs";
+import { runWindowRows } from "./journal-window.mjs";
 import { runCommand } from "./run.mjs";
 import { cmdSecurity } from "./security.mjs";
 import { SCAN_EXIT } from "./security-scan.mjs";
 import { isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
+import { privateState } from "./statedir.mjs";
 import { BORN, OWNER, processGone, snapshot } from "./slots.mjs";
 import { RELAY_NO_START, relayWords } from "./step-relay.mjs";
 import { MINUTE } from "./units.mjs";
@@ -385,6 +386,7 @@ function insideOwnRelease(files, key) {
 }
 
 async function main(args = process.argv.slice(2)) {
+    privateState(paths().home);
     const settings = loadSettings();
     const files = paths();
     const tz = timeZone();
@@ -413,8 +415,8 @@ async function main(args = process.argv.slice(2)) {
         return USAGE_EXIT;
     }
     const project = folderProject(top);
-    const rows = parseLines(readLines(files.journal));
-    const deployLimitMs = stepLimit("deploy", read.config.deploy, { project, settings, rows, now: Date.now() }).killMin * MINUTE;
+    // The window `run` reads, and no more; the rows are not kept while the steps run.
+    const deployLimitMs = deployLimitOf(read.config, { project, settings, files, tz, say }) * MINUTE;
     const outer = releaseLockHolder(files, key);
     updateReleaseLock(files, key, outer, { job: OWNER });
     // The queue's run limit of this job counts from about when this process began.
@@ -426,6 +428,15 @@ async function main(args = process.argv.slice(2)) {
     } finally {
         watch.drop();
     }
+}
+
+/** The run limit of the deploy step in minutes, learned from the window of the journal `run` reads; a window that
+ *  could not be read whole is said through say, and the limit is learned from the lines read. */
+function deployLimitOf(config, { project, settings, files, tz, say }) {
+    const now = Date.now();
+    const read = runWindowRows(files.journal, settings, { tz, now, what: "the run limits are learned from the lines read only" });
+    if (read.warning) say(read.warning);
+    return stepLimit("deploy", config.deploy, { project, settings, rows: read.rows, now }).killMin;
 }
 
 if (isMainModule(import.meta.url)) process.exit(await main());

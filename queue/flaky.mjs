@@ -6,6 +6,7 @@ import { ageText } from "./clock.mjs";
 import { sameCheck } from "./failstop.mjs";
 import { isFailedRun, isStopped, lineProject, parseLines } from "./journal.mjs";
 import { UNLABELLED, UNSTAMPED_KINDS } from "./kinds.mjs";
+import { commandKey } from "./redact.mjs";
 import { DAY } from "./units.mjs";
 
 export const FLAKY_WINDOW_DAYS = 14;
@@ -47,7 +48,7 @@ function mixedOf(runs) {
     return mixedCommits ? { mixedCommits, passes, fails, lastEndedAt: new Date(last).toISOString() } : null;
 }
 
-const checkOf = (row) => ({ label: row.label, cmd: row.cmd ?? null, project: lineProject(row), cwd: row.cwd ?? null });
+const checkOf = (row) => ({ label: row.label, cmd: commandKey(row.cmd) ?? null, project: lineProject(row), cwd: row.cwd ?? null });
 
 /** The flaky checks in the window, newest mixed run first. lines: journal lines or rows. opts: { now, windowDays,
  *  from }. Each: { label, project, cwd, cmd, mixedCommits, passes, fails, lastEndedAt }. The newest run of a check

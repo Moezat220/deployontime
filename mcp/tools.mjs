@@ -12,9 +12,12 @@ import { historyLines, statusView } from "../queue/cli.mjs";
 import { flakyFor } from "../queue/flaky.mjs";
 import { gitState, isRepository } from "../queue/git.mjs";
 import { readHealth } from "../queue/health.mjs";
-import { cmdString, findStamp, historyWindow, isFailedRun, lineProject, parseLines, readLines } from "../queue/journal.mjs";
+import { findStamp, historyWindow, isFailedRun, lineProject } from "../queue/journal.mjs";
+import { readWindow, reportRows, stampFromWindow } from "../queue/journal-window.mjs";
 import { isLost, LOST_TEXT } from "../queue/lost.mjs";
+import { DAY } from "../queue/units.mjs";
 import { folderProject } from "../queue/project.mjs";
+import { commandKey, hasSecret, redactArgs, redactedCommand } from "../queue/redact.mjs";
 import { checkFolder, FAIL_ON_LEVELS, securityLabel, securityWords } from "../queue/security.mjs";
 import { snapshot } from "../queue/slots.mjs";
 import {
@@ -227,12 +230,20 @@ function folderOf(given, ctx) {
 
 const result = (lines, structured) => ({ text: lines.join("\n"), structured });
 
+// A slot held while what its gone holder left in its group is stopped: the group and the signal times, as ISO text.
+const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+function stoppingField(entry) {
+    const stop = entry.stop ?? {};
+    return { group: entry.pgid, termAt: iso(stop.termAt), ...(Number.isFinite(stop.killAt) ? { killAt: iso(stop.killAt) } : { killDue: iso(stop.killDue) }) };
+}
+
 function queueStatus(_args, ctx) {
     const { holders, queue, gate, capacity, lines } = statusView(ctx, ctx.readHealth);
     const now = Date.now();
     const job = (entry) => ({
         label: entry.label, pid: entry.pid, minutes: Math.max(0, Math.round((now - (entry.startedAt ?? entry.at)) / 60_000)),
         ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.stopping ? { stopping: stoppingField(entry) } : {}),
     });
     return result(lines, {
         slots: capacity.base, ...planFields(capacity), taken: holders.length, waiting: queue.length, gateOpen: !gate, gate: gate || null,
@@ -244,19 +255,21 @@ function queuePassed(args, ctx) {
     const cwd = folderOf(args.cwd, ctx);
     const commit = gitState(cwd);
     const folder = { project: folderProject(cwd), ...commit, repository: commit.head !== null || isRepository(cwd) };
-    const found = findStamp(readLines(ctx.files.journal), folder, args.match, { tz: ctx.tz });
+    const found = stampFromWindow(ctx.files.journal, ctx.settings, (rows) => findStamp(rows, folder, args.match, { tz: ctx.tz }), { tz: ctx.tz });
     const stamp = found.stamp;
-    return result([found.text], {
-        stamp: !!stamp, text: found.text, cwd,
-        ...(stamp ? { head: stamp.head, label: stamp.label, command: stamp.cmd, endedAt: stamp.endedAt, runMin: stamp.runMin } : {}),
+    return result([...(found.warning ? [found.warning] : []), found.text], {
+        stamp: !!stamp, text: found.text, cwd, ...(found.warning ? { warning: found.warning } : {}),
+        ...(stamp ? { head: stamp.head, label: stamp.label, command: commandKey(stamp.cmd), endedAt: stamp.endedAt, runMin: stamp.runMin } : {}),
     });
 }
 
 function queueHistory(args, ctx) {
     const days = args.days ?? 7;
     const range = historyWindow({ days, tz: ctx.tz });
-    const { all, byProject, lines } = historyLines(readLines(ctx.files.journal), range);
-    return result(lines, { days, jobs: all.jobs, all, byProject, lines });
+    const read = reportRows(ctx.files.journal, range.from, { tz: ctx.tz });
+    const { all, byProject, lines } = historyLines(read.rows, range);
+    const shown = read.warning ? [read.warning, ...lines] : lines;
+    return result(shown, { days, jobs: all.jobs, all, byProject, lines, ...(read.warning ? { warning: read.warning } : {}) });
 }
 
 /** The words of `dotime-queue run` for a request. Every value is joined to its flag with "=", so a value that starts
@@ -296,10 +309,10 @@ function queueRun(args, ctx) {
     };
     const id = startJob(request, ctx);
     const lines = [
-        `started job ${id}: "${label}", command ${cmdString(args.command)}, in ${cwd}`,
+        `started job ${id}: "${label}", command ${redactedCommand(args.command)}, in ${cwd}`,
         "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and output",
     ];
-    return result(lines, { jobId: id, state: "starting", label, command: args.command, cwd });
+    return result(lines, { jobId: id, state: "starting", label, command: redactArgs(args.command), cwd });
 }
 
 /** Starts `dotime-queue security` for the request, through the same runner as queue_run: the folder and base are
@@ -311,7 +324,7 @@ function queueSecurity(args, ctx) {
     const label = securityLabel(cwd);
     const words = securityWords({ label, base: args.base, failOn: args.failOn, offline: args.offline, full: args.full, maxWait: args.wait });
     const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: "security" };
-    const id = startJob(request, ctx);
+    const id = startJob(request, ctx, { ownWords: true });
     const lines = [
         `started job ${id}: "${label}", the secret and dependency check, in ${cwd}`,
         "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and result",
@@ -320,8 +333,12 @@ function queueSecurity(args, ctx) {
 }
 
 /** Stores a new job's request and starts its runner; returns the job id. A refusal when mcpMaxJobs jobs started here
- *  are still waiting or running. */
-function startJob(fields, ctx) {
+ *  are still waiting or running. A command with a secret value in its words (see redact.mjs) is stored redacted, with
+ *  redacted: true, and its real words go to the runner on its command line only, where the queue process shows them
+ *  as well while it runs; such a job is never started again when it is lost. Only the job's command is looked at, not
+ *  the queue's own words such as the label: a label like "oauth: unit tests" is no secret. ownWords: the command is
+ *  the queue's own (queue_security), with no words of the caller in it. */
+function startJob(fields, ctx, { ownWords = false } = {}) {
     const dir = jobsDir(ctx.files.home);
     pruneJobs(dir, { check: ctx.sameProcess });
     const max = ctx.settings.mcpMaxJobs;
@@ -331,17 +348,21 @@ function startJob(fields, ctx) {
             + `${max}; wait until one has finished (see queue_job and queue_status), then start this one again`);
     }
     const id = newJobId();
-    const { label, command, cwd, ...rest } = fields;
-    createJob(dir, id, { v: 1, id, label, command, cwd, createdAt: Date.now(), ...rest });
-    ctx.startRunner(dir, id, cwd, ctx.files.home);
+    const { label, command, cwd, queueArgs: words, ...rest } = fields;
+    const secret = !ownWords && hasSecret(command);
+    const stored = secret ? { command: redactArgs(command), queueArgs: redactArgs(words), redacted: true } : { command, queueArgs: words };
+    createJob(dir, id, { v: 1, id, label, cwd, createdAt: Date.now(), ...rest, ...stored });
+    ctx.startRunner(dir, id, cwd, ctx.files.home, secret ? words : null);
     return id;
 }
 
 /** Starts the runner of a job detached: in a session and process group of its own, with no tie to this process's
  *  standard streams, so it keeps going when the server exits or is stopped. home is the state folder as an absolute
- *  path: the runner and the queue run in the job's folder, where a relative DOTIME_HOME would name another folder. */
-export function startRunner(dir, id, cwd, home, env = process.env) {
-    const child = spawn(process.execPath, [RUNNER, dir, id], { cwd, detached: true, stdio: "ignore", env: { ...env, DOTIME_HOME: home } });
+ *  path: the runner and the queue run in the job's folder, where a relative DOTIME_HOME would name another folder.
+ *  words: the words of `dotime-queue run` to hand the runner after "--", when the request keeps them redacted. */
+export function startRunner(dir, id, cwd, home, env = process.env, words = null) {
+    const runnerArgs = [RUNNER, dir, id, ...(words ? ["--", ...words] : [])];
+    const child = spawn(process.execPath, runnerArgs, { cwd, detached: true, stdio: "ignore", env: { ...env, DOTIME_HOME: home } });
     child.on("error", () => { /* the job shows as lost once START_GRACE_MS has passed */ });
     child.unref();
     return child.pid;
@@ -357,6 +378,11 @@ function journalLine(request, pid, rows) {
         .find((row) => row.pid === pid.queuePid && row.label === request.label && Date.parse(row.queuedAt) >= from) ?? null;
 }
 
+// The line of a job's queue process ended after it was queued: the journal is read back to then (see journalLine).
+const lineSince = (pid) => (Number.isFinite(pid?.startedAt) ? pid.startedAt - 2000 : -Infinity);
+/** The journal rows journalLine() needs for a job. */
+const lineWindow = (job, ctx) => readWindow(ctx.files.journal, { since: lineSince(job.pid) }).rows;
+
 /** The flaky facts of the check a finished job ran, for a failed run or a refusal only, else null: the same note
  *  `dotime-queue run` prints then. */
 function flakyOf(row, journal, { settings }) {
@@ -369,7 +395,7 @@ function flakyOf(row, journal, { settings }) {
  *  queue process, or null when none was written (the run had not started its command); rerunAs the id of the job
  *  that started it again, or null; text the sentence that says so, and why it was not started again when it asked
  *  to be and was not. rows: the parsed journal, read when not given. */
-export function lostFacts(job, ctx, rows = parseLines(readLines(ctx.files.journal))) {
+export function lostFacts(job, ctx, rows = lineWindow(job, ctx)) {
     const row = journalLine(job.request, job.pid, rows);
     const lostAt = isLost(row) ? row.endedAt : null;
     const rerunAs = typeof job.rerun?.id === "string" ? job.rerun.id : null;
@@ -390,16 +416,22 @@ export function lostFacts(job, ctx, rows = parseLines(readLines(ctx.files.journa
 export function rerunLost(ctx, now = Date.now(), { make = createJob } = {}) {
     const dir = jobsDir(ctx.files.home);
     const started = [];
-    let rows = null;
     for (const id of jobIds(dir)) {
         const job = readJob(dir, id);
         const { request } = job;
         if (!request?.rerunIfLost || request.rerunOf || job.rerun || job.exit || !job.pid) continue;
         if (runnerActive(job, now, ctx.sameProcess)) continue;
         if (ctx.sameProcess(job.pid.queuePid, job.pid.startedAt, { group: job.pid.runnerPid, ticks: job.pid.queueTicks, boot: job.pid.boot })) continue;
-        rows ??= parseLines(readLines(ctx.files.journal));
-        const line = journalLine(request, job.pid, rows);
+        // A journal read short of the job's start may miss its line, so such a job is not started again.
+        const read = readWindow(ctx.files.journal, { since: lineSince(job.pid) });
+        if (!read.complete || read.problem) continue;
+        const line = journalLine(request, job.pid, read.rows);
         if (line && !isLost(line)) continue;
+        // Its real words were never stored, so it cannot be started again.
+        if (request.redacted) {
+            claimRerun(dir, id, null, now, "its command held a secret value, which is not kept on disk");
+            continue;
+        }
         const active = activeJobs(dir, { now, check: ctx.sameProcess }).length;
         if (active >= ctx.settings.mcpMaxJobs) {
             claimRerun(dir, id, null, now, `${active} ${active === 1 ? "job" : "jobs"} running`);
@@ -458,7 +490,9 @@ function queueJob(args, ctx) {
     const { request } = job;
     const where = stateOf(job, ctx.files, ctx.sameProcess);
     const info = {
-        jobId: id, state: where.state, label: request.label, command: request.command, cwd: request.cwd,
+        jobId: id, state: where.state, label: request.label,
+        // A request stored before commands were redacted holds the raw words: they are hidden here as well.
+        command: redactArgs(request.command), cwd: request.cwd,
         createdAt: new Date(request.createdAt).toISOString(),
         ...(where.position ? { position: where.position } : {}),
         ...(where.nested ? { nested: true } : {}),
@@ -474,7 +508,10 @@ function queueJob(args, ctx) {
     }
     if (request.rerunOf) head += `; started again for the lost job ${request.rerunOf}`;
     if (job.exit) {
-        const journal = parseLines(readLines(ctx.files.journal));
+        // The flaky window, and back to the end of this job, is all that is read.
+        const flakyFrom = Date.now() - ctx.settings.flakyWindowDays * DAY;
+        const since = Number.isFinite(job.exit.endedAt) ? Math.min(flakyFrom, job.exit.endedAt) : flakyFrom;
+        const journal = readWindow(ctx.files.journal, { since }).rows;
         const row = journalLine(request, job.pid, journal);
         const flaky = flakyOf(row, journal, ctx);
         const outcome = row?.outcome ?? (job.exit.exit === USAGE_EXIT ? "usage-error" : null);
@@ -520,7 +557,7 @@ const HANDLERS = {
 /** The deps a real server hands to the tools, on top of the settings, files and zone read for each call. */
 export const realToolDeps = (env) => ({
     env, cwd: () => process.cwd(), readHealth, sameProcess, kill: (pid, signal) => process.kill(pid, signal),
-    startRunner: (dir, id, cwd, home) => startRunner(dir, id, cwd, home, env),
+    startRunner: (dir, id, cwd, home, words) => startRunner(dir, id, cwd, home, env, words),
 });
 
 /** Runs a tool and gives the tools/call result: { content, structuredContent, isError }. A tool name that is not

@@ -7,11 +7,12 @@
 // share one claim and one release log. A separate clone is another repository.
 import { createHash, randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { flagError, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
 import { readJson, tempName, writeJsonAtomic } from "./files.mjs";
-import { parseLines, readLines } from "./journal.mjs";
+import { runWindowRows } from "./journal-window.mjs";
 import { cmdStem, kindOf, RELEASE_KIND } from "./kinds.mjs";
 import { decideLimit, kindStats, stemStats } from "./limits.mjs";
 import { claimHolder, freeBroken } from "./lost.mjs";
@@ -236,12 +237,12 @@ export function holderWords(entry, file, { gone = processGone, groupGone = stepG
 /** Takes the release claim of a repository: { file } when this process holds it now, or { held, claim } with the entry
  *  of the live holder and the path of its file. dirs: { releaseLocks, lost }. key: the repoKey. gone(entry) tells whether the holders have ended. */
 export function takeReleaseLock(dirs, key, { now = Date.now(), gone = releaseHolderGone, owner = OWNER, top = key } = {}) {
-    mkdirSync(dirs.releaseLocks, { recursive: true });
+    mkdirSync(dirs.releaseLocks, { recursive: true, mode: PRIVATE_DIR });
     const file = lockFile(dirs.releaseLocks, key);
     let held = null;
     for (let tries = 0; tries < 3; tries++) {
         const temp = `${tempName(file)}-${randomBytes(4).toString("hex")}`;
-        writeFileSync(temp, JSON.stringify({ ...owner, at: now, repo: key, top }));
+        writeFileSync(temp, JSON.stringify({ ...owner, at: now, repo: key, top }), { mode: PRIVATE_FILE });
         try {
             linkSync(temp, file);
             return { file };
@@ -363,14 +364,21 @@ export async function cmdRelease(args, ctx, deps) {
     const tracked = (deps.isTracked ?? gitTracks)(top, CONFIG_FILE);
     const project = folderProject(top);
     const commit = deps.gitState(top);
-    const rows = parseLines(readLines(files.journal));
     const now = deps.now();
+    // The window `run` reads, and no more; the rows are dropped before the release job is waited for.
+    const learned = (what) => {
+        const read = runWindowRows(files.journal, settings, { tz: ctx.tz, now, what, options: ctx.journalRead });
+        if (read.warning) say(read.warning);
+        return read;
+    };
     const previous = previousRelease(readReleases(files.releases), key);
     if (parsed.dryRun) {
+        const { rows, warning } = learned("no check is shown as skipped, and the run limits are learned from the lines read only");
         const deployLimit = stepLimit("deploy", config.deploy, { project, settings, rows, now }).killMin;
         const would = (check) => (hasSecret(check.command)
             ? { skip: false, why: "never skipped, its command has a hidden value" }
-            : deps.wouldSkip({ label: checkLabel(project, check.label), command: check.command }, { top, commit, rows }));
+            : warning ? { skip: false, why: "the journal window could not be read whole" }
+                : deps.wouldSkip({ label: checkLabel(project, check.label), command: check.command }, { top, commit, rows }));
         for (const line of dryRunLines({ config, top, project, commit, previous, deployLimit, tracked }, would)) deps.print(line);
         return 0;
     }
@@ -393,7 +401,8 @@ export async function cmdRelease(args, ctx, deps) {
     const dropLock = () => dropReleaseLock(lock.file);
     process.on("exit", dropLock);
     try {
-        const budget = releaseBudgetMin(committed.config, { project, settings, rows, now });
+        const learnedRows = () => learned("the run limits are learned from the lines read only").rows;
+        const budget = releaseBudgetMin(committed.config, { project, settings, rows: learnedRows(), now });
         const label = parsed.label ?? `${project}: release`;
         const runArgs = [
             "run", `--label=${label}`, `--kind=${RELEASE_KIND}`, `--max-wait=${parsed.maxWait}`, `--max-run=${budget}`, "--",

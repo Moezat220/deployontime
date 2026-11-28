@@ -6,6 +6,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isMainModule, paths, timeZone } from "./settings.mjs";
+import { privateState } from "./statedir.mjs";
 import { dateTime } from "./clock.mjs";
 import { notify } from "./notify.mjs";
 import { probeReadPlist, probeScheduledJobs } from "./probes.mjs";
@@ -154,6 +155,7 @@ async function main() {
     const asJson = process.argv.includes("--json");
     const now = Date.now();
     const files = paths();
+    if (!dry) privateState(files.home);
     const tz = timeZone();
     const { results, error, warnings } = checkAll({ now, rulesFile: files.scheduleRules, tz });
     const text = error ? [...warnings, error].join("; ") : reportText(results, warnings);

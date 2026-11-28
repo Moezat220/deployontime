@@ -884,7 +884,7 @@ test("redaction: -u and --user hide the password, -p and --password the value, a
         [["db", "--password", "pw5"], ["db", "--password", REDACTED]],
         [["db", "--password=pw6"], ["db", `--password=${REDACTED}`]],
         [["curl", "-H", "X-Api-Key: k1"], ["curl", "-H", `X-Api-Key: ${REDACTED}`]],
-        [["curl", "-H", "x-auth-token:k2"], ["curl", "-H", `x-auth-token: ${REDACTED}`]],
+        [["curl", "-H", "x-auth-token:k2"], ["curl", "-H", `x-auth-token:${REDACTED}`]],
         [["curl", "-H", "X-Client-Secret: k3"], ["curl", "-H", `X-Client-Secret: ${REDACTED}`]],
         [["curl", "-H", "X-Upstream-Auth: k4"], ["curl", "-H", `X-Upstream-Auth: ${REDACTED}`]],
         [["curl", "-H", "X-Api-Key:", "k5"], ["curl", "-H", "X-Api-Key:", REDACTED]],
@@ -933,4 +933,23 @@ test("release: with a tree git calls clean, a working config that is not the com
     testGit(repo, "rm", "-q", "dotime.release.json");
     testGit(repo, "commit", "-q", "-m", "drop the config");
     assert.match(committedReleaseConfig(top, gitState(top).head).refused, /dotime\.release\.json is not in commit [0-9a-f]{8}/);
+});
+
+test("release --dry-run: a pass stamp older than the window run reads is no skip, as run makes none on it", async () => {
+    const box = sandbox();
+    const check = [NODE, join(box.live, "mark.cjs"), "tests"];
+    const passed = await cli(box, ["run", "--label", "shop: tests", "--", ...check]);
+    assert.equal(passed.code, 0, passed.stderr);
+    const fresh = await cli(box, ["release", "--dry-run"]);
+    assert.match(fresh.stdout, /^release: 1\. check "shop: tests": would be skipped, passed on commit [0-9a-f]{8}; /m, "a fresh pass is a skip");
+    const file = join(box.home, "journal.jsonl");
+    const back = (t) => (t ? new Date(Date.parse(t) - 15 * 86_400_000).toISOString() : t);
+    const rows = readFileSync(file, "utf8").trim().split("\n").map((t) => JSON.parse(t));
+    const older = (r) => ({ ...r, queuedAt: back(r.queuedAt), startedAt: back(r.startedAt), endedAt: back(r.endedAt) });
+    writeFileSync(file, rows.map((r) => `${JSON.stringify(older(r))}\n`).join(""));
+    const old = await cli(box, ["release", "--dry-run"]);
+    assert.equal(old.code, 0, old.stderr);
+    assert.match(old.stdout, /^release: 1\. check "shop: tests": would run; /m);
+    const ran = await cli(box, ["run", "--label", "shop: tests", "--", ...check]);
+    assert.doesNotMatch(ran.stderr, /skipped:/, "run makes no skip on it either");
 });

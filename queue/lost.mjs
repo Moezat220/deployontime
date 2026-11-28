@@ -15,9 +15,11 @@
 // that ran.
 import { randomBytes } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { PRIVATE_DIR } from "./statedir.mjs";
 import { basename, join } from "node:path";
 import { readJson, STALE_TEMP_MS } from "./files.mjs";
-import { append, parseLines, readLines, record } from "./journal.mjs";
+import { append, record } from "./journal.mjs";
+import { readWindow } from "./journal-window.mjs";
 
 /** The environment variable that tells `run` it is the re-run of a lost MCP job, by that job's id. */
 export const RERUN_MARKER = "DOTIME_RERUN_OF";
@@ -27,6 +29,8 @@ const CLAIM_END = ".claim";
 const DONE_END = ".done";
 const BROKEN_END = ".broken";
 const TAKEN = ".taken-";
+/** The ending of the note a finder keeps while it stops what a gone holder left in its process group (slots.mjs). */
+export const GROUP_END = ".group";
 // A done claim, or a look at a broken file, is removed once it is this old: its process finished or died meanwhile.
 const STALE_DONE_MS = 10 * STALE_TEMP_MS;
 
@@ -54,17 +58,19 @@ function draftOf(entry) {
 
 /** The lost journal line of a run. draft: its journal fields so far, as journalWriter().draft() gives them; endedAt:
  *  when it was found. */
-export function lostRow(draft, endedAt, source) {
+export function lostRow(draft, endedAt, source, fields = {}) {
     return record({
         ...draft, endedAt, outcome: "lost", exit: null, tally: draft.tally ?? {},
-        extra: { ...(draft.extra ?? {}), reason: lostReason(source) },
+        extra: { ...(draft.extra ?? {}), ...fields, reason: lostReason(source) },
     });
 }
 
 /** Whether the journal already has a line of the run that held this slot: one with its queue pid and start time. */
 function journalled(entry, journalFile) {
     const startedAt = isoOrNull(entry.startedAt);
-    return parseLines(readLines(journalFile)).some((row) => row.pid === entry.pid && row.startedAt === startedAt);
+    // A line of that run ended after it started, so the journal is read back to its start only.
+    const since = Number.isFinite(entry.startedAt) ? entry.startedAt : -Infinity;
+    return readWindow(journalFile, { since }).rows.some((row) => row.pid === entry.pid && row.startedAt === startedAt);
 }
 
 const part = (value) => (Number.isFinite(value) ? String(Math.round(value)) : "x");
@@ -83,7 +89,7 @@ const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
  *  folder. Never throws. */
 export function claimHolder(file, entry, dir) {
     try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
         const claim = join(dir, `${claimBase(entry)}${CLAIM_END}`);
         try { linkSync(file, claim); } catch { return null; }
         const held = readJson(claim);
@@ -107,7 +113,7 @@ export function claimHolder(file, entry, dir) {
 export function freeBroken(file, dir, now = Date.now()) {
     let look = null;
     try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
         look = join(dir, `broken-${process.pid}-${randomBytes(4).toString("hex")}${BROKEN_END}`);
         try { linkSync(file, look); } catch { look = null; return; }
         const seen = statSync(look);
@@ -122,7 +128,7 @@ export function freeBroken(file, dir, now = Date.now()) {
  *  linked to its done name first, which only one process can hold: a claim another process took over in the
  *  meantime is no longer ours, and nothing is written. A line that could not be written leaves the claim for the
  *  next finder. Returns the line, or null. */
-function settle(claim, entry, journalFile, now, beforeAppend) {
+function settle(claim, entry, journalFile, now, beforeAppend, fields) {
     const done = `${baseOf(claim)}${DONE_END}`;
     // A link and not a rename: a rename would replace the done claim of another process that settles the same run,
     // which a link that looked up the slot path before it was freed can let in.
@@ -130,7 +136,7 @@ function settle(claim, entry, journalFile, now, beforeAppend) {
     let keep = false;
     try {
         if (!Number.isFinite(entry?.startedAt) || !Number.isInteger(entry.pid) || journalled(entry, journalFile)) return null;
-        const row = lostRow(draftOf(entry), now, "slot");
+        const row = lostRow(draftOf(entry), now, "slot", fields);
         beforeAppend?.();
         if (append(row, journalFile)) return row;
         keep = true;
@@ -149,11 +155,11 @@ function settle(claim, entry, journalFile, now, beforeAppend) {
  *  and start time found dead or reused. Claimed with claimHolder(), so only one process goes on and a file that is a
  *  newer holder's is left alone. A holder that had not started its command writes no line, and its slot is freed all
  *  the same. Returns the line written, or null. dirs: { lost, journal }. beforeAppend: called just before the line is
- *  written, for tests. Never throws. */
-export function recordLost(file, entry, dirs, now = Date.now(), { beforeAppend } = {}) {
+ *  written, for tests; fields: more fields for the line, such as leftInGroup. Never throws. */
+export function recordLost(file, entry, dirs, now = Date.now(), { beforeAppend, fields } = {}) {
     try {
         const won = claimHolder(file, entry, dirs.lost);
-        return won ? settle(won.claim, won.entry, dirs.journal, now, beforeAppend) : null;
+        return won ? settle(won.claim, won.entry, dirs.journal, now, beforeAppend, fields) : null;
     } catch {
         return null;
     }
@@ -171,7 +177,7 @@ export function finishAbandoned(dirs, now = Date.now()) {
         try {
             // The link that made the claim changed its ctime, not its mtime, which is the slot file's own.
             const age = now - statSync(file).ctimeMs;
-            if (name.endsWith(DONE_END) || name.endsWith(BROKEN_END)) {
+            if (name.endsWith(DONE_END) || name.endsWith(BROKEN_END) || name.endsWith(GROUP_END)) {
                 if (age > STALE_DONE_MS) rmSync(file, { force: true });
                 continue;
             }
@@ -190,10 +196,11 @@ export function finishAbandoned(dirs, now = Date.now()) {
     return rows;
 }
 
-/** Whether a claim of the run of this queue pid is still being settled, so its line may be on the way. */
+/** Whether a claim of the run of this queue pid is still being settled, or what it left in its group is being
+ *  stopped, so its line may be on the way. */
 export function claimPending(dirs, pid) {
     try {
-        const open = (name) => name.endsWith(CLAIM_END) || name.endsWith(DONE_END) || name.includes(TAKEN);
+        const open = (name) => name.endsWith(CLAIM_END) || name.endsWith(DONE_END) || name.endsWith(GROUP_END) || name.includes(TAKEN);
         return readdirSync(dirs.lost).some((name) => name.startsWith(`${pid}-`) && open(name));
     } catch {
         return false;

@@ -163,3 +163,22 @@ export async function stopGroup(pgid, procs, { graceMs, isAlive = alive, kill = 
     }
     return refused.length ? { stopped: false, why: `KILL refused for pid ${refused.join(", ")}` } : { stopped: true };
 }
+
+/** Stops what is left in a job's process group once the wrapper that led it has ended: TERM to the group, then KILL
+ *  once graceMs have passed with a member still there. The group is looked at every stepMs with sleep(ms). Returns
+ *  null when the group had no member left, else { stoppedBy } with the signal that ended it, or { stoppedBy: null,
+ *  refused } with the text of the signal that was refused. A group of another user counts as having members. */
+export async function stopLeftGroup(pgid, { graceMs, sleep, kill = sendSignal, stepMs = 50 }) {
+    const present = () => {
+        const probe = signalGroup(pgid, 0, kill);
+        return probe.sent || probe.code === "EPERM";
+    };
+    if (!present()) return null;
+    const term = signalGroup(pgid, "SIGTERM", kill);
+    if (!term.sent && term.code !== "ESRCH" && term.code !== "EPERM") return { stoppedBy: null, refused: `TERM refused for group ${pgid} (${term.code})` };
+    for (let waited = 0; waited < graceMs && present(); waited += stepMs) await sleep(Math.min(stepMs, graceMs - waited));
+    if (!present()) return { stoppedBy: "SIGTERM" };
+    const last = signalGroup(pgid, "SIGKILL", kill);
+    if (!last.sent && last.code !== "ESRCH") return { stoppedBy: null, refused: `KILL refused for group ${pgid} (${last.code})` };
+    return { stoppedBy: "SIGKILL" };
+}

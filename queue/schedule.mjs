@@ -8,8 +8,9 @@ import { resolve } from "node:path";
 import { flagError, opt, SCHEDULE_FLAGS, USAGE_EXIT } from "./args.mjs";
 import { dateTime } from "./clock.mjs";
 import { nextDue, parseCron, parseEvery, timesText } from "./cron.mjs";
-import { parseLines, readLines } from "./journal.mjs";
+import { journalWarning, readWindow } from "./journal-window.mjs";
 import { UNLABELLED } from "./kinds.mjs";
+import { DAY } from "./units.mjs";
 import { cmdInstall, cmdUninstall } from "./tick-install.mjs";
 import { runTick } from "./tick.mjs";
 import { changeSchedule, readSchedule } from "./timetable.mjs";
@@ -129,7 +130,13 @@ function cmdList(files, deps) {
         deps.print("schedule: none");
         return 0;
     }
-    const rows = parseLines(readLines(files.journal));
+    // The last line of a job is never older than a day before its last start, or before it was added when it never
+    // started, so the journal is read back that far.
+    const from = (j) => [Date.parse(j.lastStart), Date.parse(j.createdAt)].find(Number.isFinite) ?? -Infinity;
+    const window = readWindow(files.journal, { since: Math.min(...read.jobs.map(from)) - DAY, ...deps.journalRead });
+    const warning = journalWarning(window, files.journal, { tz: deps.zone, what: "a last outcome may be missing" });
+    if (warning) deps.say(warning);
+    const rows = window.rows;
     for (const job of read.jobs) deps.print(jobLine(job, rows, deps.now(), deps));
     return 0;
 }

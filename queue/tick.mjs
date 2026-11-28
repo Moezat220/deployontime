@@ -14,14 +14,15 @@ import { join } from "node:path";
 import { dateTime } from "./clock.mjs";
 import { dueBetween } from "./cron.mjs";
 import { readJson, writeJsonAtomic } from "./files.mjs";
-import { append, cmdString, isTickNote, parseLines, readLines, record } from "./journal.mjs";
+import { append, cmdString, isTickNote, record } from "./journal.mjs";
+import { readWindow } from "./journal-window.mjs";
 import { bootId, startMarks, startTicks } from "./linux.mjs";
 import { claimPending, lostReason } from "./lost.mjs";
 import { JOB_MARKER, NO_SKIP_MARKER, PARENT_MARKER } from "./nested.mjs";
 import { folderProject } from "./project.mjs";
 import { snapshot } from "./slots.mjs";
 import { jobProblem, OWNER_ONLY, readSchedule, scheduleTrust, takeLock, writeSchedule } from "./timetable.mjs";
-import { MINUTE } from "./units.mjs";
+import { DAY, MINUTE } from "./units.mjs";
 
 /** How recent one missed due time may be and still be a tick that came a few seconds late, which gets its journal line
  *  but no notice; also how far ahead a lastDue may lie before it counts as odd. */
@@ -78,13 +79,15 @@ export function stillGoing(job, isGone, now = 0, rows = () => []) {
 /** Was the last run this job started cut off, with no journal line of its own? Its pid, saved, is gone (isGone), no
  *  line of this job from a run with that pid exists (one queued more than a day before lastStart is from an earlier
  *  process with the same pid), and no claim of its slot is still being settled (see lost.mjs; such a claim writes the
- *  line itself). rows() gives the journal lines; the tick's own lines do not count. */
+ *  line itself). rows() gives the journal lines, or null when they could not be read whole, which is never lost; the
+ *  tick's own lines do not count. */
 export function lastRunLost(job, isGone, rows, files) {
     if (!Number.isInteger(job.lastPid) || !isGone(lastRunOf(job))) return false;
     const started = Date.parse(job.lastStart);
     if (!Number.isFinite(started) || claimPending(files, job.lastPid)) return false;
     const own = (r) => r.scheduled === job.id && !r.byTick && r.pid === job.lastPid && Date.parse(r.queuedAt) >= started - 24 * 60 * MINUTE;
-    return !rows().some(own);
+    const list = rows();
+    return list !== null && !list.some(own);
 }
 
 /** A journal line written by the tick itself, for a job it did not start as a run: missed, busy, could-not-start, or
@@ -105,7 +108,7 @@ export function startRun(job, files, deps) {
     } catch {
         return { error: `the folder ${job.cwd} is missing` };
     }
-    mkdirSync(files.scheduleRuns, { recursive: true });
+    mkdirSync(files.scheduleRuns, { recursive: true, mode: 0o700 });
     const log = openSync(join(files.scheduleRuns, `${job.id}.log`), "w", OWNER_ONLY);
     try {
         fchmodSync(log, OWNER_ONLY);
@@ -167,10 +170,26 @@ function trySave(files, jobs, deps) {
  *  Returns { saveError } when the first save failed, in which case nothing was journalled or started. */
 function tickJob(job, plan, now, jobs, files, deps) {
     const { print } = deps;
-    const rows = () => parseLines(readLines(files.journal));
+    // Only lines from a day before the last start on are looked at (stillGoing, lastRunLost).
+    const lastStarted = Date.parse(job.lastStart);
+    let read = null;
+    const window = () => (read ??= readWindow(files.journal, { since: Number.isFinite(lastStarted) ? lastStarted - DAY : -Infinity, ...deps.journalRead }));
+    const rows = () => window().rows;
+    // A read that did not reach back over the window may miss the run's own line, so it never makes the run lost.
+    let unread = false;
+    const wholeRows = () => {
+        const w = window();
+        if (w.complete && !w.problem) return w.rows;
+        unread = true;
+        return null;
+    };
     const busy = stillGoing(job, deps.isGone, now, rows);
-    const lost = !busy && lastRunLost(job, deps.isGone, rows, files);
+    const lost = !busy && lastRunLost(job, deps.isGone, wholeRows, files);
     const head = `${job.id} "${job.label}"`;
+    if (unread) {
+        print(`schedule tick: not judged lost ${head}, the last run, pid ${job.lastPid}, is gone, but the journal could not be read `
+            + `back to its start (${window().problem ?? "over the read cap"}); it counts as free`);
+    }
     const before = { lastStart: job.lastStart, lastPid: job.lastPid, lastBorn: job.lastBorn, lastTicks: job.lastTicks, lastBoot: job.lastBoot };
     job.lastDue = iso(plan.due);
     if (!busy) {
@@ -214,8 +233,11 @@ function tickJob(job, plan, now, jobs, files, deps) {
         Object.assign(job, before);
         for (const key of Object.keys(before)) if (job[key] === undefined) delete job[key];
     } else {
+        // The start of the run is read right after it was started, not taken from the tick's own start: a slow
+        // notice or a long journal read in between would make the live run look like a reused pid on the next tick.
+        const born = deps.now();
         const { ticks, boot } = startMarks(started.pid, { readTicks: deps.startTicks ?? startTicks, readBoot: deps.bootId ?? bootId });
-        Object.assign(job, { lastPid: started.pid, lastBorn: now, ...(ticks === undefined ? {} : { lastTicks: ticks }), ...(boot ? { lastBoot: boot } : {}) });
+        Object.assign(job, { lastPid: started.pid, lastBorn: born, ...(ticks === undefined ? {} : { lastTicks: ticks }), ...(boot ? { lastBoot: boot } : {}) });
         print(`schedule tick: started ${head}, pid ${started.pid}, due ${dateTime(plan.due, deps.zone)}`);
     }
     const late = trySave(files, jobs, deps);

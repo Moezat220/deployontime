@@ -4,16 +4,17 @@
 // Signals are sent only to processes started here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, isolateProcess, makeRepo, pause, tempDir, track, until } from "../queue/testkit.mjs";
+import { cleanEnv, git, isolateProcess, makeRepo, pause, tempDir, track, until } from "../queue/testkit.mjs";
 
 isolateProcess("mcp");
 const { lineReader } = await import("./server.mjs");
-const { argumentProblems, lostFacts, queueArgs, rerunLost, TOOLS } = await import("./tools.mjs");
+const { argumentProblems, callTool, lostFacts, queueArgs, rerunLost, TOOLS } = await import("./tools.mjs");
 const { paths } = await import("../queue/settings.mjs");
 const { createJob, jobFiles, pruneJobs, tailLines } = await import("./jobs.mjs");
 const { alive } = await import("../queue/proctree.mjs");
@@ -302,6 +303,45 @@ test("queue_run: a check runs, the same check on the same commit is skipped, and
     const outside = await server.call("queue_passed", { match: "unit", cwd: tempDir("mcp-plain") });
     assert.equal(outside.content[0].text, "no stamp: this folder is not a git checkout");
     await server.close();
+});
+
+test("queue_run: the state folder and job files are private, and a key in the command is stored nowhere", async () => {
+    const box = sandbox();
+    // A fresh state folder, made by the server.
+    const home = join(tempDir("mcp-fresh"), "state");
+    mkdirSync(home);
+    writeFileSync(join(home, "config.json"), readFileSync(join(box.home, "config.json")));
+    chmodSync(home, 0o755);
+    const fresh = { ...box, home, env: { ...box.env, DOTIME_HOME: home } };
+    const server = startServer(fresh);
+    const key = `fake${randomBytes(9).toString("hex")}`;
+    writeFileSync(join(box.repo, "echo.js"), "console.log(process.argv[2].length)\n");
+    git(box.repo, "add", "echo.js");
+    git(box.repo, "commit", "-q", "-m", "echo");
+    const args = { label: "shop: unit tests", command: [NODE, "echo.js", `--api-key=${key}`] };
+    const started = await server.call("queue_run", { cwd: box.repo, ...args });
+    assert.equal(started.content[0].text.includes(key), false);
+    const id = started.structuredContent.jobId;
+    await until(() => existsSync(jobFiles(jobsFolder(fresh), id).pid));
+    track(JSON.parse(readFileSync(jobFiles(jobsFolder(fresh), id).pid, "utf8")).runnerPid, { group: true });
+    const done = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([done.exitCode, done.tail], [0, String(`--api-key=${key}`.length)], "the job got the real words");
+    const mode = (path) => statSync(path).mode & 0o777;
+    assert.equal(mode(home), 0o700);
+    assert.equal(mode(jobsFolder(fresh)), 0o700);
+    assert.equal(mode(join(home, "journal.jsonl")), 0o600);
+    const files = jobFiles(jobsFolder(fresh), id);
+    for (const file of [files.request, files.log, files.pid, files.exit]) assert.equal(mode(file), 0o600, file);
+    for (const file of [files.request, join(home, "journal.jsonl")]) assert.equal(readFileSync(file, "utf8").includes(key), false, file);
+    assert.equal(JSON.parse(readFileSync(files.request, "utf8")).redacted, true);
+    const passed = await server.call("queue_passed", { match: "unit tests", cwd: box.repo });
+    assert.equal(passed.structuredContent.stamp, true);
+    assert.equal(JSON.stringify(passed).includes(key), false);
+    assert.match(passed.structuredContent.command, /"--api-key=\*\*\*"$/);
+    const job = await server.call("queue_job", { jobId: id });
+    assert.equal(JSON.stringify(job.structuredContent.command).includes(key), false);
+    await server.close();
+    assert.match(server.stderr(), /made the state folder .* private: mode 0755 -> 0700/);
 });
 
 test("queue_run: a failing command finishes with its own exit code, outcome ran, and its output", async () => {
@@ -757,6 +797,55 @@ test("rerunLost: with mcpMaxJobs jobs running the lost job is not started again,
     assert.deepEqual(rerunLost(box.ctx, box.now), [], "the task has answered failed already");
 });
 
+test("rerunLost: a lost job whose command held a secret is not started again, as its real words were never stored", () => {
+    const box = lostJob();
+    const files = jobFiles(box.dir, box.id);
+    const request = JSON.parse(readFileSync(files.request, "utf8"));
+    writeFileSync(files.request, JSON.stringify({ ...request, command: ["deploy", "--token=***"], redacted: true }));
+    writeFileSync(box.files.journal, box.row("lost"));
+    assert.deepEqual(rerunLost(box.ctx, box.now), []);
+    assert.deepEqual(box.started, []);
+    assert.equal(JSON.parse(readFileSync(files.rerun, "utf8")).notStarted, "its command held a secret value, which is not kept on disk");
+});
+
+test("queue_run: a label like \"oauth: unit tests\" with a plain command is not stored redacted, and is started again when lost", () => {
+    // The lost job of lostJob() has no pid file here, so only the job started below can be found lost.
+    const box = lostJob({ pid: false });
+    const handed = [];
+    box.ctx.startRunner = (_dir, id, _cwd, _home, words) => { handed.push({ id, words: words ?? null }); };
+    const out = callTool("queue_run", { label: "oauth: unit tests", command: ["npm", "test"], cwd: box.files.home, rerunIfLost: true }, box.ctx);
+    assert.equal(out.isError, false, out.content[0].text);
+    const id = out.structuredContent.jobId;
+    assert.deepEqual(handed, [{ id, words: null }], "the runner reads its words from the request");
+    const files = jobFiles(box.dir, id);
+    const request = JSON.parse(readFileSync(files.request, "utf8"));
+    assert.equal(request.redacted, undefined);
+    assert.deepEqual(request.command, ["npm", "test"]);
+    assert.equal(request.queueArgs.includes("--label=oauth: unit tests"), true, "the queue's own words are stored as given");
+    // Cut off: its runner and queue process are gone, and its journal line says lost.
+    const now = Date.now();
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: 7101, runnerStartedAt: now - 59_000, queuePid: 7102, startedAt: now - 59_000 }));
+    const lostLine = { pid: 7102, label: "oauth: unit tests", queuedAt: new Date(request.createdAt).toISOString(), outcome: "lost" };
+    writeFileSync(box.files.journal, `${JSON.stringify(lostLine)}\n`);
+    const again = rerunLost(box.ctx, now + 60_000);
+    assert.equal(again.length, 1, "started again");
+    assert.deepEqual(handed[1], { id: again[0], words: null });
+    assert.equal(JSON.parse(readFileSync(jobFiles(box.dir, again[0]).request, "utf8")).rerunOf, id);
+});
+
+test("queue_job: a request stored before commands were redacted is shown with its secret values hidden", () => {
+    const box = lostJob();
+    const key = `fake${randomBytes(9).toString("hex")}`;
+    const id = "89abcdef0123456789abcdef";
+    // A request file as an older server wrote it: the raw words, and no redacted field.
+    const old = { v: 1, id, label: "shop: deploy", command: ["deploy", `--token=${key}`], cwd: box.files.home, createdAt: Date.now() };
+    createJob(box.dir, id, { ...old, queueArgs: [] });
+    const out = callTool("queue_job", { jobId: id }, box.ctx);
+    assert.equal(out.isError, false, out.content[0].text);
+    assert.deepEqual(out.structuredContent.command, ["deploy", "--token=***"]);
+    assert.equal(JSON.stringify(out).includes(key), false);
+});
+
 test("rerunLost: the new job is written before the old one is marked, so a failed write leaves no mark", () => {
     const box = lostJob();
     assert.deepEqual(rerunLost(box.ctx, box.now, { make: () => { throw new Error("disk full"); } }), []);
@@ -967,4 +1056,15 @@ test("runnerActive: a dead runner whose pid now leads some other process group i
     const groupOnly = (pid, born, opts) => Boolean(opts?.group);
     assert.equal(runnerActive({ request: { createdAt: 0 }, pid: { runnerPid: 4321, runnerStartedAt: 1 } }, Date.now(), groupOnly), false);
     assert.equal(runnerActive({ request: { createdAt: 0 }, pid: { runnerPid: 4321, runnerStartedAt: 1 } }, Date.now(), () => true), true);
+});
+
+test("runner: a request stored redacted is never run from its stored words, only from the words it was handed", async () => {
+    const { runJobFromRequest } = await import("./runner.mjs");
+    const home = tempDir("mcp-runner"), dir = join(home, "mcp-jobs"), id = "00112233445566778899aabb";
+    const words = ["deploy", "--token=***"];
+    createJob(dir, id, { v: 1, id, label: "shop: deploy", command: words, cwd: home, queueArgs: ["run", "--", ...words], redacted: true });
+    assert.equal(await runJobFromRequest(dir, id), 0);
+    const exit = JSON.parse(readFileSync(jobFiles(dir, id).exit, "utf8"));
+    assert.deepEqual([exit.exit, exit.error], [null, "the command words were not passed to the runner, and the request keeps them redacted"]);
+    assert.equal(existsSync(jobFiles(dir, id).log), false, "nothing was started");
 });

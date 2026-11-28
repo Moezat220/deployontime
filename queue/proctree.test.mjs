@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { isolateProcess, track, until } from "./testkit.mjs";
 
 isolateProcess("proctree");
-const { alive, ancestors, descendants, jobCpu, killTree, signalGroup, stopGroup, treeIndex, treePids } = await import("./proctree.mjs");
+const { alive, ancestors, descendants, jobCpu, killTree, signalGroup, stopGroup, stopLeftGroup, treeIndex, treePids } = await import("./proctree.mjs");
 const { psRows } = await import("./ps.mjs");
 
 const TABLE = [
@@ -113,4 +113,45 @@ test("stopGroup: a refused signal is reported as a failed stop, a group that is 
     });
     assert.deepEqual(killRefused, { stopped: false, why: "KILL refused for pid 2401 (EPERM)" });
     assert.deepEqual(await stopGroup(2400, procs, { graceMs: 0, isAlive: () => false, kill: refuse("ESRCH") }), { stopped: true });
+});
+
+test("stopLeftGroup: nothing for an empty group; TERM, then KILL after the grace only while a member is left; a refusal is told", async () => {
+    const gone = Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+    /** A group whose members leave after the signals named in leavesOn; kill() records what was sent. */
+    const group = (leavesOn, refuse = {}) => {
+        const sent = [];
+        let members = leavesOn === null ? 0 : 1;
+        const kill = (pid, signal) => {
+            if (refuse[signal]) throw Object.assign(new Error(refuse[signal]), { code: refuse[signal] });
+            if (signal !== 0) sent.push([pid, signal]);
+            if (!members) throw gone;
+            if (leavesOn?.includes(signal)) members = 0;
+        };
+        return { sent, kill };
+    };
+    const slept = [];
+    const sleep = async (ms) => { slept.push(ms); };
+    const empty = group(null);
+    assert.equal(await stopLeftGroup(4100, { graceMs: 250, sleep, kill: empty.kill }), null);
+    assert.deepEqual(empty.sent, []);
+    const leaves = group(["SIGTERM"]);
+    assert.deepEqual(await stopLeftGroup(4100, { graceMs: 250, sleep, kill: leaves.kill }), { stoppedBy: "SIGTERM" });
+    assert.deepEqual([leaves.sent, slept], [[[-4100, "SIGTERM"]], []]);
+    const stays = group(["SIGKILL"]);
+    assert.deepEqual(await stopLeftGroup(4100, { graceMs: 120, sleep, kill: stays.kill }), { stoppedBy: "SIGKILL" });
+    assert.deepEqual([stays.sent, slept], [[[-4100, "SIGTERM"], [-4100, "SIGKILL"]], [50, 50, 20]], "the grace in steps, then KILL");
+    const refused = group(["SIGKILL"], { SIGKILL: "EPERM" });
+    assert.deepEqual(await stopLeftGroup(4100, { graceMs: 0, sleep, kill: refused.kill }), { stoppedBy: null, refused: "KILL refused for group 4100 (EPERM)" });
+});
+
+test("stopLeftGroup: a real group is stopped with TERM, and one that ignores TERM with KILL", async () => {
+    for (const ignore of [false, true]) {
+        const child = track(spawn("sh", ["-c", `${ignore ? "trap '' TERM; " : ""}sleep 47 & wait`], { detached: true, stdio: "ignore" }), { group: true });
+        await until(() => alive(child.pid));
+        await new Promise((done) => setTimeout(done, 100));
+        const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+        const left = await stopLeftGroup(child.pid, { graceMs: 300, sleep });
+        assert.deepEqual(left, { stoppedBy: ignore ? "SIGKILL" : "SIGTERM" });
+        await until(() => signalGroup(child.pid, 0).code === "ESRCH", 3000);
+    }
 });

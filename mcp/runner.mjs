@@ -6,12 +6,13 @@
 // code to the exit file. The queue's own rules apply unchanged: the queue process waits for a slot, runs the job in
 // a process group of its own and journals it. INT, TERM and HUP sent to the runner are passed on to it.
 import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, fchmodSync, openSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { writeJsonAtomic } from "../queue/files.mjs";
 import { bootId, startTicks } from "../queue/linux.mjs";
 import { RERUN_MARKER } from "../queue/lost.mjs";
-import { isMainModule } from "../queue/settings.mjs";
+import { isMainModule, paths } from "../queue/settings.mjs";
+import { PRIVATE_FILE, privateState } from "../queue/statedir.mjs";
 import { jobFiles, readJob } from "./jobs.mjs";
 
 const CLI = fileURLToPath(new URL("../queue/cli.mjs", import.meta.url));
@@ -33,16 +34,25 @@ export function pidFields(runnerPid, queuePid, startedAt, { readTicks = startTic
 }
 
 /** Runs the job and resolves with the runner's exit code: 0 once the exit file is written, 2 when the job cannot be
- *  read. Nothing in here ends the process. */
-export function runJobFromRequest(dir, id) {
+ *  read. words: the words of `dotime-queue run` as the server passed them on the runner's command line, or null to
+ *  take them from the request. A request whose command held a secret value keeps only its redacted words
+ *  (request.redacted), so its runner needs words. Nothing in here ends the process. */
+export function runJobFromRequest(dir, id, words = null) {
     let files;
     try { files = jobFiles(dir, id); } catch { return Promise.resolve(2); }
     const { request } = readJob(dir, id);
     if (!request || !Array.isArray(request.queueArgs) || typeof request.cwd !== "string") return Promise.resolve(2);
+    const queueWords = Array.isArray(words) && words.length ? words : request.redacted ? null : request.queueArgs;
     const finish = (fields) => writeJsonAtomic(files.exit, { ...fields, endedAt: Date.now() });
+    if (!queueWords) {
+        finish({ exit: null, signal: null, error: "the command words were not passed to the runner, and the request keeps them redacted" });
+        return Promise.resolve(0);
+    }
     let log;
     try {
-        log = openSync(files.log, "a");
+        // The log holds all the job printed, which no redaction can cover: it is for this user alone.
+        log = openSync(files.log, "a", PRIVATE_FILE);
+        fchmodSync(log, PRIVATE_FILE);
     } catch (e) {
         finish({ exit: null, signal: null, error: `the job log could not be opened (${e.code ?? e.message})` });
         return Promise.resolve(0);
@@ -54,7 +64,7 @@ export function runJobFromRequest(dir, id) {
         const env = { ...process.env };
         delete env[RERUN_MARKER];
         if (typeof request.rerunOf === "string") env[RERUN_MARKER] = request.rerunOf;
-        child = spawn(process.execPath, [CLI, ...request.queueArgs], { cwd: request.cwd, stdio: ["ignore", log, log], env });
+        child = spawn(process.execPath, [CLI, ...queueWords], { cwd: request.cwd, stdio: ["ignore", log, log], env });
     } catch (e) {
         finish({ exit: null, signal: null, error: `the queue could not be started (${e.message})` });
         return Promise.resolve(0);
@@ -82,4 +92,7 @@ export function runJobFromRequest(dir, id) {
     });
 }
 
-if (isMainModule(import.meta.url)) process.exit(await runJobFromRequest(process.argv[2], process.argv[3]));
+if (isMainModule(import.meta.url)) {
+    privateState(paths().home);
+    process.exit(await runJobFromRequest(process.argv[2], process.argv[3], process.argv[4] === "--" ? process.argv.slice(5) : null));
+}

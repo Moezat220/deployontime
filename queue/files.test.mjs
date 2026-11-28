@@ -1,7 +1,7 @@
 import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./testkit.mjs";
 import { appendLine, dropOldTemps, readJson, STALE_TEMP_MS, tempName, writeJsonAtomic } from "./files.mjs";
@@ -61,4 +61,20 @@ test("dropOldTemps: removes only the temporary files of that file that are older
     dropOldTemps(file, now);
     assert.deepEqual(readdirSync(dir).sort(), ["journal.json.tmp-503", "settings.json", "settings.json.tmp-502"]);
     dropOldTemps(join(dir, "absent", "settings.json"), now);
+});
+
+test("writeJsonAtomic and appendLine: new files are 0600 in new 0700 folders, and an old 0644 file is made 0600", () => {
+    const dir = join(tempDir("files-modes"), "state");
+    const mode = (path) => statSync(path).mode & 0o777;
+    writeJsonAtomic(join(dir, "slots", "slot-0.json"), { pid: 1 });
+    assert.deepEqual([mode(join(dir, "slots")), mode(join(dir, "slots", "slot-0.json"))], [0o700, 0o600]);
+    writeJsonAtomic(join(dir, "kept.json"), { pid: 1 }, undefined, 0o640);
+    assert.equal(mode(join(dir, "kept.json")), 0o640, "a mode asked for is kept");
+    assert.equal(appendLine(join(dir, "logs", "notify.log"), "one\n"), true);
+    assert.deepEqual([mode(join(dir, "logs")), mode(join(dir, "logs", "notify.log"))], [0o700, 0o600]);
+    const old = join(dir, "journal.jsonl");
+    writeFileSync(old, "old\n");
+    chmodSync(old, 0o644);
+    assert.equal(appendLine(old, "new\n"), true);
+    assert.deepEqual([mode(old), readFileSync(old, "utf8")], [0o600, "old\nnew\n"]);
 });

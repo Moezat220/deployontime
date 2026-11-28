@@ -7,6 +7,8 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { PRIVATE_DIR } from "./statedir.mjs";
+import { commandKey } from "./redact.mjs";
 import { basename, dirname, join } from "node:path";
 import { readJson, writeJsonAtomic } from "./files.mjs";
 import { porcelainClean, readOnlyGit, repoName } from "./git.mjs";
@@ -267,7 +269,7 @@ export function prepareIsolate(cwd, env) {
  *  in, the same one below the top as the job's own) } or { error }. Nothing is left behind on an error. */
 export function makeWorktree(job, { env, id: pickId = newId } = {}) {
     const { checkout, home } = job;
-    mkdirSync(worktreesDir(home), { recursive: true });
+    mkdirSync(worktreesDir(home), { recursive: true, mode: PRIVATE_DIR });
     for (let attempt = 0; attempt < ID_TRIES; attempt++) {
         const id = pickId();
         const branch = `dotime/${labelSlug(job.label)}-${id}`;
@@ -282,7 +284,7 @@ export function makeWorktree(job, { env, id: pickId = newId } = {}) {
         }
         const links = linkIgnored(checkout.top, folder, job.links ?? [], env);
         const state = {
-            v: 1, id, label: job.label, command: job.command, branch, worktree: folder, base: checkout.head,
+            v: 1, id, label: job.label, command: commandKey(job.command), branch, worktree: folder, base: checkout.head,
             baseBranch: checkout.branch, top: checkout.top, common: checkout.common, prefix: checkout.prefix, links,
             linkPaths: job.links ?? [], pid: job.pid, born: job.born ?? BORN, ...(job.pid === process.pid && job.born === undefined ? MARKS : {}),
             createdAt: job.now, outcome: "running", exit: null, endedAt: null,
