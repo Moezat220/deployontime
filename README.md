@@ -28,8 +28,10 @@ fail each other's test suites, and an agent then spends rounds fixing code that 
 with the part that makes those results trustworthy: **the machine queue** (macOS and Linux), which lets several agents
 share one computer without overloading it, and records every run, giving each failed run a reason class.
 
-Current release: **0.3.2** on npm. On main, in the next release: the macOS schedule tick fires at the start of every
-minute. See the [changelog](CHANGELOG.md).
+Current release: **0.3.2** on npm. On main, in the next release: [`dotime-queue security`](queue/README.md#security),
+a check for leaked keys and known-vulnerable packages; [`dotime-queue release`](queue/README.md#release), which runs
+your checks, build, deploy and health check on one exact commit, and your rollback when the health check fails; and the
+macOS schedule tick fires at the start of every minute. See the [changelog](CHANGELOG.md).
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the
@@ -65,8 +67,12 @@ was never broken. Each agent sees only its own run, so neither you nor the agent
 
 The queue runs and records the heavy commands your agents start. It does not judge your code:
 
-- no code review, security review or performance review;
-- no deploys or releases;
+- no code review or performance review;
+- no security review of your code. On main, for the next release, `dotime-queue security` runs open scanners that
+  you install (gitleaks for keys, npm audit or osv-scanner for packages); it finds leaked keys and known-vulnerable
+  packages, not other flaws;
+- no deploy targets of its own. On main, for the next release, `dotime-queue release` runs the deploy, health check
+  and rollback commands you write in `dotime.release.json`; 0.3.2 has no release command;
 - it does not fix a failing test or decide what "done" means for your project;
 - it does not retry a failure for you: it records why a run failed, so you can see which failures were real. The one
   exception: a run cut off by a restart can be started once more, with the MCP argument `rerunIfLost`.
@@ -329,7 +335,7 @@ The machine queue is complete and usable on its own. These parts come next, in t
 
 | Next | What it will do |
 | --- | --- |
-| Release engine | Validate an agent's pull request with tests, reviews and security checks, then deploy it as a safe live release (stages 03 and 04 in the banner) |
+| Release engine | On main for the next release: `dotime-queue security` and `dotime-queue release` (checks, a full security check, build, deploy, health check and rollback on one commit). Still to come: code reviews of an agent's pull request before it is released (stages 03 and 04 in the banner) |
 | Install and quickstart | Set everything up with one command, with a trial mode that changes nothing |
 | Docker | Run the queue in containers |
 | Orchestration | Plan the work and hand it out to several coding agents (stage 02 in the banner) |
