@@ -625,6 +625,8 @@ test("release: the release process killed during the deploy: unknown line and no
     const unknownEnd = () => releaseLog(box).find((r) => r.event === "end" && r.outcome === "unknown");
     await until(() => !!unknownEnd(), 30_000);
     assert.match(unknownEnd().reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    // The log line is written first and the notice just after it, so the notice may lag the line for a moment.
+    await until(() => /release outcome unknown/.test(read(join(box.home, "notify.log"))), 10_000);
     assert.match(read(join(box.home, "notify.log")), /release outcome unknown/);
     const second = await cli(box, ["release"]);
     assert.equal(second.code, RELEASE_EXIT.refused, second.stderr);
