@@ -547,6 +547,8 @@ test("run: a nested run whose parent ends while it waits for a place waits for a
     assert.equal(Number(readFileSync(f("b.start"), "utf8")) >= Number(readFileSync(f("next.end"), "utf8")), true);
     const b = journal(box).find((line) => line.label === "docs-site: shard b");
     assert.deepEqual([b.outcome, b.exit, b.nested ?? false, "nested" in b.waitBy, "slots" in b.waitBy], ["ran", 0, false, true, true]);
+    // The run writes its journal line just before it frees its slot, so the slot can still be listed for a moment.
+    await until(() => slots(box).length === 0 && nestedNotes(box).length === 0 && places(box).length === 0);
     assert.deepEqual([slots(box), nestedNotes(box), places(box)], [[], [], []]);
 });
 
@@ -895,10 +897,14 @@ test("run: a process the command leaves behind keeps writing after the run retur
     child.stdout.on("data", (text) => { ticks += String(text).split("tick").length - 1; });
     const code = await new Promise((resolve) => child.on("exit", resolve));
     const ms = Date.now() - began, pid = pidIn(pidFile);
+    // The process the command left behind is still alive when the run has returned: the run did not wait for it. The
+    // time is only a sanity bound, well above a busy CI runner's (a run that waited would never return at all).
+    const aliveAtExit = (() => { try { process.kill(pid, 0); return true; } catch { return false; } })();
     track(pid);
     try {
         assert.equal(code, 0);
-        assert.equal(ms < 600, true, `the run took ${ms} ms`);
+        assert.equal(aliveAtExit, true, "the process the command left behind was alive when the run returned");
+        assert.equal(ms < 5000, true, `the run took ${ms} ms`);
         const before = ticks;
         await new Promise((resolve) => setTimeout(resolve, 2000));
         assert.equal(alive(pid), true, "the process left behind was ended");
