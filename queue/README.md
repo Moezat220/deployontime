@@ -29,8 +29,10 @@ own `~/.dotime`, and two computers must not share one.
 **Your repository.** The queue never edits your repository. It runs read-only git commands and reads files to tell
 whether the code changed between runs. The one exception is the [isolated run](#isolated-runs), which you ask for with
 `--isolate`: it adds a worktree and a branch, and only `integrate` moves your branch, by a fast-forward. The commands
-you run through it do what they always do. The queue opens no network connection; only a `DOTIME_NOTIFY_CMD` that you
-set can send notices elsewhere.
+you run through it do what they always do. The queue opens no network connection of its own, with one exception you
+start yourself: the dependency part of [`security`](#security) (and so `release`, which runs it) sends the package list
+of your lockfile to the npm registry (npm audit) or to OSV (osv-scanner), unless you give `--offline`. Only a
+`DOTIME_NOTIFY_CMD` that you set can send notices elsewhere.
 
 ## Install
 
