@@ -39,6 +39,10 @@ test("package: only publish.yml asks for an identity token, and it starts only b
     assert.match(publish, /"\$GITHUB_REF" != "refs\/tags\/v\$version"/);
     assert.match(publish, /already on npm/);
     assert.match(publish, /^\s*- run: npm test$/m);
+    // Staged only: the workflow never publishes a version directly; a maintainer approves it on npm.
+    assert.match(publish, /^\s*- run: npm stage publish --access public$/m);
+    assert.equal(/^\s*- run: npm publish\b/m.test(publish), false);
+    assert.match(publish, /^\s*- run: npm install --global npm@\d+\.\d+\.\d+$/m, "the npm CLI is an exact version");
 });
 
 const { BOX, claVerdict } = await import("../.github/scripts/cla-check.mjs");

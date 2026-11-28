@@ -1,7 +1,10 @@
 name: publish
 
-# Publishes the package to npm with trusted publishing (OIDC): no npm token is stored anywhere, and npm adds a
-# provenance statement that ties the published files to this repository, this workflow and this commit.
+# Stages the package on npm with trusted publishing (OIDC): no npm token is stored anywhere, and npm adds a
+# provenance statement that ties the published files to this repository, this workflow and this commit. A staged
+# version is not live: it goes live only when a maintainer approves it on npmjs.com (Staged Packages) or with
+# `npm stage approve`, with two-factor authentication, after npm's malware scan. The trusted publisher on npmjs.com
+# allows staging only, so this workflow cannot publish a version by itself.
 # It only starts by hand (Actions, "publish", Run workflow, "Use workflow from" a tag such as v0.4.0), and only for
 # a tag whose version is the one in package.json and is not on npm yet. The package's trusted publisher on npmjs.com
 # must name this repository and the file name publish.yml.
@@ -34,6 +37,8 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      # Staged publishing needs npm 11.15.0 or later; this exact version is installed, whatever the runner bundles.
+      - run: npm install --global npm@11.21.3
       - name: Check the tag, the version and the npm CLI
         run: |
           version="$(node -p "require('./package.json').version")"
@@ -45,9 +50,9 @@ jobs:
           fi
           node -e '
             const [a, b, c] = process.argv[1].split(".").map(Number);
-            if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) {
-              console.error(`refused: trusted publishing needs npm 11.5.1 or later, this runner has ${process.argv[1]}`);
+            if (a < 11 || (a === 11 && b < 15)) {
+              console.error(`refused: staged publishing needs npm 11.15.0 or later, this runner has ${process.argv[1]}`);
               process.exit(1);
             }' "$(npm --version)"
       - run: npm test
-      - run: npm publish --access public
+      - run: npm stage publish --access public

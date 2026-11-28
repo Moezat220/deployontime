@@ -3,13 +3,6 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
-
-- **Contributing**: a [Contributor License Agreement](CLA.md) that outside pull requests accept by ticking one box
-  (contributors keep their copyright, and merged work stays open here under the AGPL), checked by the read-only `CLA`
-  workflow; [CONTRIBUTING.md](CONTRIBUTING.md) says what needs no agreement (issues, ideas, add-ons in their own
-  repositories) and how merged work is credited.
-
 ## 0.4.0
 
 Two new commands and a hardening pass after a security review of the queue.
@@ -22,9 +15,9 @@ Upgrading from 0.3.2 changes what you may notice in these ways:
 - Two commands that differ only in a hidden value, such as `--token=…`, are different checks; an MCP job whose command
   held a secret is not started again after a restart (`rerunIfLost`), because its real words were never stored.
 
-- **Published with provenance**: from this release on, the package is published by the hand-started `publish`
-  workflow with npm trusted publishing, so no npm token is stored and npm shows a provenance statement tying each
-  version to this repository and commit. Every GitHub Action is pinned to a commit, and a test keeps the version in
+- **Published with provenance, approved by a person**: from this release on, the hand-started `publish` workflow
+  stages each version with npm trusted publishing (no npm token is stored, and npm shows a provenance statement tying
+  it to this repository and commit), and it goes live only when a maintainer approves it after npm's malware scan. Every GitHub Action is pinned to a commit, and a test keeps the version in
   `package.json`, `server.json` and this changelog the same.
 - **`dotime-queue release`** ships one commit only after its checks pass, as one queue job of the new kind `release`
   that holds one slot: the checks of `dotime.release.json` as nested runs (skipped only by `run`'s own rule), a fresh
@@ -66,6 +59,10 @@ Upgrading from 0.3.2 changes what you may notice in these ways:
   too. A key a merged branch brought in is counted once, and a nested repository git does not track is named as not scanned. The
   dependencies checked are those of JavaScript (npm, pnpm, yarn), Python, Go, Rust and Ruby lockfiles; PHP projects
   are not checked yet.
+- **Contributing**: a [Contributor License Agreement](CLA.md) that outside pull requests accept by ticking one box
+  (contributors keep their copyright, and merged work stays open here under the AGPL), checked by the read-only `CLA`
+  workflow; [CONTRIBUTING.md](CONTRIBUTING.md) says what needs no agreement (issues, ideas, add-ons in their own
+  repositories) and how merged work is credited.
 - **The journal is read in windows**: nothing reads `journal.jsonl` whole any more. `run` reads it from the end only as
   far back as its rules need (the largest of the run-limit, flaky and fail-stop windows, 14 days by default), at most
   32 MB, and drops the rows before the job waits; `history`, `reasons` and `flaky` read their `--days`. A journal

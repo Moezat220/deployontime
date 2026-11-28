@@ -1821,9 +1821,12 @@ skipped on Linux, each with its reason.
 
 ## Publishing a release
 
-A release is published to npm by the `publish` workflow, never from a laptop: npm's trusted publishing gives the
-workflow a short-lived identity, no npm token is stored, and npm adds a provenance statement that ties the package to
-this repository and commit. The steps: set the version in `package.json` and `server.json` and rename the changelog's
-`Unreleased` heading to it (`queue/package.test.mjs` checks the three agree), merge, tag the commit `v<version>`, then
-start the workflow by hand from that tag. It refuses any other ref and a version already on npm, and runs the tests
-once more before it publishes.
+A release is published to npm by the `publish` workflow, never from a laptop, and only after a maintainer approves
+it. npm's trusted publishing gives the workflow a short-lived identity, no npm token is stored, and npm adds a
+provenance statement that ties the package to this repository and commit. The trusted publisher on npmjs.com may only
+stage a version: the workflow runs `npm stage publish`, and the version goes live once a maintainer approves it on
+npmjs.com (Staged Packages) or with `npm stage approve`, with two-factor authentication, after npm's malware scan.
+The steps: set the version in `package.json` and `server.json` and rename the changelog's `Unreleased` heading to it
+(`queue/package.test.mjs` checks the three agree), merge, tag the commit `v<version>`, start the workflow by hand from
+that tag, then approve the staged version. The workflow refuses any other ref and a version already on npm, and runs
+the tests once more before it stages.
