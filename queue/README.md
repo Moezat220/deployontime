@@ -1818,3 +1818,12 @@ signals (see `queue/run.test.mjs`). Every test file gets a state folder of its o
 The tests run on macOS and on Linux, and CI runs them on both. The Linux readers are tested on sample text on any
 computer, and a few tests start a script as if on the other platform. The tests that need launchd and `plutil` are
 skipped on Linux, each with its reason.
+
+## Publishing a release
+
+A release is published to npm by the `publish` workflow, never from a laptop: npm's trusted publishing gives the
+workflow a short-lived identity, no npm token is stored, and npm adds a provenance statement that ties the package to
+this repository and commit. The steps: set the version in `package.json` and `server.json` and rename the changelog's
+`Unreleased` heading to it (`queue/package.test.mjs` checks the three agree), merge, tag the commit `v<version>`, then
+start the workflow by hand from that tag. It refuses any other ref and a version already on npm, and runs the tests
+once more before it publishes.

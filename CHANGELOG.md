@@ -3,8 +3,62 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.4.0
 
+Two new commands and a hardening pass after a security review of the queue.
+
+Upgrading from 0.3.2 changes what you may notice in these ways:
+
+- The state folder (`~/.dotime` or `DOTIME_HOME`) is made mode 700 and its files 600 at the next command, with one
+  line saying so.
+- A pass stamp older than the run window (14 days by default) no longer skips a check.
+- Two commands that differ only in a hidden value, such as `--token=…`, are different checks; an MCP job whose command
+  held a secret is not started again after a restart (`rerunIfLost`), because its real words were never stored.
+
+- **Published with provenance**: from this release on, the package is published by the hand-started `publish`
+  workflow with npm trusted publishing, so no npm token is stored and npm shows a provenance statement tying each
+  version to this repository and commit. Every GitHub Action is pinned to a commit, and a test keeps the version in
+  `package.json`, `server.json` and this changelog the same.
+- **`dotime-queue release`** ships one commit only after its checks pass, as one queue job of the new kind `release`
+  that holds one slot: the checks of `dotime.release.json` as nested runs (skipped only by `run`'s own rule), a fresh
+  full `security` check (exit 1 or 4 refuses), the build, a clean-tree check, then the deploy, verify and, after a
+  failure, the rollback to the previous release, run directly under the deploy run limit. One release per repository
+  runs at a time. It exits 5 when refused (nothing deployed), 6 when rolled back and 7 when not restored, with a notice;
+  `--dry-run` prints every step and runs nothing. **`dotime-queue releases`** lists the outcomes from the new release
+  log `releases.jsonl`. Commands are printed and logged with secret values hidden (flags, `NAME=value`, `-p`, the
+  password of `-u` and `--user`, `Bearer`, `Authorization:`, `Cookie:` and `X-Api-Key:`-like headers, URL user info,
+  also inside a shell string), and the checks and build of a release are journalled the same way. A repository is its
+  common git folder, so linked worktrees share one claim and one release history; the claim stays held while the release
+  job or the step it runs lives, each known by its start marks, so a reused pid or group number holds nothing, and a
+  refusal names the holder and its file; a release whose log cannot be written, whose `dotime.release.json` is not
+  tracked, that was stopped or that has too little run time left is refused before the deploy; a release whose process
+  died during the deploy ends `unknown` with a notice, and the deploy is left to finish instead of being stopped
+  halfway, its output moved off a pipe nobody reads so it never dies of SIGPIPE and the pipe is let go of; a release job
+  that dies during the deploy while its `release` process lives leaves the claim held until the deploy has ended.
+  `verify.timeoutSec` sets each verify try's limit.
+- A job of kind `release` never gives a pass stamp, never counts as flaky and is never refused by the
+  repeated-failure stop, as a `security` job already was not.
+
+- **`dotime-queue security`** and the MCP tool `queue_security`: gitleaks on the commits, the staged and unstaged
+  changes and the new files git does not ignore, and npm audit or osv-scanner on the lockfiles, as one queue job of
+  the new kind `security`. It runs only the scanners you have, keeps ids, files, lines, commits, packages and
+  severities but never a secret, exits 1 for findings and the new 4 when a check could not run, is never skipped or
+  stamped, and gets the reason classes `security` and `not-checked`. `--offline` sends nothing over the network.
+  Without `--base` it is the full check, for releases; with `--base <ref>` it scans `<ref>..HEAD` and checks the
+  dependencies only when a lockfile or manifest changed, printing the skip; `--full` forces the full check. A
+  `review:` line names changed sign-in, payment, upload or secrets files without changing the exit code. Merge
+  commits are read against their first parent, and new files are scanned through a private copy of the git index,
+  so ignored files are never read. The repository's attributes are replaced by a `* diff` tree written to a private
+  object folder (`GIT_ATTR_SOURCE`, git 2.42 or newer; `core.attributesFile` on an older git), so `-diff`, `binary`,
+  textconv and filter drivers and NUL bytes hide no key and no driver runs; inherited `git -c` and `GIT_CONFIG_*`
+  settings are never passed on; colour, `log.showRoot` and the other settings that change what gitleaks reads are
+  pinned over every config file; an `info/attributes`, or on an older git a `.gitattributes`, that could hide content
+  is not checked. A gitleaks scan that logs an error (gitleaks stops reading when git writes to stderr, yet exits
+  0) is not checked, `core.autocrlf` and `core.safecrlf` are pinned off and the history is read with `--no-notes`;
+  an npm audit report that is not whole, or an osv-scanner exit code that does not fit its report, is not checked
+  too. A key a merged branch brought in is counted once, and a nested repository git does not track is named as not scanned. The
+  dependencies checked are those of JavaScript (npm, pnpm, yarn), Python, Go, Rust and Ruby lockfiles; PHP projects
+  are not checked yet.
 - **The journal is read in windows**: nothing reads `journal.jsonl` whole any more. `run` reads it from the end only as
   far back as its rules need (the largest of the run-limit, flaky and fail-stop windows, 14 days by default), at most
   32 MB, and drops the rows before the job waits; `history`, `reasons` and `flaky` read their `--days`. A journal
@@ -46,46 +100,6 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   `status.showUntrackedFiles=no` or submodule ignore setting, no longer hides an edit: the tree is not clean, so no
   pass stamp, no skip and no release; the security scan clears those marks in its private index copy and scans the
   files; a release reads `dotime.release.json` from the commit and refuses (exit 5) when the working file differs.
-- **`dotime-queue release`** ships one commit only after its checks pass, as one queue job of the new kind `release`
-  that holds one slot: the checks of `dotime.release.json` as nested runs (skipped only by `run`'s own rule), a fresh
-  full `security` check (exit 1 or 4 refuses), the build, a clean-tree check, then the deploy, verify and, after a
-  failure, the rollback to the previous release, run directly under the deploy run limit. One release per repository
-  runs at a time. It exits 5 when refused (nothing deployed), 6 when rolled back and 7 when not restored, with a notice;
-  `--dry-run` prints every step and runs nothing. **`dotime-queue releases`** lists the outcomes from the new release
-  log `releases.jsonl`. Commands are printed and logged with secret values hidden (flags, `NAME=value`, `-p`, the
-  password of `-u` and `--user`, `Bearer`, `Authorization:`, `Cookie:` and `X-Api-Key:`-like headers, URL user info,
-  also inside a shell string), and the checks and build of a release are journalled the same way. A repository is its
-  common git folder, so linked worktrees share one claim and one release history; the claim stays held while the release
-  job or the step it runs lives, each known by its start marks, so a reused pid or group number holds nothing, and a
-  refusal names the holder and its file; a release whose log cannot be written, whose `dotime.release.json` is not
-  tracked, that was stopped or that has too little run time left is refused before the deploy; a release whose process
-  died during the deploy ends `unknown` with a notice, and the deploy is left to finish instead of being stopped
-  halfway, its output moved off a pipe nobody reads so it never dies of SIGPIPE and the pipe is let go of; a release job
-  that dies during the deploy while its `release` process lives leaves the claim held until the deploy has ended.
-  `verify.timeoutSec` sets each verify try's limit.
-- A job of kind `release` never gives a pass stamp, never counts as flaky and is never refused by the
-  repeated-failure stop, as a `security` job already was not.
-
-- **`dotime-queue security`** and the MCP tool `queue_security`: gitleaks on the commits, the staged and unstaged
-  changes and the new files git does not ignore, and npm audit or osv-scanner on the lockfiles, as one queue job of
-  the new kind `security`. It runs only the scanners you have, keeps ids, files, lines, commits, packages and
-  severities but never a secret, exits 1 for findings and the new 4 when a check could not run, is never skipped or
-  stamped, and gets the reason classes `security` and `not-checked`. `--offline` sends nothing over the network.
-  Without `--base` it is the full check, for releases; with `--base <ref>` it scans `<ref>..HEAD` and checks the
-  dependencies only when a lockfile or manifest changed, printing the skip; `--full` forces the full check. A
-  `review:` line names changed sign-in, payment, upload or secrets files without changing the exit code. Merge
-  commits are read against their first parent, and new files are scanned through a private copy of the git index,
-  so ignored files are never read. The repository's attributes are replaced by a `* diff` tree written to a private
-  object folder (`GIT_ATTR_SOURCE`, git 2.42 or newer; `core.attributesFile` on an older git), so `-diff`, `binary`,
-  textconv and filter drivers and NUL bytes hide no key and no driver runs; inherited `git -c` and `GIT_CONFIG_*`
-  settings are never passed on; colour, `log.showRoot` and the other settings that change what gitleaks reads are
-  pinned over every config file; an `info/attributes`, or on an older git a `.gitattributes`, that could hide content
-  is not checked. A gitleaks scan that logs an error (gitleaks stops reading when git writes to stderr, yet exits
-  0) is not checked, `core.autocrlf` and `core.safecrlf` are pinned off and the history is read with `--no-notes`;
-  an npm audit report that is not whole, or an osv-scanner exit code that does not fit its report, is not checked
-  too. A key a merged branch brought in is counted once, and a nested repository git does not track is named as not scanned. The
-  dependencies checked are those of JavaScript (npm, pnpm, yarn), Python, Go, Rust and Ruby lockfiles; PHP projects
-  are not checked yet.
 - **The macOS tick fires on the minute.** The LaunchAgent uses an empty `StartCalendarInterval` instead of
   `StartInterval` 60, so it runs at the start of every minute as cron and the systemd timer do, does not drift, and
   runs once on wake for the minutes the Mac slept through. Run `dotime-queue schedule install` again to switch a tick

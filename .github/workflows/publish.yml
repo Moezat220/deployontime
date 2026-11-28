@@ -1,0 +1,53 @@
+name: publish
+
+# Publishes the package to npm with trusted publishing (OIDC): no npm token is stored anywhere, and npm adds a
+# provenance statement that ties the published files to this repository, this workflow and this commit.
+# It only starts by hand (Actions, "publish", Run workflow, "Use workflow from" a tag such as v0.4.0), and only for
+# a tag whose version is the one in package.json and is not on npm yet. The package's trusted publisher on npmjs.com
+# must name this repository and the file name publish.yml.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The environment can be given required reviewers in the repository settings, so a publish waits for a person.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Actions are pinned to a commit, so a moved tag cannot change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check the tag, the version and the npm CLI
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "refused: run this from the tag v$version, not $GITHUB_REF"; exit 1
+          fi
+          if npm view "deployontime@$version" version >/dev/null 2>&1; then
+            echo "refused: deployontime@$version is already on npm"; exit 1
+          fi
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) {
+              console.error(`refused: trusted publishing needs npm 11.5.1 or later, this runner has ${process.argv[1]}`);
+              process.exit(1);
+            }' "$(npm --version)"
+      - run: npm test
+      - run: npm publish --access public
