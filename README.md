@@ -348,6 +348,13 @@ From the repository's top folder:
 npm test
 ```
 
+## Contributing
+
+Bug reports, ideas and add-ons are welcome and need no paperwork. Pull requests tick one box for the
+[Contributor License Agreement](CLA.md): you keep your copyright, and your merged work stays open here under the
+AGPL. Every merged change names its contributor in the [changelog](CHANGELOG.md). See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 Copyright (C) 2026 Moezat220 · [AGPL-3.0-only](LICENSE)

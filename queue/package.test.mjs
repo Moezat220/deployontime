@@ -40,3 +40,38 @@ test("package: only publish.yml asks for an identity token, and it starts only b
     assert.match(publish, /already on npm/);
     assert.match(publish, /^\s*- run: npm test$/m);
 });
+
+const { BOX, claVerdict } = await import("../.github/scripts/cla-check.mjs");
+const template = read(".github/pull_request_template.md");
+const box = template.split("\n").find((line) => line.includes("I have read [CLA.md]"));
+
+test("cla: the owner and bots pass; anyone else passes only with the box ticked", () => {
+    const ticked = box.replace("[ ]", "[x]");
+    assert.equal(claVerdict({ author: "owner-login", owner: "owner-login", body: "" }).ok, true);
+    assert.equal(claVerdict({ author: "dependabot[bot]", owner: "owner-login", body: null }).ok, true);
+    assert.equal(claVerdict({ author: "someone", owner: "owner-login", body: template }).ok, false);
+    assert.equal(claVerdict({ author: "someone", owner: "owner-login", body: `notes\n\n${ticked}\n` }).ok, true);
+    assert.equal(claVerdict({ author: "someone", owner: "owner-login", body: ticked.replace("[x]", "[X]") }).ok, true);
+    assert.equal(claVerdict({ author: "someone", owner: "owner-login", body: null }).ok, false);
+    assert.equal(claVerdict({ author: "someone", owner: "owner-login", body: `> ${ticked}` }).ok, false, "a quoted box is not a tick");
+    assert.equal(claVerdict({ author: undefined, owner: "owner-login", body: ticked }).ok, false);
+    assert.match(claVerdict({ author: "someone", owner: "owner-login", body: "" }).reason, /tick the box/);
+});
+
+test("cla: the template has exactly one agreement box, unticked, and it links to CLA.md", () => {
+    assert.equal(template.split("\n").filter((line) => line.includes("I have read [CLA.md]")).length, 1);
+    assert.match(box, /^- \[ \] /);
+    assert.equal(BOX.test(box), false);
+    assert.match(box, /\(https:\/\/github\.com\/[\w.-]+\/deployontime\/blob\/main\/CLA\.md\)/);
+    assert.match(read("CLA.md"), /stays available to everyone in the public repository under the GNU Affero General/);
+});
+
+test("cla: the workflow runs on pull_request only, read-only, and reads the check from the default branch", () => {
+    const cla = read(".github/workflows/cla.yml");
+    assert.equal(/pull_request_target/.test(cla.replace(/^\s*#.*$/gm, "")), false);
+    assert.match(cla, /^on:\n  pull_request:\n    types: \[opened, edited, reopened, synchronize\]\n/m);
+    assert.match(cla, /^permissions:\n  contents: read\n/m);
+    assert.match(cla, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+    assert.match(cla, /persist-credentials: false/);
+    assert.equal(/\$\{\{\s*github\.event\.pull_request/.test(cla), false, "no pull request text is put into the workflow");
+});

@@ -3,6 +3,13 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+- **Contributing**: a [Contributor License Agreement](CLA.md) that outside pull requests accept by ticking one box
+  (contributors keep their copyright, and merged work stays open here under the AGPL), checked by the read-only `CLA`
+  workflow; [CONTRIBUTING.md](CONTRIBUTING.md) says what needs no agreement (issues, ideas, add-ons in their own
+  repositories) and how merged work is credited.
+
 ## 0.4.0
 
 Two new commands and a hardening pass after a security review of the queue.
