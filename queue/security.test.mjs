@@ -16,7 +16,8 @@ const { DEFAULTS, loadSettings, paths, timeZone } = await import("./settings.mjs
 const { kindOf } = await import("./kinds.mjs");
 const { callTool, realToolDeps } = await import("../mcp/tools.mjs");
 const { jobFiles } = await import("../mcp/jobs.mjs");
-const { cmdSecurity, journalFields, parseSecurityArgs, scanExit, securityWords } = await import("./security.mjs");
+const { checkFolder, cmdSecurity, journalFields, parseSecurityArgs, scanExit, securityWords } = await import("./security.mjs");
+const { repoTopOrWhy } = await import("./git.mjs");
 const { CRASH_LINE, OUT_ENV, SUMMARY_FILE } = await import("./security-scan.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
@@ -78,12 +79,14 @@ const leak = (key, file = "config.txt", commit = "0a1b2c3d4e5f60718293a4b5c6d7e8
     RuleID: "github-pat", StartLine: 1, File: file, Commit: commit, Secret: key, Match: `token = "${key}"`, Line: key,
     Author: "tester", Email: "tester@example.com", Message: key, Fingerprint: `${commit}:${file}:github-pat:1`,
 });
-const ownTempFolders = () => readdirSync(tmpdir()).filter((n) => n.startsWith("dotime-security-"));
+/** Gives the box's commands a temp folder of their own, so a test file running at the same time cannot add to it. */
+const privateTemp = (box) => { const dir = tempDir("tmp"); box.env = { ...box.env, TMPDIR: dir }; return dir; };
+const ownTempFolders = (dir = tmpdir()) => readdirSync(dir).filter((n) => n.startsWith("dotime-security-"));
 
 test("security: a leaked key gives exit 1, class security, and the key is in no output and no journal line", async () => {
     const key = fakeKey();
     const box = sandbox({ answers: { gitleaks: { version: "8.30.1", history: [leak(key)], staged: [leak(key, "new.txt", "")] } } });
-    const before = ownTempFolders();
+    const temp = privateTemp(box);
     const ran = await cli(box, ["security"]);
     assert.equal(ran.code, 1, ran.stderr);
     assert.match(ran.stdout, /^security: secrets: gitleaks 8\.30\.1, the whole history, staged and unstaged changes and new files; 2 secrets found$/m);
@@ -103,7 +106,7 @@ test("security: a leaked key gives exit 1, class security, and the key is in no 
         assert.equal(text.includes("tester@example.com"), false);
     }
     // The private folder for the reports is gone again.
-    assert.deepEqual(ownTempFolders().filter((n) => !before.includes(n)), []);
+    assert.deepEqual(ownTempFolders(temp), []);
 });
 
 test("security: no lockfile and clean secrets exit 0; it is never skipped and never gives a pass stamp", async () => {
@@ -375,14 +378,14 @@ test("security: a password in the registry address reaches no output, journal li
 
 test("security: a scanner killed by a signal is exit 4, not checked, and the journal says stopped", async () => {
     const box = sandbox({ answers: { gitleaks: { killParent: "SIGTERM" } } });
-    const before = ownTempFolders();
+    const temp = privateTemp(box);
     const ran = await cli(box, ["security"]);
     assert.equal(ran.code, 4, ran.stdout + ran.stderr);
     assert.match(ran.stderr + ran.stdout, /security: result: exit 4; not checked: the scan did not finish/);
     const [row] = journal(box);
     assert.equal(row.outcome, "stopped");
     assert.equal(row.signal, "SIGTERM");
-    assert.deepEqual(ownTempFolders().filter((n) => !before.includes(n)), []);
+    assert.deepEqual(ownTempFolders(temp), []);
 });
 
 test("security scan: with its folder unset or gone it makes its own and is not exit 1; a crash is exit 4", async () => {
@@ -421,4 +424,18 @@ test("security: an exit 1 that the scanner's summary does not give is exit 4; it
     assert.equal(await cmdSecurity([], ctx, { say: () => {}, run: withSummary(null, 75) }), 75);
     assert.equal(scanExit(0, null), 0);
     assert.equal(scanExit(124, null), 124);
+});
+
+test("security: a git that does not answer in time is not checked, never taken for a folder outside git", () => {
+    const timedOut = () => ({ status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+    assert.deepEqual(repoTopOrWhy("/somewhere", { run: timedOut }), { slow: true });
+    assert.deepEqual(repoTopOrWhy("/somewhere", { run: () => ({ status: 128, stdout: "", signal: null }) }), { outside: true });
+    assert.deepEqual(repoTopOrWhy("/somewhere", { run: () => ({ status: 0, stdout: "/work/shop\n", signal: null }) }), { top: "/work/shop" });
+    const box = sandbox();
+    assert.equal(repoTopOrWhy(box.repo).top, testGit(box.repo, "rev-parse", "--show-toplevel").trim());
+    const slow = checkFolder(box.repo, null, { top: () => ({ slow: true }) });
+    assert.equal(slow.slow, true);
+    assert.match(slow.error, /^security: not checked: git did not answer within 10 s/);
+    assert.doesNotMatch(slow.error, /not in a git repository/);
+    assert.match(checkFolder(box.repo, null, { top: () => ({ outside: true }) }).error, /not in a git repository/);
 });

@@ -573,7 +573,9 @@ stop](#repeated-failures) never refuses it, and it never counts as [flaky](#flak
 `security`: `{ "secrets": 0, "dependencies": { "critical": 0, "high": 0, "moderate": 0, "low": 0 }, "notChecked": [],
 "tools": { "gitleaks": "8.30.1" }, "repoRules": false, "failOn": "high" }`, counts and names only, with `unknown` among
 the dependencies when an advisory had no severity. Exit 1 has the [failure reason](#failure-reasons) class `security`,
-exit 4 the class `not-checked`. The MCP tool `queue_security` starts this same command.
+exit 4 the class `not-checked`. When git does not answer within 10 s while the command looks for the top folder (a
+busy computer), it says so and exits 4 before anything is scanned; only a folder git reports as outside a repository
+is the argument error, exit 2. The MCP tool `queue_security` starts this same command.
 
 ### `release`
 

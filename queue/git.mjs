@@ -81,6 +81,18 @@ export function repoTop(cwd) {
     return git(cwd, ["rev-parse", "--show-toplevel"], { timeout: 3000 })?.trim() || null;
 }
 
+/** The top folder like repoTop, or why there is none: { top } in git, { slow: true } when git did not answer within
+ *  `timeout` ms (a busy computer, not a folder outside git), { outside: true } otherwise. */
+export function repoTopOrWhy(cwd, { timeout = 10_000, run = spawnSync } = {}) {
+    const options = { encoding: "utf8", timeout, env: readOnlyGit() };
+    let ran;
+    try { ran = run("git", ["-C", cwd, "rev-parse", "--show-toplevel"], options); } catch { return { outside: true }; }
+    const top = ran.status === 0 ? String(ran.stdout ?? "").trim() : "";
+    if (top) return { top };
+    if (ran.error?.code === "ETIMEDOUT" || (ran.status === null && ran.signal)) return { slow: true };
+    return { outside: true };
+}
+
 /** What names one repository whatever worktree a folder is in: the real path of its common git folder, the same for
  *  the main worktree and every linked one, or null outside git. A separate clone has a git folder of its own and so is
  *  another repository. */

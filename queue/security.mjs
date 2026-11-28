@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { flagError, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
-import { git, repoTop } from "./git.mjs";
+import { git, repoTopOrWhy } from "./git.mjs";
 import { folderProject } from "./project.mjs";
 import { CHECKS, DEFAULT_FAIL_ON, LEVELS, OUT_ENV, SCAN_EXIT, SUMMARY_FILE, TOOLS } from "./security-scan.mjs";
 
@@ -61,8 +61,10 @@ export function securityWords({ label, base, failOn, offline, full, maxWait }) {
 }
 
 /** Checks a request against the folder: { top, base } with base the full hash or null, or { error }. */
-export function checkFolder(cwd, base, { top = repoTop, gitRun = git } = {}) {
-    const root = top(cwd);
+export function checkFolder(cwd, base, { top = repoTopOrWhy, gitRun = git } = {}) {
+    const where = top(cwd);
+    if (where.slow) return { error: "security: not checked: git did not answer within 10 s; run it again when the computer is less busy", slow: true };
+    const root = where.top;
     if (!root) return { error: "security: this folder is not in a git repository; run it in a checkout" };
     if (base === null || base === undefined) return { top: root, base: null };
     const found = baseCommit(cwd, base, gitRun);
@@ -133,7 +135,7 @@ export async function cmdSecurity(args, ctx, deps) {
     const folder = checkFolder(cwd, parsed.base);
     if (folder.error) {
         deps.say(folder.error);
-        return USAGE_EXIT;
+        return folder.slow ? SCAN_EXIT.notChecked : USAGE_EXIT; // a slow git is not bad input, and never a pass
     }
     const label = parsed.label ?? securityLabel(cwd);
     const scan = [
