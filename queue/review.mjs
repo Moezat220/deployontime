@@ -101,12 +101,7 @@ export function readSummary(dir) {
 export function journalFields(summary, { exit, outcome, head }, facts) {
     if (outcome !== "ran" || !Object.values(REVIEW_EXIT).includes(exit)) return summary ? { review: summary.review } : {};
     const notChecked = { reason: { class: "not-checked" } };
-    const turned = (reason) => ({
-        exit: REVIEW_EXIT.notChecked, ...notChecked,
-        review: {
-            verdict: "not-checked", critical: 0, high: 0, medium: 0, low: 0, commit: facts.commit, base: facts.base ?? null, failOn: facts.failOn, reason,
-        },
-    });
+    const turned = (reason) => untrustedFields(reason, facts);
     if (!summary || summary.exit !== exit) return turned(`the review job ended with exit ${exit} and left no result of its own`);
     if (exit === REVIEW_EXIT.notChecked) return { review: summary.review, ...notChecked };
     if (summary.review.commit !== facts.commit) {
@@ -114,6 +109,17 @@ export function journalFields(summary, { exit, outcome, head }, facts) {
     }
     if (head !== facts.commit) return turned(`the journal line is for commit ${short(head)}, the review for ${short(facts.commit)}`);
     return { review: summary.review, ...(exit === REVIEW_EXIT.fail ? { reason: { class: "review" } } : {}) };
+}
+
+/** The fields of a review whose result cannot be trusted: exit 4, the class not-checked and a review that says why,
+ *  with no counts. facts: { commit, base, failOn } as the job was started. */
+export function untrustedFields(reason, facts) {
+    return {
+        exit: REVIEW_EXIT.notChecked, reason: { class: "not-checked" },
+        review: {
+            verdict: "not-checked", critical: 0, high: 0, medium: 0, low: 0, commit: facts.commit, base: facts.base ?? null, failOn: facts.failOn, reason,
+        },
+    };
 }
 
 /** The exit code of `review` for the code the job ended with: a 1 that is not the job's own is 4, not checked. */
@@ -138,7 +144,9 @@ export function dropStale(parent, isAlive = alive) {
 
 /** Runs `dotime-queue review <args>` and resolves with its exit code. ctx: as for runCommand, with cwd, and with
  *  commit when the caller (a release) names the commit that must be on HEAD. deps: { say,
- *  cwd, run(args, ctx) } where run is runCommand with its deps. Bad words, a folder outside git, no commit on HEAD, a
+ *  cwd, run(args, ctx), readSummary } where run is runCommand with its deps and readSummary, for tests, stands in for
+ *  readSummary(). A summary that cannot be worked out at all, because reading or judging it throws, fails closed:
+ *  the review is not checked, exit 4, as for a summary that is missing. Bad words, a folder outside git, no commit on HEAD, a
  *  bad --base and no command exit 2 before anything is queued or journalled. */
 export async function cmdReview(args, ctx, deps) {
     const parsed = parseReviewArgs(args, ctx.settings);
@@ -219,8 +227,13 @@ export async function cmdReview(args, ctx, deps) {
     process.on("exit", drop);
     try {
         let untrusted = null;
+        const read = () => (deps.readSummary ?? readSummary)(summaryDir);
         const endFields = (end) => {
-            const fields = journalFields(readSummary(summaryDir), end, facts);
+            let fields;
+            try { fields = journalFields(read(), end, facts); } catch {
+                // Fail closed: a result that cannot be worked out is never the pass the job's exit code may claim.
+                fields = end.outcome === "ran" ? untrustedFields("the result of the review job could not be worked out", facts) : {};
+            }
             if (fields.exit !== undefined) untrusted = fields.review.reason;
             return fields;
         };
@@ -232,7 +245,9 @@ export async function cmdReview(args, ctx, deps) {
             deps.say(`review: not checked: exit ${REVIEW_EXIT.notChecked}; ${untrusted}`);
             return REVIEW_EXIT.notChecked;
         }
-        return reviewExit(exit, readSummary(summaryDir), deps.say);
+        let summary = null;
+        try { summary = read(); } catch { /* no summary: a 1 is then given as not checked */ }
+        return reviewExit(exit, summary, deps.say);
     } finally {
         drop();
         process.off("exit", drop);

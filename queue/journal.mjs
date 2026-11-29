@@ -105,8 +105,9 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
         // security scan that was clean today may find something on the same commit tomorrow, and a release depends on
         // the live target.
         .filter((row) => !row.isolate && !UNSTAMPED_KINDS.includes(row.kind))
-        // A review whose command has a hidden value never stamps: the line does not keep the value it ran with.
-        .filter((row) => !(row.kind === REVIEW_KIND && hidesPart(row.cmd)))
+        // A review whose command has a hidden value never stamps: the line does not keep the value it ran with. Only
+        // its pass is left out; a failure of it still shows as the newest run, so no older pass stands in front of it.
+        .filter((row) => !(row.kind === REVIEW_KIND && row.exit === 0 && hidesPart(row.cmd)))
         .filter((row) => !wanted || `${row.label ?? ""}\n${commandKey(row.cmd) ?? ""}`.toLowerCase().includes(wanted))
         .sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt));
     const scope = `project ${folder.project}${wanted ? `, filter "${match}"` : ""}`;

@@ -309,7 +309,8 @@ export async function waitForPlace(job, deps) {
  *  added to the job's environment, and job.endFields({ exit, outcome, head }), when given, gives fields for the journal
  *  line of a job that ran and ended, which win over the reason worked out here; head is the commit the line names. An
  *  `exit` among them is no field: for a job that ended by itself it is the code the line gets and the run ends with,
- *  so one of the queue's own jobs whose result cannot be trusted is never recorded as a pass or as a failure. */
+ *  so one of the queue's own jobs whose result cannot be trusted is never recorded as a pass or as a failure; when
+ *  endFields throws, that code is 4, not checked (see ownFields). */
 export function runJob(job, slot, deps) {
     const { pid, label, project, limit, settings, files, tz, journal } = job;
     const killGraceMs = settings.limits.killGraceMs;
@@ -529,10 +530,17 @@ export function leftText(left, label, graceMs) {
         : `${head}; stopped with KILL, ${graceMs / 1000} s after TERM`;
 }
 
+/** The code `security` and `review`, the queue's own jobs with end fields, give for not checked. */
+const NOT_CHECKED_EXIT = 4;
+
 /** The fields job.endFields({ exit, outcome, head }) adds to the journal line of a job that ran and ended, or {}
- *  without it; one that throws adds none. */
+ *  without it. When it throws, the result of a job that ended by itself could not be confirmed, so it must not stand
+ *  as it is, least of all as a pass: the fields are then exit 4 and the reason class not-checked, the same as for a
+ *  result that was read and found untrusted. A job that was stopped gets no fields from one that throws. */
 function ownFields(job, ended) {
-    try { return job.endFields?.(ended) ?? {}; } catch { return {}; }
+    try { return job.endFields?.(ended) ?? {}; } catch {
+        return ended.outcome === "ran" ? { exit: NOT_CHECKED_EXIT, reason: { class: "not-checked" } } : {};
+    }
 }
 
 /** The reason field of a job that ran and ended: { reason } for a failure or a stop, {} for a pass. how: from

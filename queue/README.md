@@ -784,7 +784,10 @@ counts: a `run` of the same words under the same label is no stamp for a review.
 command never skips, `--no-skip` runs it all the same, and a review that began with uncommitted changes runs and never
 stamps. A review whose command has a hidden value (see **Secrets** under [`release`](#release)), such as
 `-- node scripts/review.mjs --token <value>`, is never skipped and never stamps, alone and in a release: the journal
-does not keep the value a stamp would be compared on. Exit 1 and 4 never stamp.
+does not keep the value a stamp would be compared on. A value after `-t` or `-p` counts as hidden too, so a reviewer
+that is given its prompt as `-p "<text>"` is never skipped: put such a value in a script file or in the environment.
+Only the pass of such a review is left out of the stamps: a failure of it still shows in `passed`. Exit 1 and 4 never
+stamp.
 
 Exit 1 twice on unchanged code refuses the third run with exit 3, as for any check. The way out is to change the
 code, or to pass `--after-fix "<note>"` to `review`, in front of the `--` when there is one; the note is stored in the

@@ -51,9 +51,12 @@ const TOP_FIELDS = ["commit", "verdict", "reviewer", "findings"];
 const FINDING_FIELDS = ["severity", "title", "file", "line"];
 const SHA_RE = /^[0-9a-f]{40,64}$/;
 // Characters that take no room on a screen and can hide or reorder what is read, beyond the ones oneLine() takes
-// out: the Arabic letter mark, the zero-width characters and marks, the word joiner and the invisible operators, the
-// byte order mark, and the tag block, which can carry text no reader sees.
-const HIDDEN_RE = /[\u061c\u200b-\u200f\u2060-\u2064\ufeff\u{e0000}-\u{e007f}]/gu;
+// out: the soft hyphen, the Arabic letter mark, the Mongolian vowel separator, the zero-width characters and marks,
+// the word joiner, the invisible operators and the format characters after them up to U+206F, the variation
+// selectors of both blocks, the byte order mark, the interlinear annotation marks, and the tag block, which can
+// carry text no reader sees.
+const HIDDEN_RE = new RegExp("[\\u00ad\\u061c\\u180e\\u200b-\\u200f\\u2060-\\u2065\\u206a-\\u206f\\ufe00-\\ufe0f\\ufeff\\ufff9-\\ufffb"
+    + "\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]", "gu");
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 export const short = (sha) => (sha ? String(sha).slice(0, 8) : "none");
