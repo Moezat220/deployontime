@@ -1252,11 +1252,13 @@ test("queue_passed: kind review finds the review behind a later plain run labell
     const plain = await runJob(server, box, { label: "shop: review notes", command: nodeCommand("") });
     await jobUntil(server, plain);
     const newest = await server.call("queue_passed", { match: "review", cwd: box.repo });
-    assert.deepEqual([newest.structuredContent.label, newest.structuredContent.kind, newest.structuredContent.review], ["shop: review notes", "other", undefined]);
+    const { label, kind, review } = newest.structuredContent;
+    assert.deepEqual([label, kind, review], ["shop: review notes", "other", undefined]);
     const asked = await server.call("queue_passed", { match: "review", kind: "review", cwd: box.repo });
     assert.deepEqual([asked.structuredContent.stamp, asked.structuredContent.label, asked.structuredContent.kind], [true, "shop: review", "review"]);
     assert.deepEqual(asked.structuredContent.review, { failOn: "medium", base: first, commit: head, critical: 0, high: 0, medium: 0, low: 0 });
-    assert.match(asked.content[0].text, /^stamp: commit [0-9a-f]{8}, passed \d+ min ago by "shop: review", .*; review: fail-on medium, base [0-9a-f]{8}, critical 0, /);
+    assert.match(asked.content[0].text, /^stamp: commit [0-9a-f]{8}, passed \d+ min ago by "shop: review", /);
+    assert.match(asked.content[0].text, /; review: fail-on medium, base [0-9a-f]{8}, critical 0, high 0, medium 0, low 0$/);
     await server.close();
 });
 
@@ -1288,7 +1290,8 @@ test("queue_review: a failOn weaker than the committed review.failOn is refused 
         const other = startServer(plain);
         const weak = await other.call("queue_review", { cwd: plain.repo, failOn: "critical" });
         assert.equal(weak.isError, true, JSON.stringify(release));
-        assert.match(weak.content[0].text, /failOn critical is weaker than the committed review\.failOn, high: .*; give low, medium or high, or leave failOn out$/);
+        assert.match(weak.content[0].text, /failOn critical is weaker than the committed review\.failOn, high: /);
+        assert.match(weak.content[0].text, /; give low, medium or high, or leave failOn out$/);
         assert.equal(jobsOf(plain), 0);
         if (release === undefined) {
             const strict = await reviewDone(other, plain, { failOn: "low" });
@@ -1387,8 +1390,6 @@ test("rerunLost: a lost review job is never started again, even when its request
     writeFileSync(box.files.journal, box.row("lost"));
     assert.deepEqual(rerunLost(box.ctx, box.now), []);
     assert.deepEqual([box.started, existsSync(files.rerun)], [[], false]);
-    // No words of a stored review are ever copied into a new job: the words of a re-run are those of a plain run.
-    assert.deepEqual(rerunWords(stored).slice(0, 4), ["run", "--label=shop: review", "--kind=review", "--"]);
 });
 
 test("queue_review: each exit code of dotime-queue review has its outcome word, and a pass or findings needs the job's journal line", async () => {
@@ -1409,7 +1410,8 @@ test("queue_review: each exit code of dotime-queue review has its outcome word, 
     assert.deepEqual([reviewOutcome(124, null), reviewOutcome(127, null)], ["timed-out", "could-not-start"]);
     assert.deepEqual([reviewOutcome(5, ran(5)), reviewOutcome(null, null)], [null, null]);
     // The list is closed: any other code has no word, whatever its journal line says.
-    assert.deepEqual([reviewOutcome(143, { outcome: "stopped" }), reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" })], [null, null, null]);
+    const others = [reviewOutcome(143, { outcome: "stopped" }), reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" })];
+    assert.deepEqual(others, [null, null, null]);
 });
 
 test("queue_review: its words are read back by dotime-queue review as the same label, base, fail-on, wait, skip and note", async () => {

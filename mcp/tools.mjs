@@ -65,8 +65,9 @@ export const TOOLS = Object.freeze([
         name: "queue_passed",
         title: "Pass stamp",
         description: "Looks up the pass stamp of a folder: the newest clean run on its current commit whose label or "
-            + "command contains match. The same as `dotime-queue passed --match <text> --cwd <dir>`. A stamp names "
-            + "the kind of its job, and kind keeps only the runs of one kind. To ask whether the commit is reviewed, "
+            + "command contains match. The same lookup as `dotime-queue passed --match <text> --cwd <dir>`, with two "
+            + "things that command does not have: a stamp names the kind of its job, and kind keeps only the runs of "
+            + "one kind. To ask whether the commit is reviewed, "
             + "give match \"review\" and kind \"review\": only a stamp whose kind is review is one of a review, the job "
             + "of queue_review or of dotime-queue review on the command line, where a review command may also be "
             + "given after --; without kind, a later plain run whose label or command says review is found in its "
