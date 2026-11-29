@@ -217,6 +217,7 @@ folder the server starts in, and its jobs are handed that absolute path.
 | `queue_history` | `days` (1 to 365, default 7) | The lines of `dotime-queue history` |
 | `queue_run` | `label`, `command` (a list of words), `cwd`, `kind`, `maxRunMin`, `noSkip`, `afterFix`, `isolate`, `rerunIfLost` | Starts `dotime-queue run` in the background and returns a job id at once |
 | `queue_security` | `cwd`, `base`, `full`, `failOn` (`low`, `moderate`, `high` or `critical`), `offline`, `wait` (minutes in line, 0 for no limit) | Starts [`dotime-queue security`](queue/README.md#security) in the background and returns a job id at once; `queue_job` then gives its exit code (0, 1 for findings, 4 for not checked) and `security`, the counts only, never a secret |
+| `queue_release` | `cwd` (required), `label`, `maxWait` (minutes in line, 0 for no limit), `dryRun` | Starts [`dotime-queue release`](queue/README.md#release) in the background and returns a job id at once: it ships one commit of the folder after its checks, with the project's own deploy, verify and rollback commands from the committed `dotime.release.json`; no command can be passed. `queue_job` then gives its exit code and outcome (`released` 0, `refused` 5, `rolled-back` 6, `not-restored` 7, `gave-up` 75, `left` 130, `bad-config` 2, or `dry-run`); exit 7 means a person must look at the live state |
 | `queue_job` | `jobId`, `tailLines` (0 to 500, default 40) | `starting`, `waiting`, `running`, `finished` or `lost`; for a lost job `lostAt` (when the journal recorded it) and `rerunAs` (the job that started it again, or null); for a finished job its exit code and outcome (`ran`, `skipped`, `refused`, `timed-out`, `gave-up` and the others), `flaky` (null, or the counts and note for a failed or refused run of a flaky check), `reason` (the class of a failed, timed-out or stopped run), and the last lines of its output (`tail`: the command's own output, untrusted, with control characters removed) |
 | `queue_cancel` | `pid` (as `queue_status` shows it) or `jobId`, not both | Does what [`dotime-queue cancel`](queue/README.md#cancel) does, and stops only this user's queue jobs: takes a waiting job out of the line or stops a running one, answers once its run has ended with `cancelled`, `pid`, `label`, `was` and `freed`, and the job then finishes with exit 8, outcome `cancelled`; a job that already ended is said so, with `cancelled: false`; a pid or job id that names no job of this state folder is refused, and nothing is signalled; a job that is still starting, right after `queue_run`, is refused as well and can be cancelled again a moment later |
 
@@ -243,21 +244,21 @@ revision 2026-07-28 (no handshake: each request names its version in `_meta`, an
 versions) and 2025-11-25 and earlier (opened with `initialize`).
 
 A client with the MCP tasks extension (`io.modelcontextprotocol/tasks`, revision 2026-07-28), such as Claude Code,
-gets the result without polling. It asks for the extension in its request, and `queue_run` or `queue_security` then
-answers with a task whose id is the job id. The client polls `tasks/get` itself and hands the agent the result once
-the job has finished: the same text and fields as `queue_job`, marked as an error unless the job passed or was
-skipped. `tasks/cancel` takes a waiting job out of the line or stops a running one, as a signal to `dotime-queue run`
-does.
+gets the result without polling. It asks for the extension in its request, and `queue_run`, `queue_security` or
+`queue_release` then answers with a task whose id is the job id. The client polls `tasks/get` itself and hands the
+agent the result once the job has finished: the same text and fields as `queue_job`, marked as an error unless the job
+passed or was skipped. `tasks/cancel` takes a waiting job out of the line or stops a running one, as a signal to
+`dotime-queue run` does.
 
 A job cut off by a restart or a dead queue process is [journalled as `lost`](queue/README.md#cut-off-runs); its task
 answers `failed` with `the run was cut off: the machine restarted or the queue process died; nothing ran to the end` and
 the time of its `lost` line. With `rerunIfLost: true` (default false), the server starts it again once, as a new job
-with the same request and `rerunOf` naming the old one, at its next `queue_run`, `queue_security` or `tasks/get` (never
-at a read-only tool such as `queue_status` or `queue_job`), with the words of `dotime-queue` built again from the stored
-label, command and options; the old task then ends with `started again as job <new id>`. A re-run that is cut off as
-well is not started again, nor is a job whose runner never wrote its pid file or whose run has a journal line that is
-not `lost`. When `mcpMaxJobs` jobs started here are still running, it is not started again and its task ends with `not
-started again: N jobs running`.
+with the same request and `rerunOf` naming the old one, at its next `queue_run`, `queue_security`, `queue_release` or
+`tasks/get` (never at a read-only tool such as `queue_status` or `queue_job`), with the words of `dotime-queue` built
+again from the stored label, command and options; the old task then ends with `started again as job <new id>`. A re-run
+that is cut off as well is not started again, nor is a job whose runner never wrote its pid file or whose run has a
+journal line that is not `lost`. When `mcpMaxJobs` jobs started here are still running, it is not started again and its
+task ends with `not started again: N jobs running`.
 
 Every other client gets the job id at once, exactly as before, and polls `queue_job` until the job is finished. The
 older tasks API of revision 2025-11-25 is not offered.

@@ -414,12 +414,12 @@ time is refused with exit 2.
 - Cancelling the pid of a [`release`](#release), or of a step nested in it, stops the whole release: a cancelled check
   counts as a check that did not pass, and the release job is stopped as at its run limit.
 
-The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or
-by the `jobId` of a job that `queue_run` or `queue_security` started, and stops only this user's queue jobs. Its
-result has the line `cancel` prints, with `cancelled`, `pid`, `label`, `was` and `freed` as fields, once the run has
-ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not be stopped one that
-starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files, and
-the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
+The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or by
+the `jobId` of a job that `queue_run`, `queue_security` or `queue_release` started, and stops only this user's queue
+jobs. Its result has the line `cancel` prints, with `cancelled`, `pid`, `label`, `was` and `freed` as fields, once the
+run has ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not be stopped one
+that starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files,
+and the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
 run has not started yet is refused, and can be cancelled again a moment later. A refusal of `queue_cancel` points to
 `queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`.
 
@@ -838,6 +838,10 @@ credentials in the environment or in a file, not in the words.
 deploy over uncommitted changes, two releases racing each other. It is not a boundary against an agent that edits
 `dotime.release.json`, which can change any step, or that holds the deploy credentials itself and can deploy without
 the queue. A staged rollout, such as a canary or a percentage of traffic, belongs in your deploy command for now.
+
+The MCP tool `queue_release` starts this same command in a folder, with `label`, `maxWait` and `dryRun` and no
+command of its own, as a job that `queue_job` reports: the exit code, and the outcome word `released`, `refused`,
+`rolled-back`, `not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`. It is never started again when it is lost.
 
 ### `releases`
 
@@ -1341,10 +1345,10 @@ the [extra slots](#extra-slots). `history` counts it as `lost N` and `reasons` o
 
 A `dotime-queue run` that is cut off cannot be started again by the queue: the caller that waited for it is gone too.
 Its line says `lost`; run it again. The [schedule tick](#scheduled-jobs) treats a scheduled job whose last run was cut
-off as free, and the MCP server can start a lost job again once when `queue_run` was given `rerunIfLost` (see "Use
-with an MCP client" in the README): at the next `queue_run`, `queue_security` or `tasks/get`, never at a read-only
-tool such as `queue_status` or `queue_job`. The re-run's words are built again from the stored label, command and
-options. Exit codes do not change.
+off as free, and the MCP server can start a lost job again once when `queue_run` was given `rerunIfLost` (see "Use with
+an MCP client" in the README): at the next `queue_run`, `queue_security`, `queue_release` or `tasks/get`, never at a
+read-only tool such as `queue_status` or `queue_job`. The re-run's words are built again from the stored label, command
+and options. Exit codes do not change.
 
 ## Exit codes
 
