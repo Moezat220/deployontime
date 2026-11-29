@@ -3,7 +3,15 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.6.0
+
+A new MCP tool, `queue_review`, which runs `review` for an MCP client, and `kind` in `queue_passed`, so a client can
+tell a passed review from a plain run labelled review. Also: 1 slot by default on a computer with a CPU budget under 2
+CPUs, `setup` says when the health gate is shut, and fixes to `review`, `cancel` and `releases`.
+
+Upgrade if you read review verdicts from the journal or from `queue_job`: before this release a review line that was
+not exit 0 could still say `pass`. Upgrade also if you use `cancel`, or run the queue on a computer or in a container
+with a CPU budget under 2 CPUs, where 2 jobs at once could crowd it.
 
 - **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
   `queue_job` then gives `headMoved` (`from`, `to`), says that HEAD moved, and gives `ok` false when the job ran on,
@@ -37,7 +45,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   `config.json` is never lowered. `status` says in its slots line when the default was lowered, and how to set it.
   `maxSlots` is judged against that base: `maxSlots` 1 fits there, without a warning. The limit is read at the top of
   `/sys/fs/cgroup`, which is the limit of a container; one set on a systemd slice of the host is not read, so set
-  `slots` yourself there.
+  `slots` yourself there. The warning of a `maxSlots` that does not fit gives the base slots it needs at least and
+  says the most is the base slots.
 - **`run --isolate`** in a repository without `user.name` and `user.email` now says what to do, in order: the two
   `git config` commands for the repository, then a commit in the worktree it names, then `integrate`. It no longer
   prints the plain integrate line in that case. The folder in those commands is quoted for a POSIX shell where it
@@ -65,9 +74,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and
   `commit` of that review and its counts: a review passed with these settings, which is not the whole tree at the
   committed level when the base is narrow.
-- **The manual and the README** say which exit code a cancelled release ends with at each step, that `tasks/cancel` of a
-  waiting release exits 130, and that a lost release is not simply run again: look at `dotime-queue releases` and the
-  live state first.
+- **The manual, the README and the MCP tool texts** say which exit code a cancelled release ends with at each step,
+  that `tasks/cancel` of a waiting release exits 130, and that a lost release is not simply run again: look at
+  `dotime-queue releases` and the live state first.
 
 ## 0.5.0
 

@@ -845,7 +845,7 @@ formed and for this commit, and that a failing verdict stops a release; it does 
 It is no boundary against an agent that can change the review command, write the verdict file itself, or edit
 `dotime.release.json`.
 
-The MCP tool `queue_review` (on main, for the next release; see "Use with an MCP client" in the README) starts this
+The MCP tool `queue_review` (see "Use with an MCP client" in the README) starts this
 same command in a folder, with `base`, `failOn`, `label`, `maxWait`, `noSkip` and `afterFix`, and with no command of
 its own: it never passes words after `--`, so the review command is always `review.command` of the committed
 `dotime.release.json`. That file is also its level: a `failOn` weaker than the committed `review.failOn`, `high` when
