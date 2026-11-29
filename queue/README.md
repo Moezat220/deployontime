@@ -422,7 +422,13 @@ time is refused with exit 2.
   as a plain stop, so the journal says `left` or `stopped`, and `cancel` may exit 1 after `limits.killGraceMs` plus
   10 s.
 - Cancelling the pid of a [`release`](#release), or of a step nested in it, stops the whole release: a cancelled check
-  counts as a check that did not pass, and the release job is stopped as at its run limit.
+  counts as a check that did not pass, and the release job is stopped as at its run limit, TERM to its whole process
+  tree, which reaches the step that runs then, and KILL `limits.killGraceMs` later. `release` then exits with the code
+  of its release, not 8: 5, `refused`, with nothing deployed, while it waits and until its deploy begins. Once its
+  deploy has begun, it is 6, `rolled-back`, only when the rollback, and verify after it, end within
+  `limits.killGraceMs`, and 7 otherwise: `not-restored` when no rollback is set, there is no earlier release, or the
+  rollback or verify after it failed, and `unknown` when the KILL ends the release job first, as it does a rollback
+  that needs longer than that.
 
 The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or by
 the `jobId` of a job that `queue_run`, `queue_security`, `queue_review` or `queue_release` started, and stops only this
@@ -432,10 +438,13 @@ be stopped one that starts `queue_cancel failed:`. A job id of a finished or los
 job's own files, and the pid it once had is never signalled, nor is a later process that holds that pid now with another
 start. One whose run has not started yet is refused, and can be cancelled again a moment later. A refusal of
 `queue_cancel` points to `queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and
-outcome `cancelled`; a job of `queue_release` ends with the exit code of its release instead. One still waiting ends 5,
-`refused`, with nothing deployed. A running one is stopped as at its run limit, TERM to the whole tree and KILL after
-`limits.killGraceMs`, so a deploy is cut off and a rollback that needs longer than the grace is killed too (exit 7).
-`tasks/cancel` is a plain TERM instead: the deploy is stopped and the rollback runs, so it ends 6 or 7. Cancel a release
+outcome `cancelled`; a job of `queue_release` ends with the exit code of its release instead, as above: 5, `refused`,
+with nothing deployed, while it waits and until its deploy begins. Once its deploy has begun, it is 6, `rolled-back`,
+only when the rollback, and verify after it, end within `limits.killGraceMs`, and 7 otherwise: `not-restored` when no
+rollback is set, there is no earlier release, or the rollback or verify after it failed, and `unknown` when the KILL
+ends the release job first, as it does a rollback that needs longer than that. `tasks/cancel` is a plain TERM instead,
+with no KILL after it: one still waiting leaves the line, 130, `left`, with nothing deployed; until its deploy begins
+it ends 5, and after that the deploy is stopped and the rollback runs to its end, so it ends 6 or 7. Cancel a release
 only while it waits, unless stopping a deploy halfway is what you want.
 
 ### `passed`
@@ -930,8 +939,9 @@ ran and passed, or that no verify was set; `unknown`, `rolled-back` and `not-res
 failed one still rolls back to the last one that worked. For 7, the
 release prints a `release: NOT RESTORED:` line and sends a [notice](#notices) as well, so a person looks at the live
 state. A release that gives up waiting for a slot exits 75 and one that leaves the line on a signal 130, as `run`
-does; both are logged as `refused`. Bad words, a missing or invalid `dotime.release.json` and a bad field in it exit 2
-before anything is queued, with a message that names the field.
+does; both are logged as `refused`. One taken out with [`cancel`](#cancel) exits 5, 6 or 7, as said there. Bad
+words, a missing or invalid `dotime.release.json` and a bad field in it exit 2 before anything is queued, with a
+message that names the field.
 
 When the `release` process dies while its job runs, the queue stops the job, and the job sees that the `release`
 process is gone: after its deploy began it writes an `unknown` end line and sends the notice before it ends, and
@@ -1531,9 +1541,11 @@ A `lost` line means the machine or the queue process died, not the code. It coun
 the [extra slots](#extra-slots). `history` counts it as `lost N` and `reasons` on a line of its own.
 
 A `dotime-queue run` that is cut off cannot be started again by the queue: the caller that waited for it is gone too.
-Its line says `lost`; run it again. The [schedule tick](#scheduled-jobs) treats a scheduled job whose last run was cut
-off as free, and the MCP server can start a lost job again once when `queue_run` was given `rerunIfLost` (see "Use with
-an MCP client" in the README): at the next `queue_run`, `queue_security`, `queue_review`, `queue_release` or
+Its line says `lost`; run it again, unless it was a [release](#release): one cut off after its deploy began may have
+deployed, so look at `dotime-queue releases` and at the live state before you release again. The
+[schedule tick](#scheduled-jobs) treats a scheduled job whose last run was cut off as free, and the MCP server can
+start a lost job again once when `queue_run` was given `rerunIfLost` (see "Use with an MCP client" in the README): at
+the next `queue_run`, `queue_security`, `queue_review`, `queue_release` or
 `tasks/get`, never at a read-only tool such as `queue_status` or `queue_job`. The re-run's words are built again from
 the stored label, command and options. A lost job of `queue_review` or `queue_release` is never started again. Exit
 codes do not change.
@@ -1551,7 +1563,7 @@ codes do not change.
 | 5 | `release` only: refused before the deploy, nothing was deployed; see [`release`](#release). |
 | 6 | `release` only: the deploy or verify failed and the rollback put the previous release back. |
 | 7 | `release` only: the deploy or verify failed and the previous release could not be put back, or the outcome is unknown. The live state may be broken. |
-| 8 | The job was taken out with [`cancel`](#cancel), waiting or running. Journalled as `cancelled`, not as a failure. |
+| 8 | The job was taken out with [`cancel`](#cancel), waiting or running. Journalled as `cancelled`, not as a failure. A cancelled `release` exits with the code of its release instead: 5, 6 or 7 (see [`cancel`](#cancel)). |
 | 75 | Gave up waiting after `--max-wait`. Not a test failure. |
 | 124 | Stopped at the run limit. |
 | 127 | The job's command could not be started. Journalled as `could-not-start`, not as a failure. |
