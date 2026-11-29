@@ -239,7 +239,8 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     // What a move of HEAD does is said for each moment as the tests of queue_review show it, and never for all in one.
     assert.match(review.description, /If HEAD moves before the review job starts, so that the job runs on, or its review names, another commit, /);
     assert.match(review.description, /another commit, queue_job gives headMoved \(from, to\) and ok false, and a job that finds HEAD moved when it starts/);
-    assert.match(review.description, /If HEAD moves while the review command runs, the review is not checked \(4\), never a pass, with the reason in /);
+    assert.match(review.description, /If HEAD is on another commit when the review command ends, the review is not checked \(4\), never a pass, with /);
+    assert.doesNotMatch(review.description, /HEAD moves while the review command runs/);
     assert.match(review.description, /with the reason in review and no headMoved\. If HEAD moves after the job has ended, the result of queue_job stays/);
     assert.doesNotMatch(review.description, /before the job has ended/);
     assert.match(jobTool.description, /the verdict, which is pass only for exit 0 of a job that ran \(a pass on any other line says fail for exit 1 /);
@@ -1066,6 +1067,10 @@ function finishedReview(box, id, { head, request = {}, fields = {}, exit = 0, at
         kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, ...fields,
     };
 }
+/** What queue_job says, in whole, of a review job of another commit than the one queue_review was called on. */
+const movedText = (from, to) => `; HEAD moved after queue_review was called: it was called on commit ${from.slice(0, 8)}, and the review job `
+    + `ran on, or its review names, commit ${to.slice(0, 8)}; this is no result for commit ${from.slice(0, 8)}: call queue_review again for the `
+    + "commit on HEAD now";
 const writeJournal = (box, rows) => writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 
 /** Starts queue_review, registers its runner's process group for cleanup, and gives its id. */
@@ -1198,9 +1203,8 @@ test("queue_review: HEAD that moved while the review waited in line is not check
     const info = done.structuredContent;
     assert.deepEqual([info.exitCode, info.outcome, info.ok], [4, "not-checked", false]);
     assert.deepEqual(info.headMoved, { from: first, to: second });
-    assert.match(done.content[0].text, new RegExp(`; HEAD moved after queue_review was called: it was called on commit ${first.slice(0, 8)}, `
-        + `and HEAD was at ${second.slice(0, 8)} when the review job ran; this is no result for commit ${first.slice(0, 8)}: `
-        + "call queue_review again for the commit on HEAD now"));
+    // The line of this job is on the second commit: the text is true of it, and of a job only whose review names another.
+    assert.equal(done.content[0].text.split("\n")[0].endsWith(movedText(first, second)), true, done.content[0].text);
     assert.match(info.review.reason, new RegExp(`^HEAD is at ${second.slice(0, 8)}, not at ${first.slice(0, 8)}`));
     assert.deepEqual(reviewCalls(box), [], "the review command never started");
     await server.close();
@@ -1221,7 +1225,7 @@ test("queue_job: a review of another commit than the one queue_review read is ne
     writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     const job = await server.call("queue_job", { jobId: moved });
     assert.deepEqual([job.structuredContent.outcome, job.structuredContent.ok, job.structuredContent.headMoved], ["passed", false, { from: asked, to: head }]);
-    assert.match(job.content[0].text, /; HEAD moved after queue_review was called: it was called on commit cccccccc, /);
+    assert.equal(job.content[0].text.split("\n")[0].endsWith(movedText(asked, head)), true, job.content[0].text);
     const kept = (await server.call("queue_job", { jobId: same })).structuredContent;
     assert.deepEqual([kept.outcome, kept.ok, kept.headMoved], ["passed", true, undefined]);
     const stored = (await server.call("queue_job", { jobId: older })).structuredContent;
@@ -1251,7 +1255,9 @@ test("queue_job: a review whose journal line is on the commit asked for but whos
     const job = await server.call("queue_job", { jobId: back });
     const info = job.structuredContent;
     assert.deepEqual([info.exitCode, info.outcome, info.ok, info.headMoved], [4, "not-checked", false, { from: head, to: other }]);
-    assert.match(job.content[0].text, new RegExp(`; HEAD moved after queue_review was called: it was called on commit ${head.slice(0, 8)}, `));
+    // HEAD was at the commit asked for when this job ran, so the text may not say it was at the other one then.
+    assert.equal(job.content[0].text.split("\n")[0].endsWith(movedText(head, other)), true, job.content[0].text);
+    assert.doesNotMatch(job.content[0].text, /HEAD was at/);
     // A line that says passed is no pass of the commit asked for when its review names another commit.
     for (const id of [passed, headless]) {
         const forged = (await server.call("queue_job", { jobId: id })).structuredContent;
@@ -1295,21 +1301,22 @@ test("queue_review: the README, the manual and the changelog say what a move of 
     const docs = {
         "README.md": [
             "if HEAD moves before the review job starts, so that the job runs on, or its review names, another commit, `queue_job` gives `headMoved`",
-            "If HEAD moves while the review command runs, the review is not checked (4), never a pass, with the reason in `review` and no `headMoved`.",
+            "If HEAD is on another commit when the review command ends, the review is not checked (4), never a pass, with the reason in `review` and "
+                + "no `headMoved`.",
             "If HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`.",
             "the `verdict` in `review` is `pass` only for exit 0 of a job that ran",
         ],
         "queue/README.md": [
             "another commit, because HEAD moved before the review job started, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false.",
-            "When HEAD moves while the review command runs, the review is not checked (exit 4), never a pass, with the reason in `review`, and there is "
-                + "no `headMoved`",
+            "If HEAD is on another commit when the review command ends, the review is not checked (exit 4), never a pass, with the reason in `review`, "
+                + "and there is no `headMoved`",
             "When HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`",
             "Its `verdict` is `pass` only on exit 0 of a job that ran: on any other line a `pass` is written as `fail` when the job ran and ended with "
                 + "exit 1, and as `not-checked` for any other end",
             "This rule turns only a `pass`: it leaves a `fail` or `not-checked` as it finds it",
         ],
         "CHANGELOG.md": [
-            "A review whose command was running when HEAD moved is not checked (exit 4), as before, and has no `headMoved`",
+            "A review whose command ends with HEAD on another commit is not checked (exit 4), as before, and has no `headMoved`",
             "HEAD that moves after the job has ended changes nothing in `queue_job`.",
             "such a `pass` is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end",
             "This rule turns only a `pass`: it leaves a verdict `fail` or `not-checked` as it finds it.",
@@ -1319,7 +1326,7 @@ test("queue_review: the README, the manual and the changelog say what a move of 
         const text = read(name);
         for (const part of parts) assert.equal(text.includes(part), true, `${name}: ${part}`);
         // No move of HEAD is told by headMoved up to the end of the job, and no verdict but pass follows the exit code.
-        assert.doesNotMatch(text, /before the job has ended|follows (the|its) exit code/, name);
+        assert.doesNotMatch(text, /before the job has ended|follows (the|its) exit code|HEAD moves while the review command runs/, name);
     }
 });
 
