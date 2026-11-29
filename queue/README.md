@@ -851,8 +851,8 @@ the file gives none, is refused before anything starts, and the same or a strict
 keeps `--fail-on` as it is. `queue_job` reports the job: the exit code, the outcome word `passed` (0), `findings` (1),
 `not-checked` (4), `refused` (3, and its text names `afterFix`), `gave-up` (75), `left` (130), `cancelled` (8),
 `bad-input` (2), `timed-out` (124) or `could-not-start` (127); the journal's own word for a job that did not run to
-its end, such as `stopped` for one a signal ended, whatever exit code `review` gave for it; and `null` for any other
-end; `ok`, which is true only
+its end, such as `stopped` for one a signal ended, whatever exit code `review` gave for it, and `lost` for one whose
+queue process died; and `null` for any other end; `ok`, which is true only
 for `passed`; and the `review` of the journal line as fields. The verdict in it follows the exit code, so a verdict
 `pass` with a finding at or above `failOn` says `fail`, has the outcome `findings`, and keeps the command's `pass` as
 `commandVerdict`. A review

@@ -10,7 +10,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   or reviewed, another commit: one that waited in line while HEAD moved (not checked, exit 4), or one that started
   after HEAD moved, which `review` itself cannot tell.
 - **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such
-  as `stopped` for one a signal ended, where it gave `not-checked` or `null` by the exit code; `ok` stays false.
+  as `stopped` for one a signal ended and `lost` for one whose queue process died, where it gave `not-checked` or
+  `null` by the exit code; `ok` stays false.
 - **The MCP tool `queue_job`** gives the `stamp` of a skipped job only in its own shape: `head` a full commit,
   `endedAt` a text made one line, `runMin` a number of minutes; other fields are left out, and a stamp of any other
   shape is `null`.
@@ -52,8 +53,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   `maxWait`, `noSkip` and `afterFix` and no way to pass a command: the review command is `review.command` of the
   committed `dotime.release.json`, and a `failOn` weaker than the committed `review.failOn` (`high` when the file gives
   none) is refused. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`, `refused`,
-  `gave-up`, `left`, `cancelled`, `bad-input`, `timed-out` or `could-not-start`) and the verdict and counts as
-  `review`. A lost review job is never started again.
+  `gave-up`, `left`, `cancelled`, `bad-input`, `timed-out` or `could-not-start`, or the journal's word, such as
+  `stopped` or `lost`, for a job that did not run to its end) and the verdict and counts as `review`. A lost review job is never started again.
 - **The MCP tool `queue_passed`** names the `kind` of a stamp's job and takes `kind` as an input that keeps only the
   runs of that kind. With `match` `review` and `kind` `review` it finds the stamp of a review that passed, which a
   later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and

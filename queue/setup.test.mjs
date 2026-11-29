@@ -119,6 +119,12 @@ test("the block says a skipped test or lint run already passed, and that a revie
     }
 });
 
+test("AGENTS.md and the block in the root README say that a review is skipped like a test or lint run", () => {
+    const read = (name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8").replace(/\s+/g, " ");
+    assert.equal(read("AGENTS.md").includes("A test or lint run, or a review, that prints `skipped:` already passed"), true);
+    assert.equal(read("README.md").includes("A review that passed on a commit is skipped the same way."), true);
+});
+
 test("the block says the queue's stderr line, not the exit code alone, tells its 3, 8, 75 and 124 from the job's own", () => {
     const text = BLOCK_LINES.join(" ");
     const parts = ["3, 8, 75 or 124", '"dotime-queue: refused:"', '"cancelled:"', '"gave up:"', '"timed out:"'];
