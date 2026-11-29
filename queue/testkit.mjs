@@ -171,6 +171,15 @@ export function fastClock(times = 1000) {
     return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
 }
 
+/** Node options that make a started script create `file` the first time it reads performance.now(), so a test can
+ *  see that a wait measured on that clock has begun. Given after fastClock() when both are used, as that one reads
+ *  the clock when it loads. */
+export function clockSeen(file) {
+    const preload = "import { writeFileSync } from \"node:fs\"; const real = performance.now.bind(performance); let seen = false; "
+        + `performance.now = () => { if (!seen) { seen = true; writeFileSync(${JSON.stringify(file)}, ""); } return real(); };`;
+    return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
+}
+
 /** Keeps a made-up shared health reading with the given live CPU reading in the state folder home, fresh enough that
  *  every waiting job takes it instead of reading this computer. Written under a temporary name and moved into place,
  *  as the queue writes it. Returns a function that stops it. */

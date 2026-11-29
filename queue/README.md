@@ -187,9 +187,13 @@ Details:
 - A command that cannot be started at all, for example a misspelled program name, makes `run` print a
   `start failed:` line and exit 127. It is journalled as `could-not-start`, which counts neither as a failure nor
   towards [Repeated failures](#repeated-failures). A command that starts and then exits 127 by itself, such as a
-  shell script that calls a missing program, is an ordinary failed run. The same line and exit come when the job's
-  process group has not reached its slot 30 seconds after `run` started the job: the command starts only once it is
-  there, so a `run` inside the job always finds the job it is nested in.
+  shell script that calls a missing program, is an ordinary failed run.
+- A job's command starts only once its slot file, or for a nested run its note in `nested/`, names the job's process
+  group, so a `run` inside the job always finds the job it is nested in. When `run` cannot write that, because the
+  slot file or nested note is gone, is held by another process or cannot be written, as on a full disk, the job
+  ends at once with a `start failed:` line, exit 127 and `could-not-start`, and its slot is freed; before, such a job
+  ran. The same end comes when the process group is still not in the slot file or nested note 30 seconds after
+  `run` started the job.
 - `run` ends when the job's main process ends. A process the job started in the background and left running does
   not keep `run` waiting.
 
@@ -1908,7 +1912,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `cancel.mjs` | The `cancel` command, which the MCP tool `queue_cancel` shares: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |
 | `integrate.mjs` | The `integrate`, `discard` and `worktrees` commands. | library | Runs `git` that merges in a temporary worktree, fast-forwards your branch, removes worktrees and branches; removes `worktrees/` files. |
-| `job-wrapper.mjs` | Starts the job in a process group of its own, once the job's slot names that group, and ends the way the job ended; after a failure, sends its reason class. | entry point | Reads the job's slot file, starts the job, signals its own process group, writes to file descriptor 3. |
+| `job-wrapper.mjs` | Starts the job in a process group of its own, once the job's slot file or nested note names that group, and ends the way the job ended; after a failure, sends its reason class. | entry point | Reads the job's slot file or nested note, starts the job, signals its own process group, writes to file descriptor 3. |
 | `release.mjs` | The `release` and `releases` commands: their words, `dotime.release.json` as the commit holds it, the claim of one release per repository and who holds it, the run limit of the release job, `--dry-run`, and the exit code once the job has ended. | library | Reads `dotime.release.json`; runs `git` through `git.mjs`; writes and removes `release-locks/` files; appends to `releases.jsonl`; sends the outcome-unknown notice. |
 | `release-job.mjs` | The job of `release`: the checks, security and build as nested runs, then the deploy, verify and rollback run directly, each under a run limit; the end line and notice when its `release` process has died, with the running step left to finish. | entry point | Starts the deploy, verify and rollback in process groups of their own and signals them; writes its pid and the step's group into its `release-locks/` file; appends to `releases.jsonl`; sends the not-restored and outcome-unknown notices. |
 | `step-relay.mjs` | The go-between of each direct release step: copies its stdout and stderr to the job's, and to the same regular file or `/dev/null` once the `release` process is gone or a write fails, letting go of the pipe, so a step left to finish never dies of a broken pipe and never keeps the caller's pipe open. | entry point | Starts the step with pipes in the group it leads; watches the `release` process; closes descriptors 1 and 2 and opens `/dev/null` in their place; re-raises the step's signal on itself. |
@@ -1959,7 +1963,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |
 | `stats.mjs` | The percentile that limits and `history` share. | library | None. |
 | `units.mjs` | Time units and rounding. | library | None. |
-| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform, job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
+| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform, one started with a faster clock (`fastClock`) or one that marks its first clock reading (`clockSeen`), job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
 
 ## Tests
 

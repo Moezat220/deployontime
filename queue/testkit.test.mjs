@@ -5,7 +5,8 @@ import { join, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-    asPlatform, ended, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until, withChild,
+    asPlatform, clockSeen, ended, fastClock, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until,
+    withChild,
 } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,6 +29,32 @@ test("readNotices: a broken notice file or a name that is no encoded key is name
         `notice ignored: ${join(dir, "idle-slot%3A5160%3A2.json")} is not valid JSON`,
     ]);
     assert.deepEqual(readNotices(join(dir, "absent")), {});
+});
+
+test("fastClock: performance.now() in a started script runs that many times as fast, and timers keep their pace", () => {
+    const script = "const from = performance.now(), at = Date.now(); "
+        + "setTimeout(() => console.log(JSON.stringify([performance.now() - from, Date.now() - at])), 100)";
+    const elapsed = (nodeArgs) => {
+        const ran = spawnSync(process.execPath, [...nodeArgs, "-e", script], { encoding: "utf8", timeout: 30_000 });
+        assert.deepEqual([ran.status, ran.stderr], [0, ""]);
+        return JSON.parse(ran.stdout);
+    };
+    const [plain] = elapsed([]), [fast, real] = elapsed(fastClock()), [slower] = elapsed(fastClock(10));
+    assert.ok(plain >= 90 && plain < 20_000, `the clock of a script started without it: ${plain} ms`);
+    assert.ok(fast >= 90_000, `1000 times as fast, about 100 000 ms: ${fast} ms`);
+    assert.ok(slower >= 900 && slower < fast, `10 times as fast: ${slower} ms`);
+    assert.ok(real >= 90 && real < 20_000, `the timer waited its real time: ${real} ms`);
+});
+
+test("clockSeen: the file is made at the first reading of performance.now(), not before, also behind fastClock", () => {
+    const dir = tempDir("clock-seen");
+    for (const [name, before] of [["plain", []], ["fast", fastClock()]]) {
+        const idle = join(dir, `${name}-idle`), read = join(dir, `${name}-read`);
+        const run = (file, script) => spawnSync(process.execPath, [...before, ...clockSeen(file), "-e", script], { encoding: "utf8", timeout: 30_000 });
+        assert.deepEqual([run(idle, "setTimeout(() => {}, 50)").status, existsSync(idle)], [0, false], name);
+        const seen = `process.stdout.write(String(require("node:fs").existsSync(${JSON.stringify(read)}))); performance.now()`;
+        assert.deepEqual([run(read, seen).stdout, existsSync(read)], ["false", true], name);
+    }
 });
 
 test("asPlatform: a started script sees the platform it is given, and nothing else changes", () => {

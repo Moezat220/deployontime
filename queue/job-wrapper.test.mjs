@@ -9,7 +9,7 @@ import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanEnv, ended, fastClock, FOREVER, isolateProcess, pidIn, tempDir, track, until } from "./testkit.mjs";
+import { cleanEnv, clockSeen, ended, fastClock, FOREVER, isolateProcess, pidIn, tempDir, track, until } from "./testkit.mjs";
 
 const HOME = isolateProcess("job-wrapper");
 const {
@@ -135,12 +135,15 @@ test("waitForGroup: late once the limit has passed, after one more look in which
 
 /** Starts the wrapper as a queue process would that has not noted the job's process group yet: GROUP_FILE names a
  *  slot file this process holds, without the group. The command writes what it finds in GROUP_FILE to `ran`.
- *  note() writes the group into the slot file; closed resolves with { code, signal, report }. */
+ *  note() writes the group into the slot file; closed resolves with { code, signal, report }; waiting() resolves
+ *  once the wrapper has begun its wait for the note, which it shows by its first reading of the clock, made with
+ *  its signal handlers for the wait in place. */
 function unnoted(nodeArgs = []) {
-    const dir = tempDir("wrapper-group"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran");
+    const dir = tempDir("wrapper-group"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran"), began = join(dir, "began");
     writeFileSync(slot, JSON.stringify({ pid: process.pid, label: "docs-site: build" }));
     const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, String(process.env.${GROUP_FILE}))`;
-    const child = track(spawn(process.execPath, [...nodeArgs, WRAPPER, String(process.pid), process.execPath, "-e", script], {
+    const words = [...nodeArgs, ...clockSeen(began), WRAPPER, String(process.pid), process.execPath, "-e", script];
+    const child = track(spawn(process.execPath, words, {
         env: cleanEnv(HOME, { [GROUP_FILE]: slot }), stdio: ["ignore", "ignore", "pipe", "pipe"],
     }));
     let report = "", stderr = "";
@@ -151,14 +154,16 @@ function unnoted(nodeArgs = []) {
         writeFileSync(`${slot}.part`, JSON.stringify({ pid: process.pid, label: "docs-site: build", pgid: child.pid }));
         renameSync(`${slot}.part`, slot);
     };
-    return { child, ran, note, closed };
+    return { child, ran, note, closed, waiting: () => until(() => existsSync(began)) };
 }
-/** Time enough for a started wrapper to be up and looking for its note. */
-const WRAPPER_UP_MS = 300;
+// A real 30 seconds must never pass in a test of the limit: the wrapper's clock is sped up.
+const NO_REAL_WAIT_MS = 10_000;
 
 test("wrapper: the command starts only once the slot names the job's process group, and never finds GROUP_FILE", async () => {
     const job = unnoted();
-    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    await job.waiting();
+    // A few looks at a slot that does not name the group yet.
+    await new Promise((done) => setTimeout(done, 100));
     assert.equal(existsSync(job.ran), false, "the command started before its process group was in the slot");
     job.note();
     assert.deepEqual(await job.closed, { code: 0, signal: null, report: "", stderr: "" });
@@ -167,9 +172,12 @@ test("wrapper: the command starts only once the slot names the job's process gro
 
 test("wrapper: a TERM while it waits for the note ends it by that signal, and the command never starts", async () => {
     const job = unnoted();
-    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    // Before the wait a TERM would end the wrapper by itself; only one sent during the wait shows what the wait does.
+    await job.waiting();
     job.child.kill("SIGTERM");
-    const end = await Promise.race([job.closed, new Promise((done) => setTimeout(done, 5000, "still waiting"))]);
+    let limit = null;
+    const end = await Promise.race([job.closed, new Promise((done) => { limit = setTimeout(done, 5000, "still waiting"); })]);
+    clearTimeout(limit);
     assert.deepEqual(end, { code: null, signal: "SIGTERM", report: "", stderr: "" });
     job.note();
     await new Promise((done) => setTimeout(done, 100));
@@ -178,8 +186,9 @@ test("wrapper: a TERM while it waits for the note ends it by that signal, and th
 
 test("wrapper: a note that does not come within the limit is a start failure with its reason, exit 127, and no command", async () => {
     // The wrapper's clock runs a thousand times as fast, so its 30 seconds pass in a moment.
-    const job = unnoted(fastClock());
+    const from = Date.now(), job = unnoted(fastClock());
     const end = await job.closed;
+    assert.ok(Date.now() - from < NO_REAL_WAIT_MS, "the wait ran on the real clock");
     assert.deepEqual([end.code, end.signal, end.stderr], [NO_START_EXIT, null, ""]);
     assert.equal(readStartFailure(end.report), lateGroupText(process.pid, "slot-0.json"));
     assert.equal(existsSync(job.ran), false);
@@ -187,18 +196,18 @@ test("wrapper: a note that does not come within the limit is a start failure wit
 
 test("wrapper: once the queue process is gone while it waits for the note, it ends without starting the command", async () => {
     const dir = tempDir("wrapper-group-orphan"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran"), pidFile = join(dir, "wrapper.pid");
-    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`, began = join(dir, "began");
     // A stand-in for a queue process that holds the slot, starts the wrapper and never notes its process group.
     const queue = `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(slot)}, JSON.stringify({ pid: process.pid })); `
         + `const c = require("node:child_process").spawn(process.execPath, `
-        + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(script)}], `
+        + `[...${JSON.stringify(clockSeen(began))}, ${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(script)}], `
         + `{ detached: true, stdio: "ignore", env: { ...process.env, ${GROUP_FILE}: ${JSON.stringify(slot)} } }); `
         + `fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
         + `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); ${FOREVER}`;
     const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(HOME), stdio: "ignore" }));
     await until(() => existsSync(pidFile));
     const wrapperPid = track(pidIn(pidFile), { group: true });
-    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    await until(() => existsSync(began));
     assert.equal(ended(wrapperPid), false);
     standIn.kill("SIGKILL");
     await until(() => ended(wrapperPid), 5000);
