@@ -6,18 +6,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { availableParallelism } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, ended, FOREVER, git, isolateProcess, makeRepo, pause, tempDir, track, until } from "../queue/testkit.mjs";
+import {
+    asCores, asPlatform, cleanEnv, ended, FOREVER, git, isolateProcess, makeRepo, pause, tempDir, track, until,
+} from "../queue/testkit.mjs";
 
 isolateProcess("mcp");
 const { createServer, lineReader } = await import("./server.mjs");
-const { argumentProblems, callTool, lostFacts, queueArgs, rerunLost, rerunWords, TOOLS } = await import("./tools.mjs");
-const { paths } = await import("../queue/settings.mjs");
-const { cpuBudget } = await import("../queue/capacity.mjs");
-const { cgroupCpuLimit } = await import("../queue/linux.mjs");
+const { argumentProblems, callTool, lostFacts, queueArgs, realToolDeps, rerunLost, rerunWords, TOOLS } = await import("./tools.mjs");
+const { capacityOf, loadSettings, paths } = await import("../queue/settings.mjs");
 const { createJob, jobFiles, pruneJobs, tailLines } = await import("./jobs.mjs");
 const { alive } = await import("../queue/proctree.mjs");
 const { takeSlot } = await import("../queue/slots.mjs");
@@ -35,9 +34,10 @@ function sandbox(config = {}) {
     return { home, repo, env: cleanEnv(home) };
 }
 
-/** Starts the server. detached: it leads its own process group, as a server started in a terminal does. */
-function startServer(box, { detached = false, cwd = box.repo, env = box.env } = {}) {
-    const child = track(spawn(NODE, [SERVER], { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached }));
+/** Starts the server. detached: it leads its own process group, as a server started in a terminal does. nodeArgs:
+ *  Node options before the script, such as those of asCores(). */
+function startServer(box, { detached = false, cwd = box.repo, env = box.env, nodeArgs = [] } = {}) {
+    const child = track(spawn(NODE, [...nodeArgs, SERVER], { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached }));
     const replies = [];
     let pending = "";
     let stderr = "";
@@ -313,27 +313,50 @@ test("queue_status: the status lines, with the counts as fields", async () => {
     await server.close();
 });
 
-test("queue_status: base, max and source follow the settings file, and the cores when it sets neither", async () => {
-    const cores = availableParallelism();
-    const auto = Math.max(2, Math.floor(cores / 2));
-    // On a computer with a CPU budget under 2 the default is 1 slot; the server reads the same budget.
-    const budget = cpuBudget(cores, cgroupCpuLimit());
-    const cpus = Number(budget.toFixed(2));
-    const small = [{ base: 1, max: 1, source: "cores" }, `1, the CPU budget is ${cpus} CPU${cpus === 1 ? "" : "s"}, under 2; set slots in config.json for more`];
-    const usual = [{ base: 2, max: auto, source: "cores" },
-        auto > 2 ? `up to ${auto} while the CPU has room (half of ${cores} cores)` : `2, this computer has ${cores} core${cores === 1 ? "" : "s"}`];
+test("queue_status: base, max and source follow the settings file, and the CPU budget when it sets neither", async () => {
+    // The server is started as a computer with a set core count and no control group, so the answers do not depend
+    // on the one that runs the test.
+    const under2 = "1, the CPU budget is 1 CPU, under 2; set slots in config.json for more";
     const cases = [
-        [{ slots: 3, maxSlots: 6 }, { base: 3, max: 6, source: "maxSlots" }, "up to 6 while the CPU has room (maxSlots set in settings)"],
-        [{}, ...(budget < 2 ? small : usual)],
+        [{ slots: 3, maxSlots: 6 }, 8, { base: 3, max: 6, source: "maxSlots" }, "up to 6 while the CPU has room (maxSlots set in settings)"],
+        [{ slots: 3, maxSlots: 6 }, 1, { base: 3, max: 6, source: "maxSlots" }, "up to 6 while the CPU has room (maxSlots set in settings)"],
+        [{}, 8, { base: 2, max: 4, source: "cores" }, "up to 4 while the CPU has room (half of 8 cores)"],
+        [{}, 4, { base: 2, max: 2, source: "cores" }, "2, this computer has 4 cores"],
+        [{}, 1, { base: 1, max: 1, source: "cores" }, under2],
+        [{ slots: 2 }, 1, { base: 2, max: 2, source: "slots" }, "2, set in settings"],
+        [{ maxSlots: 1 }, 1, { base: 1, max: 1, source: "maxSlots" }, "1, set in settings"],
+        [{ maxSlots: 3 }, 1, { base: 1, max: 3, source: "maxSlots" }, "up to 3 while the CPU has room (maxSlots set in settings)"],
     ];
-    for (const [config, fields, reason] of cases) {
+    for (const [config, cores, fields, reason] of cases) {
         const box = sandbox(config);
-        const server = startServer(box);
+        const server = startServer(box, { nodeArgs: [...asPlatform("darwin"), ...asCores(cores)] });
         const { structuredContent: got } = await server.call("queue_status", {});
-        assert.deepEqual({ base: got.base, max: got.max, source: got.source }, fields, JSON.stringify(config));
-        assert.equal(got.lines[0], `slots: 0 of ${fields.base} taken, 0 waiting; ${reason}`);
+        const name = `${JSON.stringify(config)} on ${cores} cores`;
+        assert.deepEqual({ slots: got.slots, base: got.base, max: got.max, source: got.source }, { slots: fields.base, ...fields }, name);
+        assert.equal(got.lines[0], `slots: 0 of ${fields.base} taken, 0 waiting; ${reason}`, name);
         await server.close();
+        assert.equal(server.stderr(), "", name);
     }
+});
+
+test("queue_status: a CPU limit of the control group under 2 CPUs gives the 1 slot, whatever the cores", () => {
+    const box = sandbox();
+    const settings = loadSettings(box.env, { warn: assert.fail });
+    const status = (cores, cpuLimit) => {
+        const context = () => ({
+            settings, files: paths(box.env), tz: "UTC", ...realToolDeps(box.env), capacity: capacityOf(settings, cores, cpuLimit),
+        });
+        const reply = createServer({ context }).handleLine(JSON.stringify({
+            jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "queue_status", arguments: {}, _meta: MODERN_META },
+        }));
+        const got = reply.result.structuredContent;
+        return [{ slots: got.slots, base: got.base, max: got.max, source: got.source }, got.lines[0], reply.result.content[0].text.split("\n")[0]];
+    };
+    const small = "slots: 0 of 1 taken, 0 waiting; 1, the CPU budget is 1.5 CPUs, under 2; set slots in config.json for more";
+    assert.deepEqual(status(64, 1.5), [{ slots: 1, base: 1, max: 1, source: "cores" }, small, small]);
+    const usual = "slots: 0 of 2 taken, 0 waiting; up to 32 while the CPU has room (half of 64 cores)";
+    assert.deepEqual(status(64, 2), [{ slots: 2, base: 2, max: 32, source: "cores" }, usual, usual]);
+    assert.deepEqual(status(64, null), [{ slots: 2, base: 2, max: 32, source: "cores" }, usual, usual]);
 });
 
 test("queue_run: a check runs, the same check on the same commit is skipped, and queue_passed and queue_history see both", async () => {

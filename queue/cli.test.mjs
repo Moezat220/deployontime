@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
-    asPlatform, cleanEnv, ended, feedCpuReading, FOREVER, git as testGit, isolateProcess, makeRepo, pidIn, savePid, settingEnv, tempDir,
+    asCores, asPlatform, cleanEnv, ended, feedCpuReading, FOREVER, git as testGit, isolateProcess, makeRepo, pidIn, savePid, settingEnv, tempDir,
     track, until,
 } from "./testkit.mjs";
 
@@ -1156,6 +1156,32 @@ test("run: from a folder that was removed, a usage error is reported as usual an
     assert.deepEqual([valid.code, valid.stdout, valid.stderr],
         [2, "", "dotime-queue: the current folder was removed; start the job from a folder that exists\n"]);
     assert.deepEqual([journal(box), slots(box)], [[], []]);
+});
+
+test("status: with no slots in config.json the count follows the CPU budget of the computer, 1 slot under 2 CPUs", () => {
+    // The command is started as a computer with a set core count and no control group, so the lines do not depend on
+    // the one that runs the test.
+    const status = (config, cores) => {
+        const home = tempDir("cli-budget-home");
+        writeFileSync(join(home, "config.json"), JSON.stringify({ ...config, health: WIDE_OPEN }));
+        const ran = spawnSync(NODE, [...asPlatform("darwin"), ...asCores(cores), CLI, "status"], {
+            cwd: tempDir("cli-budget-work"), env: cleanEnv(home), encoding: "utf8", timeout: 60_000,
+        });
+        assert.equal(ran.status, 0, ran.stderr);
+        return [ran.stdout, ran.stderr];
+    };
+    const lines = (first) => [`slots: ${first}\ngate: open\n`, ""];
+    const under2 = "1, the CPU budget is 1 CPU, under 2; set slots in config.json for more";
+    assert.deepEqual(status({}, 1), lines(`0 of 1 taken, 0 waiting; ${under2}`));
+    assert.deepEqual(status({}, 2), lines("0 of 2 taken, 0 waiting; 2, this computer has 2 cores"));
+    assert.deepEqual(status({}, 8), lines("0 of 2 taken, 0 waiting; up to 4 while the CPU has room (half of 8 cores)"));
+    // What the file sets wins: a slots is never lowered, maxSlots 1 is the base of 1 there, and maxSlots 3 gives more.
+    assert.deepEqual(status({ slots: 2 }, 1), lines("0 of 2 taken, 0 waiting; 2, set in settings"));
+    assert.deepEqual(status({ maxSlots: 1 }, 1), lines("0 of 1 taken, 0 waiting; 1, set in settings"));
+    assert.deepEqual(status({ maxSlots: 3 }, 1), lines("0 of 1 taken, 0 waiting; up to 3 while the CPU has room (maxSlots set in settings)"));
+    assert.deepEqual(status({ maxSlots: 1 }, 8), [`slots: 0 of 2 taken, 0 waiting; 2, set in settings\ngate: open\n`,
+        "dotime-queue: setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is slots: "
+            + "no extra slots until it is fixed\n"]);
 });
 
 test("status: the same lines with the macOS and the Linux readings, also where /proc and /sys cannot be read", () => {

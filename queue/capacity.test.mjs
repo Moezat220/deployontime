@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AUTO_FLOOR, autoMax, capacityPlan, extraInQuestion, extraSlotVerdict, planFields, tooSoonAfter } from "./capacity.mjs";
+import { AUTO_FLOOR, autoMax, baseSlots, capacityPlan, extraInQuestion, extraSlotVerdict, planFields, SMALL_BUDGET_CPUS, tooSoonAfter } from "./capacity.mjs";
 
 const RULES = { extraSlotCpuPct: 60, extraSlotSettleSec: 10 };
 const settings = (more = {}) => ({ slots: 2, maxSlots: null, ...RULES, ...more });
@@ -87,6 +87,27 @@ test("capacityPlan: maxSlots set by the user is used as is, with or without slot
     // Below slots, which loadSettings() never lets through, it is not used.
     const below = capacityPlan({ settings: settings({ slots: 4, maxSlots: 3 }), userSet: both, cores: 64 });
     assert.deepEqual(planFields(below), { base: 4, max: 4, source: "slots" });
+});
+
+test("capacityPlan: a maxSlots the user set that is below the base never gives the automatic number", () => {
+    // Settings that were loaded for a computer with a base of 1, in a plan for one with a base of 2.
+    const only = { slots: false, maxSlots: true, maxSlotsIgnored: false };
+    const roomy = capacityPlan({ settings: settings({ maxSlots: 1 }), userSet: only, cores: 8 });
+    assert.deepEqual([planFields(roomy), roomy.reason], [{ base: 2, max: 2, source: "maxSlots" }, "2, set in settings"]);
+    const small = capacityPlan({ settings: settings({ maxSlots: 1 }), userSet: only, cores: 8, cpuLimit: 1.5 });
+    assert.deepEqual([planFields(small), small.reason], [{ base: 1, max: 1, source: "maxSlots" }, "1, set in settings"]);
+});
+
+test("baseSlots: 1 while slots is not set and the CPU budget is known and under 2, else slots", () => {
+    assert.equal(SMALL_BUDGET_CPUS, 2);
+    const base = (more) => baseSlots({ slots: 2, slotsSet: false, cores: 8, cpuLimit: null, ...more });
+    assert.deepEqual([base({}), base({ cpuLimit: 1.5 }), base({ cores: 1 }), base({ cpuLimit: 2 }), base({ cores: NaN })], [2, 1, 1, 2, 2]);
+    assert.deepEqual([base({ cpuLimit: 1.5, slotsSet: true }), base({ cpuLimit: 1.5, slotsSet: true, slots: 3 })], [2, 3]);
+    assert.equal(baseSlots({ slots: 2, cores: 1 }), 1, "slotsSet and cpuLimit left out");
+    // The plan takes its base from the same place.
+    for (const [cores, cpuLimit] of [[8, null], [8, 1.5], [1, null], [64, 0.5], [2, 2]]) {
+        assert.equal(capacityPlan({ settings: settings(), userSet: NONE, cores, cpuLimit }).base, baseSlots({ slots: 2, cores, cpuLimit }));
+    }
 });
 
 test("capacityPlan: slots above half the cores, with nothing set, keeps slots as the most", () => {
