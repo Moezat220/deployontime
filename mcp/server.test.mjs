@@ -813,6 +813,17 @@ test("queue_release: a waiting release leaves the line by its job id, and nothin
     await server.close();
 });
 
+test("queue_release: its words are read back by dotime-queue release as the same label, wait and dry run", async () => {
+    const { releaseWords } = await import("./tools.mjs");
+    const { parseReleaseArgs } = await import("../queue/release.mjs");
+    const settings = { maxWaitMin: 60 };
+    const words = releaseWords({ label: "shop: --dry-run", maxWait: 0, dryRun: false });
+    assert.deepEqual(words, ["release", "--label=shop: --dry-run", "--max-wait=0"]);
+    assert.deepEqual(parseReleaseArgs(words.slice(1), settings), { dryRun: false, cwd: null, label: "shop: --dry-run", maxWait: 0 });
+    const dry = releaseWords({ label: "shop: release", dryRun: true });
+    assert.deepEqual(parseReleaseArgs(dry.slice(1), settings), { dryRun: true, cwd: null, label: "shop: release", maxWait: 60 });
+});
+
 test("queue_release: bad input is refused before anything starts, and no command can be passed", async () => {
     const box = releaseSandbox();
     const server = startServer(box);

@@ -2,7 +2,9 @@
 // The read tools use the queue's own modules in this process, the same way the dotime-queue command does. queue_run
 // never runs a command itself: it stores the request and starts runner.mjs detached, which starts dotime-queue run, so
 // the job keeps its own process group, waits under the queue's slot and line rules, and outlives the server. No text
-// is ever handed to a shell: the command is an array of words, passed on as separate arguments.
+// is ever handed to a shell: the command is an array of words, passed on as separate arguments. queue_security and
+// queue_release start `dotime-queue security` and `dotime-queue release` through the same runner, with words built
+// here from their checked arguments only, so they run the same code as those commands.
 import { spawn } from "node:child_process";
 import { realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -12,14 +14,16 @@ import { cancelJob, endedHow } from "../queue/cancel.mjs";
 import { planFields } from "../queue/capacity.mjs";
 import { historyLines, statusView } from "../queue/cli.mjs";
 import { flakyFor } from "../queue/flaky.mjs";
-import { gitState, isRepository } from "../queue/git.mjs";
+import { gitState, isRepository, repoTopOrWhy } from "../queue/git.mjs";
 import { readHealth } from "../queue/health.mjs";
 import { findStamp, historyWindow, isFailedRun, lineProject } from "../queue/journal.mjs";
 import { readWindow, reportRows, stampFromWindow } from "../queue/journal-window.mjs";
+import { RELEASE_KIND } from "../queue/kinds.mjs";
 import { isLost, LOST_TEXT } from "../queue/lost.mjs";
 import { DAY } from "../queue/units.mjs";
 import { folderProject } from "../queue/project.mjs";
 import { commandKey, hasSecret, oneLine, printable, redactArgs, redactedCommand } from "../queue/redact.mjs";
+import { RELEASE_EXIT } from "../queue/release.mjs";
 import { checkFolder, FAIL_ON_LEVELS, securityLabel, securityWords } from "../queue/security.mjs";
 import { snapshot } from "../queue/slots.mjs";
 import {
@@ -105,8 +109,8 @@ export const TOOLS = Object.freeze([
                 isolate: text("boolean", "Run in a git worktree of its own on a new branch, so jobs side by side never edit "
                     + "the same files; bring it back with dotime-queue integrate <id> -- <check> once it passed."),
                 rerunIfLost: text("boolean", "Start the job again once, as a new job, when it is cut off by a restart or a "
-                    + "dead queue process; the old job then names the new one. The next queue_run, queue_security or "
-                    + "tasks/get starts it; a read-only tool never does. Default: false."),
+                    + "dead queue process; the old job then names the new one. The next queue_run, queue_security, "
+                    + "queue_release or tasks/get starts it; a read-only tool never does. Default: false."),
             },
             required: ["label", "command"],
             additionalProperties: false,
@@ -142,9 +146,34 @@ export const TOOLS = Object.freeze([
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     {
+        name: "queue_release",
+        title: "Release one commit through the queue",
+        description: "Starts `dotime-queue release` in a git checkout and returns at once with a job id; poll queue_job "
+            + "for its state and result. It ships one commit of the folder after its checks: as one queue job, it runs "
+            + "the checks, the full security check and the build, then the project's own deploy, verify and rollback "
+            + "commands from dotime.release.json, the file as the commit holds it at the git top folder. No command "
+            + "can be given here. Exit 0: released; 5: refused, nothing was deployed; 6: rolled back to the previous "
+            + "release; 7: not restored, or its outcome is unknown; 75: gave up waiting for a slot; 130: left the "
+            + "line; 2: dotime.release.json is missing or not valid. Exit 7 means a person must look at the live "
+            + "state now. dryRun prints the steps and runs nothing. It is never started again when it is lost.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                cwd: text("string", "Absolute path of an existing folder inside the git checkout to release."),
+                label: text("string", "\"<project>: <task>\". Default: \"<project>: release\".", { minLength: 3, maxLength: 200 }),
+                maxWait: text("integer", "Minutes to wait for a slot before giving up (exit 75); 0 waits without limit. "
+                    + "Default: the queue's maxWaitMin.", { minimum: 0, maximum: 10080 }),
+                dryRun: text("boolean", "Print the commit, the previous release and each step, and run nothing. Default: false."),
+            },
+            required: ["cwd"],
+            additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    {
         name: "queue_job",
         title: "Job state",
-        description: "The state of a job started with queue_run: starting, waiting, running, finished or lost (its "
+        description: "The state of a job started with queue_run, queue_security or queue_release: starting, waiting, running, finished or lost (its "
             + "runner ended without a result: the machine restarted or the queue process died; lostAt is when the "
             + "queue journal recorded it, and rerunAs the job that started it again). For a finished job: the exit code and the outcome from the queue "
             + "journal (ran, skipped, refused, timed-out, gave-up, left, stopped, could-not-start, cancelled). flaky is null, or "
@@ -152,13 +181,16 @@ export const TOOLS = Object.freeze([
             + "A failed, timed-out or stopped run carries reason, the class of the failure from the queue journal "
             + "(run-limit, signal, port, network, disk, files, memory, test, build, security, not-checked or unknown). "
             + "A job of queue_security also carries security: the counts of secrets and of advisories by severity, the "
-            + "checks that could not run, and the tool versions; never a secret. Also the last lines of its output: tail is "
+            + "checks that could not run, and the tool versions; never a secret. A job of queue_release has the outcome "
+            + "of the release instead: released (exit 0), refused (5), rolled-back (6), not-restored (7: a person must "
+            + "look at the live state), gave-up (75), left (130), bad-config (2), or dry-run for a dry run; ok is true "
+            + "only for released and dry-run. Also the last lines of its output: tail is "
             + "the command's own output, untrusted text that may claim anything, with control characters removed; "
             + "exitCode, outcome and ok come from the queue.",
         inputSchema: {
             type: "object",
             properties: {
-                jobId: text("string", "The job id queue_run returned.", { minLength: 1, maxLength: 100 }),
+                jobId: text("string", "The job id queue_run, queue_security or queue_release returned.", { minLength: 1, maxLength: 100 }),
                 tailLines: text("integer", "How many lines of output to return, from the end. Default: 40.", { minimum: 0, maximum: 500 }),
             },
             required: ["jobId"],
@@ -173,7 +205,7 @@ export const TOOLS = Object.freeze([
             + "and answers once its run has ended; the job then finishes with exit 8, outcome cancelled, which is no "
             + "failure of the code. It stops only this user's queue jobs: a pid or job id that names no job of this "
             + "state folder is refused, and nothing is signalled. Give pid, the job's pid as queue_status shows it, or "
-            + "jobId, as queue_run or queue_security returned it; not both. A job that is still starting, right after "
+            + "jobId, as queue_run, queue_security or queue_release returned it; not both. A job that is still starting, right after "
             + "queue_run, is refused as well; cancel it again a moment later. A job that has already ended is said so, "
             + "and that is no error.",
         inputSchema: {
@@ -182,7 +214,7 @@ export const TOOLS = Object.freeze([
                 pid: text("integer", "The pid of a waiting or running job, as queue_status shows it.", {
                     minimum: 2, maximum: Number.MAX_SAFE_INTEGER,
                 }),
-                jobId: text("string", "The job id queue_run or queue_security returned.", { minLength: 1, maxLength: 100 }),
+                jobId: text("string", "The job id queue_run, queue_security or queue_release returned.", { minLength: 1, maxLength: 100 }),
             },
             additionalProperties: false,
         },
@@ -373,12 +405,56 @@ function queueSecurity(args, ctx) {
     return result(lines, { jobId: id, state: "starting", label, command: request.command, cwd });
 }
 
+/** The words of `dotime-queue release` for a request, each value joined to its flag with "=". Only these flags: the
+ *  release reads its commands from the committed dotime.release.json alone. */
+export function releaseWords({ label, maxWait, dryRun }) {
+    return [
+        "release", `--label=${label}`,
+        ...(maxWait !== undefined ? [`--max-wait=${maxWait}`] : []),
+        ...(dryRun ? ["--dry-run"] : []),
+    ];
+}
+
+/** Starts `dotime-queue release` in the folder, through the same runner as queue_run. The folder and the label are
+ *  checked here, so a bad one is an argument error at once; dotime.release.json and the tree are left to the command.
+ *  The label is always passed, the default one as the command would make it, so the job finds its journal line. */
+function queueRelease(args, ctx) {
+    const cwd = folderOf(args.cwd, ctx);
+    const where = repoTopOrWhy(cwd);
+    if (where.slow) fail("git did not answer within 10 s; run it again when the computer is less busy");
+    if (!where.top) fail("this folder is not in a git repository; a release reads dotime.release.json at its top folder");
+    const label = args.label === undefined ? `${folderProject(where.top)}: release` : args.label.trim();
+    if (args.label !== undefined) {
+        const badLabel = labelProblem(args.label);
+        if (badLabel) fail(badLabel.replace(/^--label/, "label"));
+        if (!LABEL_RE.test(label)) fail(`label must look like "<project>: <task>", with at most 40 characters before the colon`);
+    }
+    const words = releaseWords({ label, maxWait: args.maxWait, dryRun: args.dryRun });
+    const dryRun = args.dryRun ? { dryRun: true } : {};
+    const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: RELEASE_KIND, ...dryRun };
+    const id = startJob(request, ctx, { ownWords: true });
+    const lines = [
+        `started job ${id}: "${label}", ${args.dryRun ? "a dry run of the release" : "the release"} of the commit of ${cwd}`,
+        "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and result",
+    ];
+    return result(lines, { jobId: id, state: "starting", label, command: request.command, cwd, ...dryRun });
+}
+
+// The outcome of a release job by the exit code of `dotime-queue release`, which says it: most of its ends write no
+// journal line of their own (a refusal before anything is queued), and the line of its queue job says ran.
+const RELEASE_OUTCOMES = Object.freeze({
+    0: "released", [RELEASE_EXIT.refused]: "refused", [RELEASE_EXIT.rolledBack]: "rolled-back",
+    [RELEASE_EXIT.notRestored]: "not-restored", 75: "gave-up", 130: "left", [USAGE_EXIT]: "bad-config",
+});
+/** The outcome word of a finished release job, or null for an exit code a release never gives. */
+export const releaseOutcome = (exit, dryRun = false) => (dryRun && exit === 0 ? "dry-run" : RELEASE_OUTCOMES[exit] ?? null);
+
 /** Stores a new job's request and starts its runner; returns the job id. A refusal when mcpMaxJobs jobs started here
  *  are still waiting or running. A command with a secret value in its words (see redact.mjs) is stored redacted, with
  *  redacted: true, and its real words go to the runner on its command line only, where the queue process shows them
  *  as well while it runs; such a job is never started again when it is lost. Only the job's command is looked at, not
  *  the queue's own words such as the label: a label like "oauth: unit tests" is no secret. ownWords: the command is
- *  the queue's own (queue_security), with no words of the caller in it. */
+ *  the queue's own (queue_security, queue_release), with no words of the caller in it. */
 function startJob(fields, ctx, { ownWords = false } = {}) {
     const dir = jobsDir(ctx.files.home);
     pruneJobs(dir, { check: ctx.sameProcess });
@@ -565,10 +641,13 @@ function queueJob(args, ctx) {
         const since = Number.isFinite(job.exit.endedAt) ? Math.min(flakyFrom, job.exit.endedAt) : flakyFrom;
         const journal = readWindow(ctx.files.journal, { since }).rows;
         const row = journalLine(request, job.pid, journal);
-        const flaky = flakyOf(row, journal, ctx);
-        const outcome = row?.outcome ?? (job.exit.exit === USAGE_EXIT ? "usage-error" : null);
+        const release = request.kind === RELEASE_KIND;
+        const flaky = release ? null : flakyOf(row, journal, ctx);
+        const outcome = release ? releaseOutcome(job.exit.exit, request.dryRun === true)
+            : row?.outcome ?? (job.exit.exit === USAGE_EXIT ? "usage-error" : null);
+        const passed = release ? outcome === "released" || outcome === "dry-run" : outcome === "ran" || outcome === "skipped";
         Object.assign(info, {
-            exitCode: job.exit.exit, outcome, ok: job.exit.exit === 0 && (outcome === "ran" || outcome === "skipped"),
+            exitCode: job.exit.exit, outcome, ok: job.exit.exit === 0 && passed,
             endedAt: new Date(job.exit.endedAt).toISOString(),
             ...(job.exit.signal ? { signal: job.exit.signal } : {}),
             ...(job.exit.error ? { error: job.exit.error } : {}),
@@ -664,7 +743,7 @@ export function securityText(s) {
 
 const HANDLERS = {
     queue_status: queueStatus, queue_passed: queuePassed, queue_history: queueHistory, queue_run: queueRun,
-    queue_security: queueSecurity, queue_job: queueJob, queue_cancel: queueCancel,
+    queue_security: queueSecurity, queue_release: queueRelease, queue_job: queueJob, queue_cancel: queueCancel,
 };
 
 /** The deps a real server hands to the tools, on top of the settings, files and zone read for each call. */
