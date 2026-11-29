@@ -3,7 +3,7 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.4.2
 
 A hardening pass on input, output and the state folder.
 
