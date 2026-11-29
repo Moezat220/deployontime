@@ -2,7 +2,9 @@
 // review-run.mjs. It goes through runCommand like any `run`, so it takes a slot, passes the health gate, runs under a
 // run limit, gets one journal line, gives a pass stamp and is skipped on one by `run`'s strict rule. Before it is
 // queued, the words, the folder, the commit on HEAD, --base and the command are checked here: the words after `--`,
-// else review.command of dotime.release.json as HEAD holds it, never the working copy. Two fresh private folders are
+// else review.command of dotime.release.json as HEAD holds it, never the working copy. The job starts at the git top
+// folder of the reviewed repository, wherever `review` or `release --cwd` was started, and is handed the commit that
+// was read here (ctx.commit when a release names its own), which it compares with HEAD. Two fresh private folders are
 // made under the state folder, one for the verdict file the command writes and one for the job's summary; once the
 // job has ended, the summary's counts go into the journal line as `review`, with the reason class review for a
 // failing review and not-checked for one that could not be trusted, and both folders are removed, also after a run
@@ -15,7 +17,7 @@ import { git, repoTopOrWhy } from "./git.mjs";
 import { folderProject } from "./project.mjs";
 import { CONFIG_FILE, parseReleaseConfig } from "./release.mjs";
 import {
-    DEFAULT_FAIL_ON, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, SUMMARY_ENV, SUMMARY_FILE,
+    DEFAULT_FAIL_ON, HEAD_ENV, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, SUMMARY_ENV, SUMMARY_FILE,
 } from "./review-run.mjs";
 import { baseCommit } from "./security.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
@@ -92,7 +94,8 @@ export function reviewExit(exit, summary, say = () => {}) {
     return REVIEW_EXIT.notChecked;
 }
 
-/** Runs `dotime-queue review <args>` and resolves with its exit code. ctx: as for runCommand, with cwd. deps: { say,
+/** Runs `dotime-queue review <args>` and resolves with its exit code. ctx: as for runCommand, with cwd, and with
+ *  commit when the caller (a release) names the commit that must be on HEAD. deps: { say,
  *  cwd, run(args, ctx) } where run is runCommand with its deps. Bad words, a folder outside git, no commit on HEAD, a
  *  bad --base and no command exit 2 before anything is queued or journalled. */
 export async function cmdReview(args, ctx, deps) {
@@ -164,8 +167,9 @@ export async function cmdReview(args, ctx, deps) {
     process.on("exit", drop);
     try {
         const endFields = (end) => journalFields(readSummary(summaryDir), end);
-        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir };
-        const exit = await deps.run(runArgs, { ...ctx, cwd: top, ownKind: REVIEW_KIND, jobEnv, endFields });
+        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: ctx.commit ?? head };
+        // runIn: the job starts at the top folder, not in the folder this process happens to be in.
+        const exit = await deps.run(runArgs, { ...ctx, cwd: top, runIn: top, ownKind: REVIEW_KIND, jobEnv, endFields });
         return reviewExit(exit, readSummary(summaryDir), deps.say);
     } finally {
         drop();

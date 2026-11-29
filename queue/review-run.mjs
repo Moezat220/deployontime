@@ -1,13 +1,17 @@
 // The job of `review`: it runs inside the queue job that review.mjs queues, starts the project's own review command,
 // and once that has ended reads the verdict file the command wrote and decides the result. The queue brings no
 // reviewer, prompt or rule: the verdict is the command's word. The command runs in the current folder (the git top
-// folder), without a shell and with stdin closed, and gets DOTIME_REVIEW_COMMIT, DOTIME_REVIEW_BASE and
-// DOTIME_REVIEW_VERDICT, always set here whatever the environment held. The verdict file is read only when it is a
+// folder, where review.mjs starts this job), without a shell and with stdin closed, and gets DOTIME_REVIEW_COMMIT,
+// DOTIME_REVIEW_BASE and DOTIME_REVIEW_VERDICT, always set here whatever the environment held. The commit is the one
+// review.mjs read when the review was asked for, handed over in the environment: HEAD of the current folder must be
+// that commit before the command starts and still when it has ended, else the review is not checked, so a review never
+// counts for a commit it did not see. The verdict file is read only when it is a
 // regular file of this user and at most 256 KB; anything else about it is not checked, exit 4, never a pass. The job
 // prints up to 20 findings and one result line, writes the counts to the summary file review.mjs reads for the journal
 // line, and exits 0 for a pass, 1 for a failing review and 4 for not checked. It is started with
 // `--fail-on=<level> [--base=<sha>] -- <command>`, so the words, which a pass stamp is compared on, hold the base and
-// the fail-on level; the two folders come in the environment, so a fresh folder per run never changes the words.
+// the fail-on level; the two folders and the commit come in the environment, so a fresh folder per run never changes
+// the words.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +30,8 @@ export const REVIEW_EXIT = Object.freeze({ pass: 0, fail: 1, notChecked: 4 });
 /** The folder the verdict file goes in, and the folder of the summary, as review.mjs hands them to this job. */
 export const OUT_ENV = "DOTIME_REVIEW_OUT";
 export const SUMMARY_ENV = "DOTIME_REVIEW_SUMMARY";
+/** The full commit the review was started for, as review.mjs hands it to this job. */
+export const HEAD_ENV = "DOTIME_REVIEW_HEAD";
 export const VERDICT_FILE = "verdict.json";
 export const SUMMARY_FILE = "summary.json";
 /** The three variables the review command gets. */
@@ -177,27 +183,47 @@ export function parseJobWords(args) {
     return { failOn, base, command: args.slice(cut + 1) };
 }
 
+/** The full commit on HEAD of a folder, or null when there is none or git did not answer. */
+function headOf(cwd) {
+    const sha = git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim() ?? "";
+    return SHA_RE.test(sha) ? sha : null;
+}
+
+/** Why a review of `commit` cannot count when HEAD is at `now` before the command starts, or null when it is there. */
+export function headProblem(commit, now) {
+    if (now === commit) return null;
+    return now ? `HEAD is at ${short(now)}, not at ${short(commit)}, the commit the review was started for` : "the commit on HEAD could not be read";
+}
+
+/** Why a review of `commit` cannot count when HEAD is at `now` once the command has ended, or null when it stayed. */
+export function movedProblem(commit, now) {
+    if (now === commit) return null;
+    return now ? `HEAD moved from ${short(commit)} to ${short(now)} while the review ran` : "the commit on HEAD could not be read once the review had ended";
+}
+
 async function main(args = process.argv.slice(2)) {
     const say = (text) => process.stderr.write(`dotime-queue: ${oneLine(text)}\n`);
     const words = parseJobWords(args);
-    const out = process.env[OUT_ENV], summaryDir = process.env[SUMMARY_ENV];
-    if (!words || !out || !summaryDir) {
+    const out = process.env[OUT_ENV], summaryDir = process.env[SUMMARY_ENV], commit = process.env[HEAD_ENV] ?? "";
+    if (!words || !out || !summaryDir || !SHA_RE.test(commit)) {
         say("review job: started with words it does not understand; start a review with dotime-queue review");
         return 2;
     }
     const print = (line) => process.stdout.write(`${oneLine(line)}\n`);
-    const commit = git(process.cwd(), ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim() ?? "";
-    const facts = { commit: SHA_RE.test(commit) ? commit : null, base: words.base, failOn: words.failOn };
+    const facts = { commit, base: words.base, failOn: words.failOn };
+    const notChecked = (reason) => ({ exit: REVIEW_EXIT.notChecked, verdict: null, reason });
+    const elsewhere = headProblem(commit, headOf(process.cwd()));
     let result;
-    if (!facts.commit) result = { exit: REVIEW_EXIT.notChecked, verdict: null, reason: "there is no commit on HEAD" };
+    if (elsewhere) result = notChecked(elsewhere);
     else {
         const file = join(out, VERDICT_FILE);
         const env = { ...process.env };
-        delete env[OUT_ENV];
-        delete env[SUMMARY_ENV];
+        for (const name of [OUT_ENV, SUMMARY_ENV, HEAD_ENV]) delete env[name];
         Object.assign(env, { [COMMAND_VARS.commit]: commit, [COMMAND_VARS.base]: words.base ?? "", [COMMAND_VARS.verdict]: file });
         const ran = await runReview(words.command, env);
-        result = judge(ran, readVerdict(file, commit), words.failOn);
+        // A verdict written for a commit that HEAD has left is no result for the code that is there now.
+        const moved = movedProblem(commit, headOf(process.cwd()));
+        result = moved ? notChecked(moved) : judge(ran, readVerdict(file, commit), words.failOn);
     }
     for (const line of resultLines(result, facts)) print(line);
     try {

@@ -185,7 +185,7 @@ async function verifyLoop(verify, deps, env, after, expected) {
  *  back (the previous release is live again), 7 not restored. plan: { top, key, commit, id, project, config,
  *  deployLimitMs, deadline }: key is the repoKey (top when not given), deadline the time (ms) the job's run limit ends,
  *  or null. deps: { say, now, gitState(top), log: { rows(), append(row) }, check({ label, command, kind }) and
- *  security({ failOn, label }), review({ command, failOn, base, label }) and build({ label, command, kind }), each
+ *  security({ failOn, label }), review({ command, failOn, base, label, commit }) and build({ label, command, kind }), each
  *  resolving with an exit code ({ exit, summary } for security and review), spawnStep(argv, { env, limitMs, forward,
  *  name }), sleep(ms), stopped(), notify(title, message),
  *  and for a job whose `release` process may die: onStop(fn) (see stopWatch), orphaned() and exit(code) }. */
@@ -267,10 +267,10 @@ async function releaseSteps(plan, deps, setOrphanStop) {
         const { command, failOn: reviewFailOn } = config.review;
         const reviewBase = previous?.commit ?? null;
         say(`release: review: base ${short(reviewBase)}, fail-on ${reviewFailOn}; ${redactedCommand(command)}`);
-        reviewed = await deps.review({ command, failOn: reviewFailOn, base: reviewBase, label: `${project}: review` });
+        reviewed = await deps.review({ command, failOn: reviewFailOn, base: reviewBase, label: `${project}: review`, commit });
         const stopReview = stoppedBefore();
         if (stopReview) return refuse(stopReview);
-        const why = reviewRefusal(reviewed, reviewFailOn);
+        const why = reviewRefusal(reviewed, reviewFailOn, commit);
         if (why) return refuse(why);
     }
     if (config.build) {
@@ -351,8 +351,12 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     return RELEASE_EXIT.rolledBack;
 }
 
-/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary }. */
-export function reviewRefusal({ exit, summary }, failOn) {
+/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary }; commit: the commit
+ *  of the release, which a review that ran must have been of. */
+export function reviewRefusal({ exit, summary }, failOn, commit) {
+    if (exit === 0 && summary && summary.commit !== commit) {
+        return `review was of commit ${short(summary.commit)}, not of ${short(commit)}, the commit of this release; not checked is never a pass`;
+    }
     if (exit === 0) return null;
     if (exit === REVIEW_EXIT.fail) return `review found a problem (exit 1): verdict fail, or a finding at or above ${failOn}`;
     if (exit === REVIEW_EXIT.notChecked) {
@@ -420,7 +424,7 @@ export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, 
             const exit = await cmdSecurity(words, { settings, files, tz, cwd: top }, { say, cwd: () => top, run });
             return { exit, summary };
         },
-        async review({ command, failOn, base, label }) {
+        async review({ command, failOn, base, label, commit }) {
             let summary = null;
             const run = (runArgs, more) => runCommand(runArgs, {
                 ...more, endFields: (ended) => {
@@ -430,7 +434,7 @@ export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, 
                 },
             }, nested);
             const words = releaseReviewWords({ command, failOn, base, label, maxWait });
-            const exit = await cmdReview(words, { settings, files, tz, cwd: top, redact: true }, { say, cwd: () => top, run });
+            const exit = await cmdReview(words, { settings, files, tz, cwd: top, commit, redact: true }, { say, cwd: () => top, run });
             return { exit, summary };
         },
         async spawnStep(argv, { env: extra, limitMs, forward, name }) {
