@@ -217,17 +217,22 @@ test("wrapper: once the queue process is gone while it waits for the note, it en
 test("wrapper: a note left by a queue process that is gone before the wrapper first looks starts no command", async () => {
     const dir = tempDir("wrapper-group-left"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran"), pidFile = join(dir, "wrapper.pid");
     const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
-    // A stand-in for a queue process that starts the wrapper, notes its process group and is killed at once, long
-    // before the wrapper is up.
+    // A stand-in for a queue process that starts the wrapper and is killed at once. It stops the wrapper the moment
+    // it has spawned it, so the wrapper cannot look while this process still lives, however slow or fast either is;
+    // the note is written below, once the stand-in is dead, and only then is the wrapper let go on. So at the look
+    // that follows, the note is there and its writer is gone, in every order the two processes may have run in.
     const queue = "const fs = require(\"node:fs\"); const c = require(\"node:child_process\").spawn(process.execPath, "
         + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(script)}], `
         + `{ detached: true, stdio: "ignore", env: { ...process.env, ${GROUP_FILE}: ${JSON.stringify(slot)} } }); `
-        + `fs.writeFileSync(${JSON.stringify(slot)}, JSON.stringify({ pid: process.pid, pgid: c.pid })); `
+        + "process.kill(c.pid, \"SIGSTOP\"); "
         + `fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
         + `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); process.kill(process.pid, "SIGKILL");`;
     const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(HOME), stdio: "ignore" }));
     await new Promise((resolve) => standIn.on("close", resolve));
     const wrapperPid = track(pidIn(pidFile), { group: true });
+    assert.equal(ended(wrapperPid), false, "the stopped wrapper is still there");
+    writeFileSync(slot, JSON.stringify({ pid: standIn.pid, pgid: wrapperPid }));
+    process.kill(wrapperPid, "SIGCONT");
     await until(() => ended(wrapperPid), 5000);
     assert.equal(existsSync(ran), false, "the command started with no queue process left to stop it");
 });
