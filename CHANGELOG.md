@@ -40,8 +40,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   the pass stamp named the top folder and the released commit. Every step of a release now starts at the top folder
   of the released repository, and the variables that name a repository to git (`GIT_DIR`, `GIT_WORK_TREE` and the
   others a git hook sets) are taken out of the environment of its steps, so a step's own git commands read the
-  released repository as well. A check, the security check or the build whose top folder is gone when it is to start
-  ends as `could-not-start`, with the line `start failed: exit 127, the folder <dir> is gone`. A pass stamp that an
+  released repository as well. A check or the build whose top folder is gone when it is to start ends as
+  `could-not-start`, with the line `start failed: exit 127, the folder <dir> is gone`. A pass stamp that an
   affected release wrote before this fix cannot be told from a true one, so a test or lint check of that same commit
   can still be skipped on it; a new commit makes it moot, so make one before you release again after a release
   started in one of these ways.

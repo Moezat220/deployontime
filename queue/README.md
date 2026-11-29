@@ -194,8 +194,8 @@ Details:
   ends at once with a `start failed:` line, exit 127 and `could-not-start`, and its slot is freed; before, such a job
   ran. The same end comes when the process group is still not in the slot file or nested note 30 seconds after
   `run` started the job.
-- A check, the security check or the build of a [release](#release) whose top folder is gone when the step is to
-  start, as when the checkout was removed while the release ran, ends the same way, with the line
+- A check or the build of a [release](#release) whose top folder is gone when the step is to start, as when the
+  checkout was removed while the release ran, ends the same way, with the line
   `start failed: exit 127, the folder <dir> is gone`; it is never started in another folder.
 - `run` ends when the job's main process ends. A process the job started in the background and left running does
   not keep `run` waiting.
