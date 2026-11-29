@@ -5,6 +5,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
+  `queue_job` then gives `headMoved` (`from`, `to`), says that HEAD moved, and gives `ok` false when the job ran on,
+  or reviewed, another commit: one that waited in line while HEAD moved (not checked, exit 4), or one that started
+  after HEAD moved, which `review` itself cannot tell.
 - **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such
   as `stopped` for one a signal ended, where it gave `not-checked` or `null` by the exit code; `ok` stays false.
 - **The MCP tool `queue_job`** gives the `stamp` of a skipped job only in its own shape: `head` a full commit,

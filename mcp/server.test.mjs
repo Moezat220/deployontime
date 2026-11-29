@@ -234,6 +234,8 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     assert.match(jobTool.description, /A job of queue_review has the outcome of the review/);
     assert.match(jobTool.description, /timed-out \(124\), could-not-start \(127\)/);
     assert.match(jobTool.description, /stopped for one a signal ended, whatever its exit code/);
+    assert.match(jobTool.description, /HEAD moved in between, carries headMoved \(from, to\), says so in its text, and is never ok/);
+    assert.match(review.description, /if HEAD moves before the job has ended, queue_job gives headMoved and ok false/);
     assert.match(jobTool.description, /a review skipped on its pass stamp has skipped: true and stamp, and no review/);
     assert.match(jobTool.description, /commandVerdict: the review command's own word where it differs/);
     await server.close();
@@ -1128,6 +1130,69 @@ test("queue_job: a review that a signal ended has the journal's word for it as i
     assert.deepEqual([info.exitCode, info.outcome, info.ok, info.reason?.class], [4, "stopped", false, "signal"]);
     assert.deepEqual([done.status, done.result.isError], ["completed", true]);
     assert.match(done.result.content[0].text, /, exit 4, outcome stopped\n/);
+    await server.close();
+});
+
+test("queue_review: HEAD that moved while the review waited in line is not checked, exit 4, and queue_job says HEAD moved", async () => {
+    const box = reviewSandbox({ config: { slots: 1 } });
+    const server = startServer(box);
+    const first = git(box.repo, "rev-parse", "HEAD").trim();
+    const open = join(tempDir("mcp-review-open"), "open");
+    const holder = await runJob(server, box, { label: "shop: build site", command: nodeCommand(untilFile(open)) });
+    await jobUntil(server, holder, (info) => info.state === "running");
+    const { id } = await reviewJob(server, box, {});
+    assert.equal(requestOf(box, id).commit, first, "the request keeps the commit the tool read");
+    await jobUntil(server, id, (info) => info.state === "waiting");
+    writeFileSync(join(box.repo, "notes.txt"), "second\n");
+    git(box.repo, "commit", "-q", "-am", "second");
+    const second = git(box.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(open, "");
+    const done = await jobUntil(server, id);
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [4, "not-checked", false]);
+    assert.deepEqual(info.headMoved, { from: first, to: second });
+    assert.match(done.content[0].text, new RegExp(`; HEAD moved after queue_review was called: it was called on commit ${first.slice(0, 8)}, `
+        + `and HEAD was at ${second.slice(0, 8)} when the review job ran; this is no result for commit ${first.slice(0, 8)}: `
+        + "call queue_review again for the commit on HEAD now"));
+    assert.match(info.review.reason, new RegExp(`^HEAD is at ${second.slice(0, 8)}, not at ${first.slice(0, 8)}`));
+    assert.deepEqual(reviewCalls(box), [], "the review command never started");
+    await server.close();
+});
+
+test("queue_job: a review of another commit than the one queue_review read is never ok, even when it passed", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim(), asked = "c".repeat(40);
+    const at = Date.now() - 60_000, iso = (ms) => new Date(ms).toISOString();
+    const finished = (id, request, fields) => {
+        const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
+        const files = createJob(jobsFolder(box), id, {
+            v: 1, id, label: "shop: review", command: ["dotime-queue", "review"], cwd: box.repo, queueArgs: ["review"], kind: "review", createdAt: at,
+            ...request,
+        });
+        writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
+        writeFileSync(files.exit, JSON.stringify({ exit: 0, signal: null, endedAt: at + 2000 }));
+        return {
+            v: 1, label: "shop: review", project: "shop", queuedAt: iso(at + 500), endedAt: iso(at + 1500), exit: 0, head, clean: true, pid: gone,
+            kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, outcome: "ran", ...fields,
+        };
+    };
+    const review = { verdict: "pass", critical: 0, high: 0, medium: 0, low: 0, commit: head, base: null, failOn: "high" };
+    const moved = "1a".repeat(12), same = "2b".repeat(12), older = "3c".repeat(12), skipped = "4d".repeat(12);
+    const rows = [
+        finished(moved, { commit: asked }, { review }), finished(same, { commit: head }, { review }), finished(older, {}, { review }),
+        finished(skipped, { commit: asked }, { outcome: "skipped", stamp: { head, endedAt: iso(at), runMin: 0 } }),
+    ];
+    writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const job = await server.call("queue_job", { jobId: moved });
+    assert.deepEqual([job.structuredContent.outcome, job.structuredContent.ok, job.structuredContent.headMoved], ["passed", false, { from: asked, to: head }]);
+    assert.match(job.content[0].text, /; HEAD moved after queue_review was called: it was called on commit cccccccc, /);
+    const kept = (await server.call("queue_job", { jobId: same })).structuredContent;
+    assert.deepEqual([kept.outcome, kept.ok, kept.headMoved], ["passed", true, undefined]);
+    const stored = (await server.call("queue_job", { jobId: older })).structuredContent;
+    assert.deepEqual([stored.ok, stored.headMoved], [true, undefined], "a request stored before it kept a commit is judged as before");
+    const skip = (await server.call("queue_job", { jobId: skipped })).structuredContent;
+    assert.deepEqual([skip.outcome, skip.skipped, skip.ok, skip.headMoved], ["passed", true, false, { from: asked, to: head }]);
     await server.close();
 });
 
