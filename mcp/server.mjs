@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // The dotime-mcp command: an MCP server on standard input and output that offers the machine queue as tools
-// (queue_status, queue_passed, queue_history, queue_run, queue_security, queue_release, queue_job, queue_cancel). It
-// is JSON-RPC 2.0, one message per line, written by hand with no SDK. It serves both kinds of MCP client:
+// (queue_status, queue_passed, queue_history, queue_run, queue_security, queue_review, queue_release, queue_job,
+// queue_cancel). It is JSON-RPC 2.0, one message per line, written by hand with no SDK. It serves both kinds of MCP
+// client:
 // - revision 2026-07-28, which has no handshake: every request names its protocol version in
 //   _meta["io.modelcontextprotocol/protocolVersion"], and server/discover lists the versions this server supports;
 // - revision 2025-11-25 and the ones before it, which open with initialize and notifications/initialized.
 // A request with no version in _meta is served the earlier way, whether initialize came first or not. Logging goes
 // to standard error only. Input that is not a valid message is answered with a JSON-RPC error and never ends the
 // server; it ends when its input closes, or on INT, TERM or HUP. Jobs started with queue_run run detached and go on.
-// On 2026-07-28 it offers the tasks extension (see tasks.mjs): queue_run, queue_security and queue_release answer
-// with a task when the request's _meta
+// On 2026-07-28 it offers the tasks extension (see tasks.mjs): queue_run, queue_security, queue_review and
+// queue_release answer with a task when the request's _meta
 // asks for that extension, and tasks/get, tasks/cancel and tasks/update serve it. Other clients poll queue_job.
 import { readFileSync } from "node:fs";
 import { isMainModule, loadSettings, paths, timeZone } from "../queue/settings.mjs";
@@ -37,7 +38,10 @@ const INSTRUCTIONS = "Run heavy commands (test suites, builds) with queue_run in
     + "then poll queue_job with the job id until it is finished (a client with the tasks extension gets a task "
     + "instead and its result when the job ends). queue_status shows the slots and the line; "
     + "queue_passed finds the pass stamp of a folder's commit; queue_history sums up the journal; queue_cancel takes "
-    + "a waiting or running job out of the queue; queue_release ships one commit and deploys it to the live target "
+    + "a waiting or running job out of the queue; queue_review runs the project's own review command, the "
+    + "review.command of the committed dotime.release.json, on the commit of a folder: its verdict is that command's "
+    + "word, exit 4 means not checked and is never a pass, and queue_passed with match \"review\" says whether the "
+    + "commit's review passed; queue_release ships one commit and deploys it to the live target "
     + "with the steps of its dotime.release.json, whose rollback runs only after a failed deploy or verify.";
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
@@ -62,7 +66,7 @@ function eraOf(id, params) {
 }
 
 /** The tools that start a job; a call of one may also start again the lost jobs that asked for it. */
-const STARTS_JOBS = Object.freeze(["queue_run", "queue_security", "queue_release"]);
+const STARTS_JOBS = Object.freeze(["queue_run", "queue_security", "queue_review", "queue_release"]);
 
 /** A result in the shape of the era it is sent in: a modern one names its type and the server. */
 const shaped = (result, modern) => (modern ? { resultType: "complete", ...result, _meta: { [`${META}serverInfo`]: SERVER_INFO } } : result);

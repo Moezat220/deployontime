@@ -1,5 +1,6 @@
-// The MCP tasks extension (io.modelcontextprotocol/tasks) of revision 2026-07-28, for queue_run, queue_security and
-// queue_release: a client that asks for it in a request gets the job back as a task, and its own polling of tasks/get
+// The MCP tasks extension (io.modelcontextprotocol/tasks) of revision 2026-07-28, for queue_run, queue_security,
+// queue_review and queue_release: a client that asks for it in a request gets the job back as a task, and its own
+// polling of tasks/get
 // hands the result to the agent once the job has finished, with no queue_job rounds. A task is a job of mcp/jobs.mjs and its id is the job id, so a
 // task outlives the server as a job does. Each function gives { result } or { error } for the server to send.
 import { callTool, jobStatus, lostFacts } from "./tools.mjs";
@@ -37,7 +38,7 @@ const fields = (id, status) => ({
     createdAt: iso(status.job.request.createdAt), lastUpdatedAt: lastUpdated(status), ttlMs: null,
 });
 
-/** The CreateTaskResult for a call of queue_run, queue_security or queue_release that started a job. */
+/** The CreateTaskResult for a call of queue_run, queue_security, queue_review or queue_release that started a job. */
 export function createdTask(id, ctx) {
     const status = jobStatus(id, ctx);
     return {
@@ -49,7 +50,8 @@ export function createdTask(id, ctx) {
 const unknown = (id) => ({ error: `Invalid params: unknown task ${JSON.stringify(String(id).slice(0, 100))}` });
 
 /** tasks/get: a working job gives working, a finished one completed with the queue_job result (isError unless it
- *  passed or was skipped, or for a release unless it was released or a dry run), a lost one failed, with a message
+ *  passed or was skipped, for a review unless it passed, or for a release unless it was released or a dry run), a
+ *  lost one failed, with a message
  *  that says it was cut off, when the journal recorded that, and the job that started it again, if any; for a lost
  *  release, that its deploy may have run. */
 export function getTask(params, ctx) {

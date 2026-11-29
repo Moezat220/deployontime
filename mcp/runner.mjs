@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The runner of one job the MCP server started: `node runner.mjs <jobs folder> <job id>`. The server starts it
 // detached, so it leads a process group and a session of its own and keeps going after the server exits or is
-// stopped with Ctrl-C. It starts `dotime-queue run` with the words the server stored in the job's request, sends that
+// stopped with Ctrl-C. It starts `dotime-queue` with the words the server stored in the job's request (`run`, or
+// `security`, `review` or `release` for the tools that start those commands), in the folder of the request, sends that
 // command's output to the job log, writes the pids to the pid file, and once the command has ended writes its exit
 // code to the exit file. The queue's own rules apply unchanged: the queue process waits for a slot, runs the job in
 // a process group of its own and journals it. INT, TERM and HUP sent to the runner are passed on to it.
