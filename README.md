@@ -31,8 +31,9 @@ share one computer without overloading it, and records every run, giving each fa
 Current release: **0.6.0** on npm, published with provenance. New in it: the MCP tool `queue_review`, which runs
 [`dotime-queue review`](queue/README.md#review) for an MCP client, and `kind` in `queue_passed`, as a field of a stamp
 and as an input that keeps only the stamps of one kind of job. It also gives 1 slot by default on a computer with a
-CPU budget under 2 CPUs, and fixes `review`, `cancel` and `releases`: upgrade if you read review verdicts or use
-`cancel`. See the [changelog](CHANGELOG.md) for what you may notice when you upgrade.
+CPU budget under 2 CPUs, and fixes `review`, `cancel` and `releases`: upgrade if you read review verdicts, use
+`cancel`, or run the queue with a CPU budget under 2 CPUs. See the [changelog](CHANGELOG.md) for what you may
+notice when you upgrade.
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the

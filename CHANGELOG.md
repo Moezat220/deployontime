@@ -13,15 +13,14 @@ Upgrade if you read review verdicts from the journal: before this release a revi
 still say `pass`. Upgrade also if you use `cancel`, or run the queue on a computer or in a container
 with a CPU budget under 2 CPUs, where 2 jobs at once could crowd it.
 
-- **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
+- **The new MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
   `queue_job` then gives `headMoved` (`from`, `to`), says that HEAD moved, and gives `ok` false when the job ran on,
   or reviewed, another commit: one that waited in line while HEAD moved (not checked, exit 4), or one that started
   after HEAD moved, which `review` itself cannot tell. A review whose command ends with HEAD on another commit is not
   checked (exit 4), as before, and has no `headMoved`; HEAD that moves after the job has ended changes nothing in
   `queue_job`.
 - **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such
-  as `stopped` for one a signal ended and `lost` for one whose queue process died, where it gave `not-checked` or
-  `null` by the exit code; `ok` stays false.
+  as `stopped` for one a signal ended and `lost` for one whose queue process died; `ok` stays false.
 - **The MCP tool `queue_job`** gives the `stamp` of a skipped job only in its own shape: `head` a full commit,
   `endedAt` a text made one line, `runMin` a number of minutes; other fields are left out, and a stamp of any other
   shape is `null`.
