@@ -1,7 +1,7 @@
 // The repeated-failure stop: a run is refused when the same check just failed twice on unchanged code.
 import { clockTime } from "./clock.mjs";
 import { isFailedRun, isStopped, lineProject, parseLines } from "./journal.mjs";
-import { UNLABELLED } from "./kinds.mjs";
+import { REVIEW_KIND, UNLABELLED } from "./kinds.mjs";
 import { commandsDiffer, sameCommand } from "./redact.mjs";
 import { HOUR } from "./units.mjs";
 
@@ -22,8 +22,9 @@ export function sameCheck(job, row) {
         || (!!job.cmd && sameCommand(row.cmd, job.cmd) && lineProject(row) === job.project && sameFolder);
 }
 /** Should this run be refused because the same check just failed twice on the same code?
- *  job = { label, cmd, cmdKey, project, cwd, head, fingerprint, at }. Commands are compared by their keyed hash when
- *  both sides have one, else with their secret values hidden (redact.mjs).
+ *  job = { label, cmd, cmdKey, project, cwd, head, fingerprint, at, kind }. Commands are compared by their keyed hash
+ *  when both sides have one, else with their secret values hidden (redact.mjs). The hint of the reason names the
+ *  flag of `run`, or for a job of kind review the one of `dotime-queue review`, which has no `--` to put it before.
  *  Returns { refuse: false }, { refuse: false, changed: "commit" | "files" | "command" }, or
  *  { refuse: true, reason }. */
 export function failStop(lines, job, limitSettings, tz) {
@@ -44,10 +45,11 @@ export function failStop(lines, job, limitSettings, tz) {
         return `${how} at ${clockTime(Date.parse(row.endedAt), tz)}`;
     };
     const commit = last.head ? `, commit ${String(last.head).slice(0, 8)}` : "";
+    const hint = job.kind === REVIEW_KIND ? 'hint: change the code, or run dotime-queue review --after-fix "<note>" to run it anyway'
+        : 'hint: change the code, or pass --after-fix "<note>" before the -- to run it anyway';
     return {
         refuse: true,
         reason: `same check failed twice on unchanged code: "${job.label}"${commit}, `
-            + `${ending(previous)}, then ${ending(last)}; `
-            + 'hint: change the code, or pass --after-fix "<note>" before the -- to run it anyway',
+            + `${ending(previous)}, then ${ending(last)}; ${hint}`,
     };
 }

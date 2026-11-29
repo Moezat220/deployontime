@@ -18,7 +18,7 @@ import { decideLimit, kindStats, stemStats } from "./limits.mjs";
 import { claimHolder, freeBroken } from "./lost.mjs";
 import { bootId, startMarks } from "./linux.mjs";
 import { alive, sameProcess } from "./proctree.mjs";
-import { git, isTracked as gitTracks, repoKey as gitRepoKey } from "./git.mjs";
+import { git, hasCommit, isTracked as gitTracks, repoKey as gitRepoKey } from "./git.mjs";
 import { folderProject } from "./project.mjs";
 import { hasSecret, redactedCommand } from "./redact.mjs";
 import { appendRelease, previousRelease, readReleases, releaseLines, releasesOf } from "./release-log.mjs";
@@ -314,9 +314,14 @@ export function dropReleaseLock(file, pid = process.pid, { gone = processGone, g
     try { writeJsonAtomic(file, { ...entry, left: true }); } catch { /* the holders it names still decide */ }
 }
 
+/** Why a release with a review is refused when the commit of the previous release, the base of the review, is not
+ *  in the repository: a shallow clone, or a history that was rewritten. */
+export const missingBaseText = (sha) => `the commit of the previous release, ${short(sha)}, is not in this repository, `
+    + "so the review has no base; fetch that commit and release again";
+
 /** The lines of --dry-run: the commit, the previous release and each step with its redacted command, and for each check
  *  and the review whether `run` would skip it now. would(check) answers that for a check, and wouldReview() for the
- *  review, as { skip, why }. */
+ *  review, as { skip, why }, or as { refuse } with the reason when the review step would refuse the release. */
 export function dryRunLines(
     { config, top, project, commit, previous, deployLimit, tracked = true }, would, wouldReview = () => ({ skip: false, why: "" }),
 ) {
@@ -336,8 +341,9 @@ export function dryRunLines(
     }
     lines.push(`release: ${++n}. security: runs fresh on this commit, the full check, fail-on ${config.security.failOn}; never skipped`);
     if (config.review) {
-        const { skip, why } = wouldReview();
-        lines.push(`release: ${++n}. review: ${skip ? `would be skipped, ${why}` : `would run${why ? `, ${why}` : ""}`}; `
+        const { skip, why, refuse } = wouldReview();
+        const what = refuse ? `would be refused: ${refuse}` : skip ? `would be skipped, ${why}` : `would run${why ? `, ${why}` : ""}`;
+        lines.push(`release: ${++n}. review: ${what}; `
             + `base ${short(previous?.commit)}, fail-on ${config.review.failOn}; command ${redactedCommand(config.review.command)}`);
     }
     if (config.build) lines.push(`release: ${++n}. build: would run, never skipped; command ${redactedCommand(config.build)}`);
@@ -355,9 +361,9 @@ export function dryRunLines(
 }
 
 /** Runs `dotime-queue release <args>` and resolves with its exit code. ctx: { settings, files, tz }. deps: { say,
- *  print, cwd, gitState, repoTop, repoKey, isTracked, now, notify, run(args, ctx), wouldSkip(check, where) }: run is
- *  runCommand with its deps; wouldSkip tells --dry-run whether `run` would skip a check now; repoKey and isTracked
- *  default to the ones of git.mjs. */
+ *  print, cwd, gitState, repoTop, repoKey, isTracked, hasCommit, now, notify, run(args, ctx), wouldSkip(check, where)
+ *  }: run is runCommand with its deps; wouldSkip tells --dry-run whether `run` would skip a check now; repoKey,
+ *  isTracked and hasCommit default to the ones of git.mjs. */
 export async function cmdRelease(args, ctx, deps) {
     const { settings, files } = ctx;
     const { say } = deps;
@@ -409,6 +415,7 @@ export async function cmdRelease(args, ctx, deps) {
                 : deps.wouldSkip({ label: checkLabel(project, check.label), command: check.command }, { top, commit, rows }));
         const wouldReview = () => {
             const { command, failOn } = config.review;
+            if (previous?.commit && !(deps.hasCommit ?? hasCommit)(top, previous.commit)) return { refuse: missingBaseText(previous.commit) };
             if (hasSecret(command)) return { skip: false, why: "never skipped, its command has a hidden value" };
             if (warning) return { skip: false, why: "the journal window could not be read whole" };
             const words = reviewJobWords({ failOn, base: previous?.commit ?? null, command });

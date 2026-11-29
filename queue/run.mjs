@@ -84,7 +84,7 @@ export function planJob(request, settings, journalRows) {
     const stemRuns = stemStats(journalRows, { ...window, stem });
     const limit = decideLimit({ maxRun, kind, stats, stem: stemRuns, priority }, limits);
     const { cmdKey } = request;
-    const check = { label, cmd: command, cmdKey, raw: request.rawCommand, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt };
+    const check = { label, cmd: command, cmdKey, raw: request.rawCommand, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt, kind };
     // A security scan can find something new on the same code tomorrow, and a release depends on the live target, so
     // their failures never stop the next one: only when the command is the queue's own scan or release job
     // (request.ownJob). Any other command given such a kind keeps the repeated-failure stop.
@@ -127,7 +127,7 @@ export function canSkip(job) {
 export function skipFor(job, rows) {
     if (job.noSkip || !canSkip(job)) return null;
     const folder = { project: job.folderProject, ...job.commit };
-    const check = { label: job.label, cmd: job.command, cmdKey: job.cmdKey, cwd: job.cwd, fp: job.fingerprint };
+    const check = { label: job.label, cmd: job.command, cmdKey: job.cmdKey, cwd: job.cwd, fp: job.fingerprint, kind: job.kind };
     return skipStamp(rows, folder, check, { tz: job.tz, at: job.at });
 }
 
@@ -306,8 +306,10 @@ export async function waitForPlace(job, deps) {
  *  of `dotime-queue cancel` (job.cancelAsked() gives its time) is not passed on: the job is stopped the way the run limit
  *  stops it, TERM, KILL after the grace and the same backstop, and journalled as cancelled with exit 8; whichever of
  *  the two stops comes first decides. job.extraEnv, when given, is
- *  added to the job's environment, and job.endFields({ exit, outcome }), when given, gives fields for the journal line
- *  of a job that ran and ended, which win over the reason worked out here. */
+ *  added to the job's environment, and job.endFields({ exit, outcome, head }), when given, gives fields for the journal
+ *  line of a job that ran and ended, which win over the reason worked out here; head is the commit the line names. An
+ *  `exit` among them is no field: for a job that ended by itself it is the code the line gets and the run ends with,
+ *  so one of the queue's own jobs whose result cannot be trusted is never recorded as a pass or as a failure. */
 export function runJob(job, slot, deps) {
     const { pid, label, project, limit, settings, files, tz, journal } = job;
     const killGraceMs = settings.limits.killGraceMs;
@@ -496,12 +498,14 @@ export function runJob(job, slot, deps) {
         const stoppedAt = new Date(receivedAt ?? deps.now()).toISOString();
         const stopped = how.signal ? { signal: how.signal, stoppedAt } : {};
         const reason = viaNested(reasonOf(how, endedBy), { pid, startedAt, journalFile: files.journal });
-        journal.finish(how.outcome, exit, { ...stamps(), ...stopped, ...reason, ...leftInGroup, ...ownFields(job, exit, how.outcome) });
+        const { exit: ownExit, ...own } = ownFields(job, { exit, outcome: how.outcome, head: commit.head });
+        const endExit = how.outcome === "ran" && Number.isInteger(ownExit) ? ownExit : exit;
+        journal.finish(how.outcome, endExit, { ...stamps(), ...stopped, ...reason, ...leftInGroup, ...own });
         if (how.signal) {
             say(`stopped: signal ${how.signal}, ${minutesSince(startedAt, deps.now())} min run, `
                 + "journalled as stopped and not as failed");
         }
-        end(exit);
+        end(endExit);
     });
     // The wrapper is node itself, so this happens only when the folder to start in is gone, which the system's own
     // message does not name, or when the system cannot start a process at all.
@@ -525,10 +529,10 @@ export function leftText(left, label, graceMs) {
         : `${head}; stopped with KILL, ${graceMs / 1000} s after TERM`;
 }
 
-/** The fields job.endFields({ exit, outcome }) adds to the journal line of a job that ran and ended, or {} without
- *  it; one that throws adds none. */
-function ownFields(job, exit, outcome) {
-    try { return job.endFields?.({ exit, outcome }) ?? {}; } catch { return {}; }
+/** The fields job.endFields({ exit, outcome, head }) adds to the journal line of a job that ran and ended, or {}
+ *  without it; one that throws adds none. */
+function ownFields(job, ended) {
+    try { return job.endFields?.(ended) ?? {}; } catch { return {}; }
 }
 
 /** The reason field of a job that ran and ended: { reason } for a failure or a stop, {} for a pass. how: from

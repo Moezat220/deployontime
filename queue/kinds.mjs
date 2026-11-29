@@ -8,6 +8,8 @@ import { commandKey } from "./redact.mjs";
 export const UNLABELLED = "unnamed";
 /** The kind of the one queue job that holds a whole `release` (see release.mjs). */
 export const RELEASE_KIND = "release";
+/** The kind of the job of `dotime-queue review` (see review.mjs), which no label, command or --kind can give. */
+export const REVIEW_KIND = "review";
 /** Kinds whose result says nothing lasting about the code: a scan can find something new on the same commit tomorrow,
  *  and a release depends on the live target. Their runs never give a pass stamp, never count as flaky, and their
  *  failures never trip the repeated-failure stop. */

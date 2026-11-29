@@ -6,21 +6,24 @@
 // review.mjs read when the review was asked for, handed over in the environment: HEAD of the current folder must be
 // that commit before the command starts and still when it has ended, else the review is not checked, so a review never
 // counts for a commit it did not see. The verdict file is read only when it is a
-// regular file of this user and at most 256 KB; anything else about it is not checked, exit 4, never a pass. The job
-// prints up to 20 findings and one result line, writes the counts to the summary file review.mjs reads for the journal
-// line, and exits 0 for a pass, 1 for a failing review and 4 for not checked. It is started with
+// regular file of this user and at most 256 KB; anything else about it is not checked, exit 4, never a pass, and so
+// is a verdict that names a field twice. The job writes the counts to the summary file review.mjs reads for the
+// journal line, prints up to 20 findings and one result line, and exits 0 for a pass, 1 for a failing review and 4 for
+// not checked. The summary's folder is made here, and only once the command has ended, under a name the command was
+// never given, so the command cannot leave a summary of its own there; a summary that cannot be written that way is
+// not checked. It is started with
 // `--fail-on=<level> [--base=<sha>] -- <command>`, so the words, which a pass stamp is compared on, hold the base and
 // the fail-on level; the two folders and the commit come in the environment, so a fresh folder per run never changes
 // the words.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readOwnFile } from "./files.mjs";
 import { git } from "./git.mjs";
 import { oneLine } from "./redact.mjs";
 import { isMainModule } from "./settings.mjs";
-import { PRIVATE_FILE } from "./statedir.mjs";
+import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 
 /** The severities of a finding, lowest first, and the default lowest one that fails a review. */
 export const LEVELS = Object.freeze(["low", "medium", "high", "critical"]);
@@ -47,11 +50,50 @@ const RUNNER = fileURLToPath(import.meta.url);
 const TOP_FIELDS = ["commit", "verdict", "reviewer", "findings"];
 const FINDING_FIELDS = ["severity", "title", "file", "line"];
 const SHA_RE = /^[0-9a-f]{40,64}$/;
+// Characters that take no room on a screen and can hide or reorder what is read, beyond the ones oneLine() takes
+// out: the Arabic letter mark, the zero-width characters and marks, the word joiner and the invisible operators, the
+// byte order mark, and the tag block, which can carry text no reader sees.
+const HIDDEN_RE = /[\u061c\u200b-\u200f\u2060-\u2064\ufeff\u{e0000}-\u{e007f}]/gu;
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
-const short = (sha) => (sha ? String(sha).slice(0, 8) : "none");
-/** Text as one printable line, cut to max characters. */
-export const cleanText = (text, max) => [...oneLine(text)].slice(0, max).join("");
+export const short = (sha) => (sha ? String(sha).slice(0, 8) : "none");
+/** Is this a full commit hash, as git prints one? */
+export const isCommit = (text) => typeof text === "string" && SHA_RE.test(text);
+/** Another program's text as one printable line without hidden characters, cut to max characters. */
+export const cleanText = (text, max) => [...oneLine(text).replace(HIDDEN_RE, "")].slice(0, max).join("");
+
+/** The first key that an object anywhere in a JSON text names twice, or null. JSON.parse keeps the last value of
+ *  such a key without a word, so a file could show one verdict to a reader and give another. text must be valid
+ *  JSON; keys are compared as they are read, so "a" and "\u0061" are one key. */
+export function duplicateKey(text) {
+    // One entry per open object or list: the keys seen so far, or null for a list.
+    const open = [];
+    let keyNext = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '"') {
+            let end = i + 1;
+            while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+            if (keyNext) {
+                const key = JSON.parse(text.slice(i, end + 1));
+                if (open.at(-1).has(key)) return key;
+                open.at(-1).add(key);
+                keyNext = false;
+            }
+            i = end;
+        } else if (ch === "{") {
+            open.push(new Set());
+            keyNext = true;
+        } else if (ch === "[") {
+            open.push(null);
+            keyNext = false;
+        } else if (ch === "}" || ch === "]") {
+            open.pop();
+            keyNext = false;
+        } else if (ch === ",") keyNext = !!open.at(-1);
+    }
+    return null;
+}
 
 /** The words of the review job for a request: node, this file, the fail-on level, the base when there is one, and the
  *  command. review.mjs queues them and `release --dry-run` asks whether a stamp would skip them. */
@@ -64,13 +106,16 @@ export function parseVerdict(text, commit) {
     let raw;
     try { raw = JSON.parse(text); } catch { return { problem: "the verdict file is not JSON" }; }
     if (!isPlain(raw)) return { problem: "the verdict file is not one JSON object" };
+    const twice = duplicateKey(text);
+    if (twice !== null) return { problem: `${cleanText(twice, 40)} is given twice in the verdict` };
     const extra = Object.keys(raw).find((key) => !TOP_FIELDS.includes(key));
     if (extra !== undefined) return { problem: `${cleanText(extra, 40)} is not a known field of the verdict` };
     if (typeof raw.commit !== "string" || !SHA_RE.test(raw.commit)) return { problem: "the verdict has no full commit" };
     if (raw.commit !== commit) return { problem: `the verdict is for commit ${short(raw.commit)}, not ${short(commit)}` };
     if (raw.verdict !== "pass" && raw.verdict !== "fail") return { problem: 'the verdict is neither "pass" nor "fail"' };
     if (raw.reviewer !== undefined && typeof raw.reviewer !== "string") return { problem: "the verdict's reviewer is not a text" };
-    const list = raw.findings ?? [];
+    // Left out, findings is an empty list; null or anything else that is no list is not.
+    const list = raw.findings === undefined ? [] : raw.findings;
     if (!Array.isArray(list)) return { problem: "the verdict's findings are not a list" };
     if (list.length > FINDINGS_MAX) return { problem: `the verdict has more than ${FINDINGS_MAX} findings` };
     const findings = [];
@@ -225,11 +270,21 @@ async function main(args = process.argv.slice(2)) {
         const moved = movedProblem(commit, headOf(process.cwd()));
         result = moved ? notChecked(moved) : judge(ran, readVerdict(file, commit), words.failOn);
     }
+    const unsaved = saveSummary(summaryDir, summaryOf(result, facts));
+    // Without its summary the result is not the queue's to record: it is not checked, whatever the verdict said.
+    if (unsaved) result = notChecked(`the result could not be handed to the queue (${unsaved})`);
     for (const line of resultLines(result, facts)) print(line);
-    try {
-        writeFileSync(join(summaryDir, SUMMARY_FILE), JSON.stringify(summaryOf(result, facts)), { mode: PRIVATE_FILE });
-    } catch { /* review.mjs then reads no summary, and an exit 1 is given as not checked */ }
     return result.exit;
+}
+
+/** Writes the summary into a folder made here and now: null, or why it could not be written. The folder must not be
+ *  there yet and neither may the file, so nothing that ran before this moment can have put a summary in place. */
+export function saveSummary(dir, summary) {
+    try {
+        mkdirSync(dir, { mode: PRIVATE_DIR });
+        writeFileSync(join(dir, SUMMARY_FILE), JSON.stringify(summary), { mode: PRIVATE_FILE, flag: "wx" });
+        return null;
+    } catch (e) { return e.code ?? "error"; }
 }
 
 if (isMainModule(import.meta.url)) process.exitCode = await main();

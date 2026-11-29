@@ -13,7 +13,7 @@
 import { spawn as spawnProcess } from "node:child_process";
 import { opt, USAGE_EXIT } from "./args.mjs";
 import { runDeps } from "./cli.mjs";
-import { gitState as readGitState, REPO_LOCATION_ENV, repoKey } from "./git.mjs";
+import { gitState as readGitState, hasCommit, REPO_LOCATION_ENV, repoKey } from "./git.mjs";
 import { NO_SKIP_MARKER, parentJob } from "./nested.mjs";
 import { notify as sendNotice } from "./notify.mjs";
 import { probeProcessTree } from "./probes.mjs";
@@ -23,7 +23,8 @@ import { folderProject } from "./project.mjs";
 import { printable, redactedCommand } from "./redact.mjs";
 import { appendRelease, previousRelease, readReleases } from "./release-log.mjs";
 import {
-    afterDeployNeedMs, checkLabel, committedReleaseConfig, RELEASE_EXIT, releaseLockHolder, stepEntry, stepLimit, updateReleaseLock,
+    afterDeployNeedMs, checkLabel, committedReleaseConfig, missingBaseText, RELEASE_EXIT, releaseLockHolder, stepEntry, stepLimit,
+    updateReleaseLock,
 } from "./release.mjs";
 import { runWindowRows } from "./journal-window.mjs";
 import { runCommand } from "./run.mjs";
@@ -186,8 +187,9 @@ async function verifyLoop(verify, deps, env, after, expected) {
  *  deployLimitMs, deadline }: key is the repoKey (top when not given), deadline the time (ms) the job's run limit ends,
  *  or null. deps: { say, now, gitState(top), log: { rows(), append(row) }, check({ label, command, kind }) and
  *  security({ failOn, label }), review({ command, failOn, base, label, commit }) and build({ label, command, kind }), each
- *  resolving with an exit code ({ exit, summary } for security and review), spawnStep(argv, { env, limitMs, forward,
- *  name }), sleep(ms), stopped(), notify(title, message),
+ *  resolving with an exit code ({ exit, summary } for security, and for review with ran as well: false for a review
+ *  skipped on its stamp), commitKnown(sha), which says whether the repository holds a commit, spawnStep(argv, { env,
+ *  limitMs, forward, name }), sleep(ms), stopped(), notify(title, message),
  *  and for a job whose `release` process may die: onStop(fn) (see stopWatch), orphaned() and exit(code) }. */
 export async function runRelease(plan, deps) {
     // Set by releaseSteps() to the handler that knows how far the release got.
@@ -266,6 +268,8 @@ async function releaseSteps(plan, deps, setOrphanStop) {
         phase = "review";
         const { command, failOn: reviewFailOn } = config.review;
         const reviewBase = previous?.commit ?? null;
+        // Without its base the review would be turned away as bad words; the release says what is missing instead.
+        if (reviewBase && deps.commitKnown?.(reviewBase) === false) return refuse(missingBaseText(reviewBase));
         say(`release: review: base ${short(reviewBase)}, fail-on ${reviewFailOn}; ${redactedCommand(command)}`);
         reviewed = await deps.review({ command, failOn: reviewFailOn, base: reviewBase, label: `${project}: review`, commit });
         const stopReview = stoppedBefore();
@@ -351,10 +355,13 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     return RELEASE_EXIT.rolledBack;
 }
 
-/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary }; commit: the commit
- *  of the release, which a review that ran must have been of. */
-export function reviewRefusal({ exit, summary }, failOn, commit) {
-    if (exit === 0 && summary && summary.commit !== commit) {
+/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary, ran }, where ran is
+ *  false only for a review that was skipped on its pass stamp; commit: the commit of the release. A review that ran
+ *  must have left a summary, and for this commit: else it is not checked, whatever its exit code. */
+export function reviewRefusal({ exit, summary, ran }, failOn, commit) {
+    if (exit === 0 && ran === false) return null;
+    if (exit === 0 && !summary) return "review ran and left no result that could be read; not checked is never a pass";
+    if (exit === 0 && summary.commit !== commit) {
         return `review was of commit ${short(summary.commit)}, not of ${short(commit)}, the commit of this release; not checked is never a pass`;
     }
     if (exit === 0) return null;
@@ -363,15 +370,19 @@ export function reviewRefusal({ exit, summary }, failOn, commit) {
         const reason = summary?.reason ? `: ${summary.reason}` : "";
         return `review was not checked (exit 4)${reason}; not checked is never a pass`;
     }
-    if (exit === 3) return "review was refused (exit 3): it failed twice on unchanged code";
+    if (exit === 3) {
+        return "review was refused (exit 3): it failed twice on unchanged code; change the code, or run "
+            + 'dotime-queue review --after-fix "<note>" and release again';
+    }
     return `review exited ${exit}`;
 }
 
-/** The review on the started line: the verdict and the four counts, or for a review skipped on its pass stamp,
- *  verdict pass and skipped. */
+/** The review on the started line: the verdict and the four counts, or for a review skipped on its pass stamp (ran
+ *  is false), verdict pass and skipped. A review that ran and left no summary is not checked; reviewRefusal() has
+ *  refused the release before a line is written for it. */
 export function reviewLine(reviewed) {
     const r = reviewed?.summary;
-    if (!r) return { verdict: "pass", skipped: true };
+    if (!r) return reviewed?.ran === false ? { verdict: "pass", skipped: true } : { verdict: "not-checked" };
     return { verdict: r.verdict, critical: r.critical, high: r.high, medium: r.medium, low: r.low };
 }
 
@@ -424,18 +435,22 @@ export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, 
             const exit = await cmdSecurity(words, { settings, files, tz, cwd: top }, { say, cwd: () => top, run });
             return { exit, summary };
         },
+        commitKnown: (sha) => hasCommit(top, sha),
         async review({ command, failOn, base, label, commit }) {
             let summary = null;
+            // The job's fields are asked for only when the job ran and ended: a review skipped on its stamp never asks.
+            let ran = false;
             const run = (runArgs, more) => runCommand(runArgs, {
                 ...more, endFields: (ended) => {
+                    ran = true;
                     const fields = more.endFields(ended);
                     summary = fields.review ?? null;
                     return fields;
                 },
             }, nested);
             const words = releaseReviewWords({ command, failOn, base, label, maxWait });
-            const exit = await cmdReview(words, { settings, files, tz, cwd: top, commit, redact: true }, { say, cwd: () => top, run });
-            return { exit, summary };
+            const exit = await cmdReview(words, { settings, files, tz, cwd: top, commit }, { say, cwd: () => top, run });
+            return { exit, summary, ran };
         },
         async spawnStep(argv, { env: extra, limitMs, forward, name }) {
             // The step's group goes into the claim while it runs, so a step left behind by a job that died still holds it.

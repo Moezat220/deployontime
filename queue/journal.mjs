@@ -4,11 +4,11 @@
 // reads and writes the journal file; the git facts in a line come from git.mjs.
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { dateTime, dayOf, dayStart, shiftDay } from "./clock.mjs";
-import { UNSTAMPED_KINDS } from "./kinds.mjs";
+import { REVIEW_KIND, UNSTAMPED_KINDS } from "./kinds.mjs";
 import { jobProject } from "./project.mjs";
 import { pctl } from "./stats.mjs";
 import { appendLine } from "./files.mjs";
-import { commandKey, sameRunCommand } from "./redact.mjs";
+import { commandKey, hidesPart, sameRunCommand } from "./redact.mjs";
 import { MINUTE, oneDecimal } from "./units.mjs";
 
 const minutes = (ms) => oneDecimal(ms / MINUTE);
@@ -105,6 +105,8 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
         // security scan that was clean today may find something on the same commit tomorrow, and a release depends on
         // the live target.
         .filter((row) => !row.isolate && !UNSTAMPED_KINDS.includes(row.kind))
+        // A review whose command has a hidden value never stamps: the line does not keep the value it ran with.
+        .filter((row) => !(row.kind === REVIEW_KIND && hidesPart(row.cmd)))
         .filter((row) => !wanted || `${row.label ?? ""}\n${commandKey(row.cmd) ?? ""}`.toLowerCase().includes(wanted))
         .sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt));
     const scope = `project ${folder.project}${wanted ? `, filter "${match}"` : ""}`;
@@ -133,9 +135,10 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
  *  leave output that is needed, so those always run. */
 export const SKIPPABLE_KINDS = Object.freeze(["test", "lint", "review"]);
 
-/** The pass stamp that lets `run` skip a job, or null. job = { label, cmd, cmdKey, cwd, fp }: the stamp must come from a
- *  run with the same label and the same command (see sameRunCommand in redact.mjs: by the keyed hash of the raw
- *  command), in the same folder, found by findStamp under its own conditions (a
+/** The pass stamp that lets `run` skip a job, or null. job = { label, cmd, cmdKey, cwd, fp, kind }: the stamp must come
+ *  from a run with the same label and the same command (see sameRunCommand in redact.mjs: by the keyed hash of the raw
+ *  command), in the same folder, and for a review from a run of kind review, which only `dotime-queue review` gives,
+ *  so a `run` of the same words never stamps one; found by findStamp under its own conditions (a
  *  clean folder at a commit, and a newest clean run of that check on the commit that passed). Its code fingerprint
  *  must equal the job's, so a changed file that the command names outside git is not skipped; a missing fingerprint
  *  on either side is no match. On top of that, no run of the same check on that commit may have failed, hit its run
@@ -143,7 +146,8 @@ export const SKIPPABLE_KINDS = Object.freeze(["test", "lint", "review"]);
  *  findStamp only takes runs that ran. */
 export function skipStamp(lines, folder, job, { tz, at = Date.now() }) {
     const sameCheck = parseLines(lines)
-        .filter((row) => row.label === job.label && sameRunCommand(row, job) && row.cwd === job.cwd);
+        .filter((row) => row.label === job.label && sameRunCommand(row, job) && row.cwd === job.cwd)
+        .filter((row) => job.kind !== REVIEW_KIND || row.kind === REVIEW_KIND);
     const { stamp } = findStamp(sameCheck, folder, "", { tz, at });
     const stampPrint = stamp?.fp ?? stamp?.fingerprint;
     if (!stamp || !job.fp || !stampPrint || stampPrint !== job.fp) return null;

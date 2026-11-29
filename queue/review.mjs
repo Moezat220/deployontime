@@ -4,33 +4,43 @@
 // queued, the words, the folder, the commit on HEAD, --base and the command are checked here: the words after `--`,
 // else review.command of dotime.release.json as HEAD holds it, never the working copy. The job starts at the git top
 // folder of the reviewed repository, wherever `review` or `release --cwd` was started, and is handed the commit that
-// was read here (ctx.commit when a release names its own), which it compares with HEAD. Two fresh private folders are
-// made under the state folder, one for the verdict file the command writes and one for the job's summary; once the
-// job has ended, the summary's counts go into the journal line as `review`, with the reason class review for a
-// failing review and not-checked for one that could not be trusted, and both folders are removed, also after a run
-// limit, a cancel or a signal. An exit 1 without the job's own summary saying 1 (a crash, a signal) is given as 4.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+// was read here (ctx.commit when a release names its own), which it compares with HEAD. A private folder for the
+// verdict file the command writes is made under the state folder, and the job is told where to put its summary: a
+// folder that is not there yet, under a name the command is never given. Once the job has ended, the summary's
+// counts go into the journal line as `review`, with the reason class review for a failing review and not-checked for
+// one that could not be trusted, and both folders are removed, also after a run limit, a cancel or a signal; folders
+// that a `review` process left behind when it was killed are removed by the next review. A result counts only with
+// the job's own summary: a job that ended with 0, 1 or 4 without one that says the same, for the same commit as the
+// journal line, is journalled and given as 4, not checked, so it is no pass, no stamp and no failure of the code. A
+// command with a hidden value (see redact.mjs) is never skipped, and its pass is no stamp.
+import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { flagError, labelProblem, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
-import { readJson } from "./files.mjs";
+import { readOwnFile } from "./files.mjs";
 import { git, repoTopOrWhy } from "./git.mjs";
+import { REVIEW_KIND } from "./kinds.mjs";
+import { alive } from "./proctree.mjs";
 import { folderProject } from "./project.mjs";
 import { CONFIG_FILE, parseReleaseConfig } from "./release.mjs";
 import {
-    DEFAULT_FAIL_ON, HEAD_ENV, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, SUMMARY_ENV, SUMMARY_FILE,
+    cleanText, DEFAULT_FAIL_ON, HEAD_ENV, isCommit, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV, SUMMARY_FILE, TEXT_MAX,
 } from "./review-run.mjs";
 import { baseCommit } from "./security.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 
-export const REVIEW_KIND = "review";
+export { REVIEW_KIND };
 /** The folder under the state folder that holds the private folders of the reviews that run now. */
 export const REVIEW_DIR = "review";
+/** The most that is read of a summary, and the longest reason kept from it, in characters. */
+const SUMMARY_MAX_BYTES = 64 * 1024;
+const REASON_MAX = 300;
 
 /** The label of a review job that was given none: "<project>: review". */
 export const reviewLabel = (cwd) => `${folderProject(cwd)}: ${REVIEW_KIND}`;
 
-/** Reads the words of `review`: { label, base, failOn (null when not given), maxWait, noSkip, command (null when not
- *  given) }, or { error }. settings.maxWaitMin is the wait limit without --max-wait. */
+/** Reads the words of `review`: { label, base, failOn (null when not given), maxWait, noSkip, afterFix (the note, or
+ *  null), command (null when not given) }, or { error }. settings.maxWaitMin is the wait limit without --max-wait. */
 export function parseReviewArgs(args, settings) {
     const badFlag = flagError(args);
     if (badFlag) return { error: badFlag };
@@ -45,7 +55,7 @@ export function parseReviewArgs(args, settings) {
     if (cut >= 0 && cut === args.length - 1) return { error: "review: no command after --; give the review command's words after it" };
     return {
         label, base: opt(args, "--base") ?? null, failOn, maxWait, noSkip: args.slice(0, cut < 0 ? args.length : cut).includes("--no-skip"),
-        command: cut < 0 ? null : args.slice(cut + 1),
+        afterFix: opt(args, "--after-fix")?.trim() || null, command: cut < 0 ? null : args.slice(cut + 1),
     };
 }
 
@@ -58,33 +68,52 @@ export function committedReview(top, commit, gitRun = git) {
     return parsed.error ? { error: parsed.error } : { review: parsed.config.review };
 }
 
-/** The summary review-run.mjs wrote, with only the known fields let through, or null. */
+/** The summary review-run.mjs wrote, with only the known fields let through, or null. It is read only as a regular
+ *  file of this user (a link is never followed); a count that is no whole number is 0, a commit or base that is no
+ *  full hash is null, and the reviewer and the reason are cleaned and cut like every text of a verdict. */
 export function readSummary(dir) {
-    const raw = readJson(join(dir, SUMMARY_FILE));
+    const read = readOwnFile(join(dir, SUMMARY_FILE), SUMMARY_MAX_BYTES);
+    let raw = null;
+    try { raw = read.problem ? null : JSON.parse(read.text); } catch { return null; }
     const r = raw?.review;
     if (!r || typeof r !== "object" || !Object.values(REVIEW_EXIT).includes(raw.exit)) return null;
     if (!["pass", "fail", "not-checked"].includes(r.verdict)) return null;
     const count = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
-    const text = (t, max) => (typeof t === "string" ? t.slice(0, max) : null);
+    const text = (t, max) => (typeof t === "string" ? cleanText(t, max) : "");
     return {
         exit: raw.exit,
         review: {
             verdict: r.verdict, critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
-            commit: text(r.commit, 64), base: text(r.base, 64), failOn: LEVELS.includes(r.failOn) ? r.failOn : null,
-            ...(text(r.reviewer, 100) ? { reviewer: text(r.reviewer, 100) } : {}),
-            ...(text(r.reason, 300) ? { reason: text(r.reason, 300) } : {}),
+            commit: isCommit(r.commit) ? r.commit : null, base: isCommit(r.base) ? r.base : null, failOn: LEVELS.includes(r.failOn) ? r.failOn : null,
+            ...(text(r.reviewer, TEXT_MAX.reviewer) ? { reviewer: text(r.reviewer, TEXT_MAX.reviewer) } : {}),
+            ...(text(r.reason, REASON_MAX) ? { reason: text(r.reason, REASON_MAX) } : {}),
         },
     };
 }
 
-/** The fields a review job adds to its journal line: review from the summary and, for a run that ended by itself with
- *  the job's own code, the reason: review for a failing review, not-checked for one that could not be trusted. */
-export function journalFields(summary, { exit, outcome }) {
-    if (!summary) return {};
-    const own = outcome === "ran" && exit === summary.exit;
-    const reason = own && exit === REVIEW_EXIT.fail ? { class: "review" }
-        : own && exit === REVIEW_EXIT.notChecked ? { class: "not-checked" } : null;
-    return { review: summary.review, ...(reason ? { reason } : {}) };
+/** What a review job that ended adds to its journal line. summary: from readSummary(); { exit, outcome, head }: how
+ *  the job ended and the commit the line names; facts: { commit, base, failOn } as the job was started. A job that
+ *  was stopped, or ended with a code that is none of a review's, adds the summary's review at most. A job that ran
+ *  and ended with 0, 1 or 4 is the review's own result only when its summary says the same code and, for 0 and 1,
+ *  names the commit it was started for, which must be the commit of the line: then review is the summary's, with the
+ *  reason class review for 1 and not-checked for 4. Anything else gives exit 4 (the code the line then gets, see
+ *  runJob), the class not-checked and a review that says why, so it never stamps and never counts as a failure. */
+export function journalFields(summary, { exit, outcome, head }, facts) {
+    if (outcome !== "ran" || !Object.values(REVIEW_EXIT).includes(exit)) return summary ? { review: summary.review } : {};
+    const notChecked = { reason: { class: "not-checked" } };
+    const turned = (reason) => ({
+        exit: REVIEW_EXIT.notChecked, ...notChecked,
+        review: {
+            verdict: "not-checked", critical: 0, high: 0, medium: 0, low: 0, commit: facts.commit, base: facts.base ?? null, failOn: facts.failOn, reason,
+        },
+    });
+    if (!summary || summary.exit !== exit) return turned(`the review job ended with exit ${exit} and left no result of its own`);
+    if (exit === REVIEW_EXIT.notChecked) return { review: summary.review, ...notChecked };
+    if (summary.review.commit !== facts.commit) {
+        return turned(`the review job reviewed commit ${short(summary.review.commit)}, not ${short(facts.commit)}`);
+    }
+    if (head !== facts.commit) return turned(`the journal line is for commit ${short(head)}, the review for ${short(facts.commit)}`);
+    return { review: summary.review, ...(exit === REVIEW_EXIT.fail ? { reason: { class: "review" } } : {}) };
 }
 
 /** The exit code of `review` for the code the job ended with: a 1 that is not the job's own is 4, not checked. */
@@ -92,6 +121,19 @@ export function reviewExit(exit, summary, say = () => {}) {
     if (exit !== REVIEW_EXIT.fail || summary?.exit === exit) return exit;
     say(`review: not checked: exit ${REVIEW_EXIT.notChecked}; the review job did not finish`);
     return REVIEW_EXIT.notChecked;
+}
+
+/** Removes the folders in `parent` that a review left behind: those named for a `review` process that is gone, as
+ *  after a KILL. A folder of a process that lives is left, and so is one whose pid another process has by now, until
+ *  that one ends; a folder that cannot be removed is left for the next review. */
+export function dropStale(parent, isAlive = alive) {
+    let names = [];
+    try { names = readdirSync(parent); } catch { return; }
+    for (const name of names) {
+        const pid = Number(/^(?:verdict|summary)-(\d+)-/.exec(name)?.[1]);
+        if (!Number.isInteger(pid) || pid < 2 || isAlive(pid)) continue;
+        try { rmSync(join(parent, name), { recursive: true, force: true }); } catch { /* left for the next review */ }
+    }
 }
 
 /** Runs `dotime-queue review <args>` and resolves with its exit code. ctx: as for runCommand, with cwd, and with
@@ -152,24 +194,44 @@ export async function cmdReview(args, ctx, deps) {
     failOn ??= DEFAULT_FAIL_ON;
     const label = parsed.label ?? reviewLabel(top);
     const runArgs = [
-        "run", `--label=${label}`, `--max-wait=${parsed.maxWait}`, ...(parsed.noSkip ? ["--no-skip"] : []), "--",
+        "run", `--label=${label}`, `--max-wait=${parsed.maxWait}`, ...(parsed.noSkip ? ["--no-skip"] : []),
+        ...(parsed.afterFix ? [`--after-fix=${parsed.afterFix}`] : []), "--",
         ...reviewJobWords({ failOn, base, command }),
     ];
+    const facts = { commit: ctx.commit ?? head, base, failOn };
     const parent = join(ctx.files.home, REVIEW_DIR);
     mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR });
-    // mkdtemp makes each folder readable by this user only.
-    const out = mkdtempSync(join(parent, "verdict-"));
-    const summaryDir = mkdtempSync(join(parent, "summary-"));
+    dropStale(parent);
+    // Both names hold this process's pid, so a later review can tell folders that were left behind. mkdtemp makes the
+    // verdict folder readable by this user only; the summary folder is only named here and made by the job.
+    const out = mkdtempSync(join(parent, `verdict-${process.pid}-`));
+    const summaryDir = join(parent, `summary-${process.pid}-${randomBytes(16).toString("hex")}`);
+    let noticed = false;
+    // The command may leave anything in its folder, also something that cannot be removed: the result stands.
     const drop = () => {
-        rmSync(out, { recursive: true, force: true });
-        rmSync(summaryDir, { recursive: true, force: true });
+        for (const dir of [out, summaryDir]) {
+            try { rmSync(dir, { recursive: true, force: true }); } catch (e) {
+                if (!noticed) deps.say(`review: notice: the private folder ${dir} could not be removed (${e.code ?? "error"}); remove it by hand`);
+                noticed = true;
+            }
+        }
     };
     process.on("exit", drop);
     try {
-        const endFields = (end) => journalFields(readSummary(summaryDir), end);
-        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: ctx.commit ?? head };
-        // runIn: the job starts at the top folder, not in the folder this process happens to be in.
-        const exit = await deps.run(runArgs, { ...ctx, cwd: top, runIn: top, ownKind: REVIEW_KIND, jobEnv, endFields });
+        let untrusted = null;
+        const endFields = (end) => {
+            const fields = journalFields(readSummary(summaryDir), end, facts);
+            if (fields.exit !== undefined) untrusted = fields.review.reason;
+            return fields;
+        };
+        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit };
+        // runIn: the job starts at the top folder, not in the folder this process happens to be in. redact: a command
+        // with a hidden value is never skipped, as for a step of a release.
+        const exit = await deps.run(runArgs, { ...ctx, cwd: top, runIn: top, redact: true, ownKind: REVIEW_KIND, jobEnv, endFields });
+        if (untrusted) {
+            deps.say(`review: not checked: exit ${REVIEW_EXIT.notChecked}; ${untrusted}`);
+            return REVIEW_EXIT.notChecked;
+        }
         return reviewExit(exit, readSummary(summaryDir), deps.say);
     } finally {
         drop();

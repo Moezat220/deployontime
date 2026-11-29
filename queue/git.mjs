@@ -49,6 +49,9 @@ export function git(cwd, args, { timeout = 10_000, maxBuffer, encoding = "utf8" 
     } catch { return null; }
 }
 
+/** Does the repository of cwd hold the commit with this full hash? False as well when git does not answer. */
+export const hasCommit = (cwd, sha) => /^[0-9a-f]{40,64}$/.test(String(sha)) && git(cwd, ["cat-file", "-e", `${sha}^{commit}`]) !== null;
+
 /** Is `git status --porcelain` output free of changes? The one line it forgives is a link named `node_modules`
  *  that git lists as untracked: a `node_modules/` ignore rule matches folders only, and that link is no source. */
 export function porcelainClean(status) {
