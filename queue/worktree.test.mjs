@@ -2,7 +2,7 @@
 // the parts a command line cannot steer, such as the id that is picked.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -311,11 +311,12 @@ test("checkState: only a state whose folder, branch, base and links the queue wo
     mkdirSync(other);
     symlinkSync(other, good.worktree);
     assert.match(checkState(home, good), /is a link/);
-    rmSync(good.worktree);
+    // unlinkSync removes the link itself; rmSync refuses a link that points to a folder on newer Node.
+    unlinkSync(good.worktree);
     mkdirSync(join(worktreesDir(home), `real-${id}`));
     symlinkSync(join(worktreesDir(home), `real-${id}`), good.worktree);
     assert.match(checkState(home, good), /is a link/);
-    rmSync(good.worktree);
+    unlinkSync(good.worktree);
     writeFileSync(join(worktreesDir(home), `${id}.json`), JSON.stringify({ ...good, branch: "main" }));
     assert.deepEqual([readState(home, id), listStates(home)], [null, []]);
     writeFileSync(join(worktreesDir(home), `${id}.json`), JSON.stringify(good));
