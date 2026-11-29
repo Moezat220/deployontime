@@ -28,6 +28,10 @@ export const USAGE = [
     "      --full               the full check even with --base: the whole history and every lockfile, as for a release",
     "      --fail-on <level>    the lowest advisory severity that counts as a finding (default high)",
     "      --offline            check no dependencies, so nothing is sent over the network",
+    "  dotime-queue review [--base <ref>] [--fail-on low|medium|high|critical] [--label ...] [--max-wait <min>] [--no-skip] [-- <command>]",
+    "      --base <ref>         the commit the change is reviewed against, handed to the command (default: the whole tree)",
+    "      --fail-on <level>    the lowest finding severity that fails the review (default high)",
+    "      -- <command>         the project's own review command; without it, review.command of dotime.release.json",
     "  dotime-queue release [--dry-run] [--cwd <dir>] [--label ...] [--max-wait <min>]",
     "      --dry-run            check dotime.release.json and print every step and command; runs nothing",
     "  dotime-queue releases [--cwd <dir>] [--limit <n>]",
@@ -66,6 +70,7 @@ export const FLAGS = Object.freeze({
     flaky: { values: ["--days"], switches: [] },
     reasons: { values: ["--days"], switches: ["--json"] },
     security: { values: ["--base", "--fail-on", "--label", "--max-wait"], switches: ["--offline", "--full"] },
+    review: { values: ["--base", "--fail-on", "--label", "--max-wait"], switches: ["--no-skip"], command: true },
     release: { values: ["--cwd", "--label", "--max-wait"], switches: ["--dry-run"] },
     releases: { values: ["--cwd", "--limit"], switches: [] },
     setup: { values: ["--cwd"], switches: ["--write", "--mcp"] },
@@ -97,7 +102,7 @@ export const SCRIPT_FLAGS = Object.freeze({
 export const USAGE_EXIT = 2;
 
 /** null when every word fits the subcommand's flags, else the message to print. args[0] is the subcommand; for
- *  `run`, `integrate` and a table entry with command: true only the words in front of "--" are looked at. A value
+ *  `run`, `integrate` and a table entry with command: true (`review`) only the words in front of "--" are looked at. A value
  *  may not be empty, and no flag may be given twice.
  *  A value that starts with "--" is taken only in the --name=value spelling: in the other one it is read as the
  *  next flag, and the message says how to write it. */

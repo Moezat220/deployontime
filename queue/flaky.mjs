@@ -16,9 +16,10 @@ export const FLAKY_WINDOW_DAYS = 14;
 // Only a run that ended by itself, on a commit, from a clean tree, says something about the test. Timed-out, refused,
 // skipped, gave-up, left, stopped and could-not-start lines are the machine or the user, and never count.
 // A security scan is left out: the same code can pass today and fail tomorrow on a new advisory; so is a release,
-// whose result depends on the live target.
+// whose result depends on the live target. A review that was not checked (class not-checked, exit 4) is no result of
+// the code either; a review that passed and failed on one commit is flaky like any check.
 const counts = (row) => row.outcome === "ran" && row.clean === true && !!row.head && !isStopped(row)
-    && !UNSTAMPED_KINDS.includes(row.kind);
+    && !UNSTAMPED_KINDS.includes(row.kind) && row.reason?.class !== "not-checked";
 const endOf = (row) => Date.parse(row.endedAt);
 
 /** The rows that count, ended in the window: from `from` when given, else windowDays back from now, up to now. */

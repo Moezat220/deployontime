@@ -128,9 +128,10 @@ export function findStamp(lines, folder, match, { tz, at = Date.now() }) {
     return { stamp: run, text };
 }
 
-/** The kinds of job that `run` may skip on a pass stamp. A build, a deploy or any other job may leave output that is
- *  needed, so those always run. */
-export const SKIPPABLE_KINDS = Object.freeze(["test", "lint"]);
+/** The kinds of job that `run` may skip on a pass stamp: checks, and `dotime-queue review`, whose words hold its base
+ *  and fail-on level, so only the same review on the same code is skipped. A build, a deploy or any other job may
+ *  leave output that is needed, so those always run. */
+export const SKIPPABLE_KINDS = Object.freeze(["test", "lint", "review"]);
 
 /** The pass stamp that lets `run` skip a job, or null. job = { label, cmd, cmdKey, cwd, fp }: the stamp must come from a
  *  run with the same label and the same command (see sameRunCommand in redact.mjs: by the keyed hash of the raw

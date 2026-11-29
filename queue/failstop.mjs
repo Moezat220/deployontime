@@ -5,8 +5,10 @@ import { UNLABELLED } from "./kinds.mjs";
 import { commandsDiffer, sameCommand } from "./redact.mjs";
 import { HOUR } from "./units.mjs";
 
-// A run that ended by itself or at its limit; a stopped run says nothing about the code.
-const countsAsAttempt = (row) => row.outcome === "timed-out" || (row.outcome === "ran" && !isStopped(row));
+// A run that ended by itself or at its limit; a stopped run says nothing about the code, and neither does a run that
+// the queue's own job found not checked (class not-checked, given only by `security` and `review` for exit 4).
+const notChecked = (row) => row.reason?.class === "not-checked";
+const countsAsAttempt = (row) => !notChecked(row) && (row.outcome === "timed-out" || (row.outcome === "ran" && !isStopped(row)));
 const failed = (row) => row.outcome === "timed-out" || isFailedRun(row);
 const bothDiffer = (a, b) => a != null && b != null && a !== b;
 // The journal stores the fingerprint as fp. Lines that call it fingerprint are read as well.

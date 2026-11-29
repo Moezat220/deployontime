@@ -2,9 +2,9 @@
 // The dotime-queue command. `run` waits for a slot and runs one job under a run limit; `status` shows slots, line
 // and gate; `passed` looks up a pass stamp; `history` sums up the journal; `flaky` lists the checks that passed and
 // failed on one commit; `reasons` counts the failures by why they failed; `security` runs the secret and dependency
-// scanners as one job; `release` ships one commit after its checks pass, and `releases` lists the releases of a
-// repository; `setup` puts the queue instruction into a
-// project's agent files; `integrate`, `discard` and `worktrees` handle the worktrees of isolated runs; `schedule`
+// scanners as one job; `review` runs the project's own review command as one job and reads its verdict; `release`
+// ships one commit after its checks pass, and `releases` lists the releases of a repository; `setup` puts the queue
+// instruction into a project's agent files; `integrate`, `discard` and `worktrees` handle the worktrees of isolated runs; `schedule`
 // adds, lists and changes scheduled jobs, starts the ones that are due on each tick, and installs that tick; `cancel`
 // takes a waiting or running job out of the queue by its pid. queue/README.md describes each in full.
 import { capacityOf, isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
@@ -14,7 +14,7 @@ import { clockTime, minutesSince } from "./clock.mjs";
 import { extraInQuestion, gateReason, inExtraSlot, slotRoom, takenText } from "./gate.mjs";
 import { cachedHealth, healthVerdict, readHealth, savedCpuTimes } from "./health.mjs";
 import { gitState, isRepository, repoTop } from "./git.mjs";
-import { cmdString, findStamp, historyWindow, summarize } from "./journal.mjs";
+import { cmdString, findStamp, historyWindow, SKIPPABLE_KINDS, summarize } from "./journal.mjs";
 import { reportRows, stampFromWindow } from "./journal-window.mjs";
 import { flakyChecks, flakyCounts, flakyLines } from "./flaky.mjs";
 import { REASONS_DAYS, reasonsLines, reasonsReport } from "./reasons.mjs";
@@ -25,6 +25,7 @@ import { flagError, opt, USAGE } from "./args.mjs";
 import { applyPlan, blockText, mcpLines, planFolder } from "./setup.mjs";
 import { EXIT, jobFolder, realDeps, runCommand, skipFor } from "./run.mjs";
 import { cmdDiscard, cmdIntegrate, cmdWorktrees } from "./integrate.mjs";
+import { cmdReview } from "./review.mjs";
 import { cmdSecurity } from "./security.mjs";
 import { cmdRelease, cmdReleases } from "./release.mjs";
 import { fingerprint } from "./fingerprint.mjs";
@@ -319,6 +320,10 @@ export async function main(args = process.argv.slice(2)) {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
         return cmdSecurity(args, ctx, { say, cwd: () => process.cwd(), run });
     }
+    if (command === "review") {
+        const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
+        return cmdReview(args, ctx, { say, cwd: () => process.cwd(), run });
+    }
     if (command === "release") {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
         return cmdRelease(args, ctx, {
@@ -342,17 +347,18 @@ export async function main(args = process.argv.slice(2)) {
 
 /** For `release --dry-run`: whether `run` would skip a check of the release now, as { skip, why }, by skipFor() with
  *  the same words a release gives it, and the same keyed hash of them (cmdKey) that `run` compares stamps on.
- *  check: { label, command }; where: { top, commit, rows }. */
-export function wouldSkip({ label, command }, { top, commit, rows }, { settings, files, tz }) {
+ *  check: { label, command, kind }, kind given only for one of the queue's own jobs (review); where: { top, commit,
+ *  rows }. */
+export function wouldSkip({ label, command, kind }, { top, commit, rows }, { settings, files, tz }) {
     const line = cmdString(command);
     const job = {
-        kind: kindOf(label, line), kindGiven: false, label, command: line, cmdKey: commandHash(files.home, line), cwd: top,
+        kind: kindOf(label, line, kind), kindGiven: kind !== undefined, label, command: line, cmdKey: commandHash(files.home, line), cwd: top,
         fingerprint: fingerprint(top, command, settings.outputDirs),
         folderProject: folderProject(top), commit, noSkip: false, at: Date.now(), tz,
     };
     const stamp = skipFor(job, rows);
     if (stamp) return { skip: true, why: `passed on commit ${String(stamp.head).slice(0, 8)}` };
-    return { skip: false, why: ["test", "lint"].includes(job.kind) ? "" : `kind ${job.kind} is never skipped` };
+    return { skip: false, why: SKIPPABLE_KINDS.includes(job.kind) ? "" : `kind ${job.kind} is never skipped` };
 }
 
 /** The deps of `schedule`: the real clock, the wall clock and zone of this computer, this process as the owner of

@@ -7,7 +7,9 @@
 export const ENV_CLASSES = Object.freeze(["memory", "disk", "files", "port", "network"]);
 /** security and not-checked are given by `dotime-queue security` (security.mjs) only, never read from output. */
 export const SECURITY_CLASSES = Object.freeze(["security", "not-checked"]);
-export const CLASSES = Object.freeze(["run-limit", "signal", ...ENV_CLASSES, "test", "build", ...SECURITY_CLASSES, "unknown"]);
+/** review, and not-checked as well, are given by `dotime-queue review` (review.mjs) only, never read from output. */
+export const REVIEW_CLASS = "review";
+export const CLASSES = Object.freeze(["run-limit", "signal", ...ENV_CLASSES, "test", "build", "security", REVIEW_CLASS, "not-checked", "unknown"]);
 
 /** How much of the end of a failed job's output the wrapper reads back to classify. */
 export const TAIL_BYTES = 64 * 1024;
@@ -121,7 +123,7 @@ export function failReason({
 
 // A reason from the wrapper is a message from another process: only known classes and signs are let through.
 function clean(read) {
-    if (!CLASSES.includes(read.class) || SECURITY_CLASSES.includes(read.class)) return { class: "unknown" };
+    if (!CLASSES.includes(read.class) || SECURITY_CLASSES.includes(read.class) || read.class === REVIEW_CLASS) return { class: "unknown" };
     return {
         class: read.class,
         ...(SIGNS.includes(read.sign) ? { sign: read.sign } : {}),

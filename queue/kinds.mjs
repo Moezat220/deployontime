@@ -19,7 +19,7 @@ export const DEBUG_LABEL_RE = new RegExp(`\\b(${DEBUG_WORDS})\\b|\\?`, "i");
 export const DEBUG_CMD_RE = new RegExp(`\\b(${DEBUG_WORDS})\\b(?!=)`, "i");
 
 // Ordered from heaviest to lightest; the first match wins. The kind security is never read from words: only
-// `dotime-queue security` and a given --kind set it.
+// `dotime-queue security` and a given --kind set it. Neither is review: only `dotime-queue review` sets it.
 export const KINDS = [
     ["deploy", /\b(deploy|release|publish)\b/i],
     ["test", TEST_KIND_RE],

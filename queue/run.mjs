@@ -646,7 +646,8 @@ export function judgeFromJournal(request, skipAsk, { check, flakyOptions }, ctx,
 }
 
 /** Runs `dotime-queue run <args>` and resolves with its exit code. ctx: { settings, files, tz, cwd, runIn, capacity,
- *  jobEnv, endFields }, where jobEnv and endFields are handed to runJob as extraEnv and endFields;
+ *  jobEnv, endFields, ownKind }, where jobEnv and endFields are handed to runJob as extraEnv and endFields, and ownKind
+ *  is the kind of one of the queue's own jobs that --kind does not take, such as review;
  *  capacity is the plan of capacityPlan(), capacityOf(settings) when not given; without
  *  cwd the current folder is read, and only after the arguments were found valid, so a usage error is reported the
  *  same way in a folder that was removed; a cwd that is given is also the folder the command starts in, whatever the
@@ -690,6 +691,9 @@ export async function runCommand(args, ctx, deps) {
         return EXIT.usage;
     }
     const { label, cmd, priority, maxWait, maxRun, afterFix } = parsed;
+    // A kind the queue gives its own job (ctx.ownKind, review for `dotime-queue review`) counts as given with --kind;
+    // --kind itself cannot name it.
+    const givenKind = parsed.kind ?? ctx.ownKind;
     const queuedAt = deps.now();
     const folder = folderProject(cwd);
     // Every command is journalled and kept in the slot file with its secret values hidden (journalWriter); a step of a
@@ -700,7 +704,7 @@ export async function runCommand(args, ctx, deps) {
     const project = jobProject({ label, project: folder, cwd });
     const before = deps.gitState(cwd);
     const print = fingerprint(cwd, cmd, settings.outputDirs);
-    const request = { label, command, cmdKey, kind: parsed.kind, maxRun, priority, afterFix, project, cwd, queuedAt, tz };
+    const request = { label, command, cmdKey, kind: givenKind, maxRun, priority, afterFix, project, cwd, queuedAt, tz };
     const pid = process.pid;
     const markers = deps.env?.[PARENT_MARKER] || deps.env?.[JOB_MARKER];
     const outer = markers ? parentJob({ env: deps.env, pid, ...snapshot({ dirs: files }) }) : null;
@@ -712,9 +716,9 @@ export async function runCommand(args, ctx, deps) {
     const noSkip = parsed.noSkip || (!!outer && deps.env?.[NO_SKIP_MARKER] === "1") || (!!ctx.redact && hasSecret(cmd));
     const where = { cwd, fingerprint: print, folderProject: folder, commit: before };
     // An isolated run changes files, so a pass before it says nothing about it.
-    const skipAsk = isolated ? null : { ...where, kindGiven: parsed.kind !== undefined, label, command, cmdKey, noSkip, at: queuedAt, tz };
+    const skipAsk = isolated ? null : { ...where, kindGiven: givenKind !== undefined, label, command, cmdKey, noSkip, at: queuedAt, tz };
     // The raw line goes only to the repeated-failure stop, to compare with journal lines written before redaction.
-    const planAsk = { ...request, rawCommand: cmdString(cmd), head: before.head, fingerprint: print, ownJob: ownJobOf(parsed.kind, cmd) };
+    const planAsk = { ...request, rawCommand: cmdString(cmd), head: before.head, fingerprint: print, ownJob: ownJobOf(givenKind, cmd) };
     const judged = judgeFromJournal(planAsk, skipAsk, { check, flakyOptions }, ctx, say);
     const { plan, stamp } = judged;
     // A run that `schedule tick` started names its job; a run started any other way gets no such field.
@@ -734,7 +738,7 @@ export async function runCommand(args, ctx, deps) {
         say(`refused: exit ${EXIT.refused}; ${plan.refusal.reason}${note ? `; ${note}` : ""}`);
         return EXIT.refused;
     }
-    const skipCheck = { kind: plan.kind, kindGiven: parsed.kind !== undefined, label, command, cmdKey };
+    const skipCheck = { kind: plan.kind, kindGiven: givenKind !== undefined, label, command, cmdKey };
     if (stamp) {
         const ago = Math.max(0, Math.round((deps.now() - Date.parse(stamp.endedAt)) / MINUTE));
         journal.note({ commit: before });

@@ -1,7 +1,8 @@
 // The file helpers of the modules that keep state on disk: a JSON read that tells a missing file from a broken one,
 // a JSON write that no reader ever sees half done, the removal of temporary files a dead process left behind, and an
 // append that creates the folder first. A read follows a link (a settings file may be linked from elsewhere) but
-// takes only a regular file, so a FIFO in its place cannot block the queue; an append never writes through a link.
+// takes only a regular file, so a FIFO in its place cannot block the queue; an append never writes through a link,
+// and the read of a file another program wrote for the queue (readOwnFile) never follows one.
 // The files they create are private to the user (PRIVATE_FILE) and so are the
 // folders (PRIVATE_DIR): they all live in the state folder.
 import {
@@ -36,6 +37,31 @@ export function dropOldTemps(file, now = Date.now()) {
 
 const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR } = constants;
 const closeQuietly = (fd) => { if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ } };
+
+/** The text of a file that another program wrote for the queue, read only when it is a regular file of this user, at
+ *  most maxBytes long: { text }, or { problem } with one of "missing", "not a regular file" (a link, which is never
+ *  followed, a FIFO, which is opened without waiting, a device or a folder), "another user's", "too large" or the
+ *  error code. uid: this process's user, undefined where the system has none. */
+export function readOwnFile(file, maxBytes, { uid = process.getuid?.() } = {}) {
+    let fd;
+    try { fd = openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW); } catch (e) {
+        if (e.code === "ENOENT") return { problem: "missing" };
+        return { problem: e.code === "ELOOP" || e.code === "EMLINK" ? "not a regular file" : e.code ?? e.message };
+    }
+    try {
+        const info = fstatSync(fd);
+        if (!info.isFile()) return { problem: "not a regular file" };
+        if (uid !== undefined && info.uid !== uid) return { problem: "another user's" };
+        if (info.size > maxBytes) return { problem: "too large" };
+        const buffer = Buffer.alloc(maxBytes + 1);
+        let length = 0;
+        for (let n; length <= maxBytes && (n = readSync(fd, buffer, length, maxBytes + 1 - length, null)) > 0;) length += n;
+        if (length > maxBytes) return { problem: "too large" };
+        return { text: buffer.subarray(0, length).toString("utf8") };
+    } catch (e) {
+        return { problem: e.code ?? e.message };
+    } finally { closeQuietly(fd); }
+}
 
 /** The parsed content of a JSON file, or fallback when there is none. A missing file is silent. For a file that
  *  exists but cannot be read, problem("unreadable", code) is called; for one that is not JSON, problem("invalid").

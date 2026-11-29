@@ -1,9 +1,10 @@
 // The job of `release`: it runs inside the one slot the release job holds and takes every step there, in this order.
-// The checks, the security scan and the build are nested runs (see nested.mjs), so they take no slot of their own,
-// and each check is skipped only by `run`'s own strict rule. The deploy, the verify tries and the rollback run directly
-// here, not through the line, the repeated-failure stop, the wait limit or the skip rule, each under a run limit of its
-// own. A `started` line goes to the release log before the deploy and an `end` line once the outcome is known; a
-// release whose `started` line cannot be written deploys nothing. The job adds itself and the process group of the
+// The checks, the security scan, the review when one is set and the build are nested runs (see nested.mjs), so they
+// take no slot of their own, and each check and the review is skipped only by `run`'s own strict rule. The deploy,
+// the verify tries and the rollback run directly here, not through the line, the repeated-failure stop, the wait
+// limit or the skip rule, each under a run limit of its own. A `started` line goes to the release log before the
+// deploy and an `end` line once the outcome is known; a release whose `started` line cannot be written deploys
+// nothing. The job adds itself and the process group of the
 // step it runs to the release claim, so the claim stays held while a step it started lives. When the `release`
 // process that started it has died and the job is told to stop, the stop is not passed on to the deploy, which is left
 // to finish; the job writes an `unknown` end line and sends a notice before it ends, since the step it leaves behind
@@ -26,6 +27,8 @@ import {
 } from "./release.mjs";
 import { runWindowRows } from "./journal-window.mjs";
 import { runCommand } from "./run.mjs";
+import { cmdReview } from "./review.mjs";
+import { REVIEW_EXIT } from "./review-run.mjs";
 import { cmdSecurity } from "./security.mjs";
 import { SCAN_EXIT } from "./security-scan.mjs";
 import { isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
@@ -182,8 +185,9 @@ async function verifyLoop(verify, deps, env, after, expected) {
  *  back (the previous release is live again), 7 not restored. plan: { top, key, commit, id, project, config,
  *  deployLimitMs, deadline }: key is the repoKey (top when not given), deadline the time (ms) the job's run limit ends,
  *  or null. deps: { say, now, gitState(top), log: { rows(), append(row) }, check({ label, command, kind }) and
- *  security({ failOn, label }) and build({ label, command, kind }), each resolving with an exit code ({ exit, summary }
- *  for security), spawnStep(argv, { env, limitMs, forward, name }), sleep(ms), stopped(), notify(title, message),
+ *  security({ failOn, label }), review({ command, failOn, base, label }) and build({ label, command, kind }), each
+ *  resolving with an exit code ({ exit, summary } for security and review), spawnStep(argv, { env, limitMs, forward,
+ *  name }), sleep(ms), stopped(), notify(title, message),
  *  and for a job whose `release` process may die: onStop(fn) (see stopWatch), orphaned() and exit(code) }. */
 export async function runRelease(plan, deps) {
     // Set by releaseSteps() to the handler that knows how far the release got.
@@ -257,6 +261,18 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     if (scan.exit === SCAN_EXIT.findings) return refuse(`security found something at or above ${failOn} (exit 1)`);
     if (scan.exit === SCAN_EXIT.notChecked) return refuse("security could not run every check (exit 4); not checked is never a pass");
     if (scan.exit !== 0) return refuse(`security exited ${scan.exit}`);
+    let reviewed = null;
+    if (config.review) {
+        phase = "review";
+        const { command, failOn: reviewFailOn } = config.review;
+        const reviewBase = previous?.commit ?? null;
+        say(`release: review: base ${short(reviewBase)}, fail-on ${reviewFailOn}; ${redactedCommand(command)}`);
+        reviewed = await deps.review({ command, failOn: reviewFailOn, base: reviewBase, label: `${project}: review` });
+        const stopReview = stoppedBefore();
+        if (stopReview) return refuse(stopReview);
+        const why = reviewRefusal(reviewed, reviewFailOn);
+        if (why) return refuse(why);
+    }
     if (config.build) {
         phase = "build";
         say(`release: build: ${redactedCommand(config.build)}`);
@@ -284,7 +300,7 @@ async function releaseSteps(plan, deps, setOrphanStop) {
         .map((c) => ({ label: c.label, command: redactedCommand(c.command) }));
     const startedLine = {
         ...base, event: "started", previous: previous?.commit ?? null, checks: used, checkCommands, security: scan.summary ?? null,
-        commands, at: iso(deps.now()),
+        ...(config.review ? { review: reviewLine(reviewed) } : {}), commands, at: iso(deps.now()),
     };
     if (!deps.log.append(startedLine)) {
         return refuse("the started line could not be written to the release log, so a release that died during the deploy "
@@ -335,10 +351,35 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     return RELEASE_EXIT.rolledBack;
 }
 
+/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary }. */
+export function reviewRefusal({ exit, summary }, failOn) {
+    if (exit === 0) return null;
+    if (exit === REVIEW_EXIT.fail) return `review found a problem (exit 1): verdict fail, or a finding at or above ${failOn}`;
+    if (exit === REVIEW_EXIT.notChecked) {
+        const reason = summary?.reason ? `: ${summary.reason}` : "";
+        return `review was not checked (exit 4)${reason}; not checked is never a pass`;
+    }
+    if (exit === 3) return "review was refused (exit 3): it failed twice on unchanged code";
+    return `review exited ${exit}`;
+}
+
+/** The review on the started line: the verdict and the four counts, or for a review skipped on its pass stamp,
+ *  verdict pass and skipped. */
+export function reviewLine(reviewed) {
+    const r = reviewed?.summary;
+    if (!r) return { verdict: "pass", skipped: true };
+    return { verdict: r.verdict, critical: r.critical, high: r.high, medium: r.medium, low: r.low };
+}
+
 /** The words of the release's security step: always the full check, so never --base, which would skip the
  *  dependencies when no lockfile changed. */
 export const releaseSecurityWords = ({ failOn, label, maxWait }) =>
     ["security", `--fail-on=${failOn}`, `--label=${label}`, `--max-wait=${maxWait}`];
+
+/** The words of the release's review step: the committed command after `--`, so it is the one the commit holds, and
+ *  the previous release as the base when there is one. */
+export const releaseReviewWords = ({ command, failOn, base, label, maxWait }) =>
+    ["review", `--fail-on=${failOn}`, `--label=${label}`, `--max-wait=${maxWait}`, ...(base ? [`--base=${base}`] : []), "--", ...command];
 
 /** A line of the release job on stderr. It goes through printable(): a check label, a command or a reason may hold
  *  another program's words, whose control characters must not reach the terminal. */
@@ -377,6 +418,19 @@ export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, 
             }, nested);
             const words = releaseSecurityWords({ failOn, label, maxWait });
             const exit = await cmdSecurity(words, { settings, files, tz, cwd: top }, { say, cwd: () => top, run });
+            return { exit, summary };
+        },
+        async review({ command, failOn, base, label }) {
+            let summary = null;
+            const run = (runArgs, more) => runCommand(runArgs, {
+                ...more, endFields: (ended) => {
+                    const fields = more.endFields(ended);
+                    summary = fields.review ?? null;
+                    return fields;
+                },
+            }, nested);
+            const words = releaseReviewWords({ command, failOn, base, label, maxWait });
+            const exit = await cmdReview(words, { settings, files, tz, cwd: top, redact: true }, { say, cwd: () => top, run });
             return { exit, summary };
         },
         async spawnStep(argv, { env: extra, limitMs, forward, name }) {

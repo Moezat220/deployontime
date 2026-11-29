@@ -22,6 +22,7 @@ import { git, isTracked as gitTracks, repoKey as gitRepoKey } from "./git.mjs";
 import { folderProject } from "./project.mjs";
 import { hasSecret, redactedCommand } from "./redact.mjs";
 import { appendRelease, previousRelease, readReleases, releaseLines, releasesOf } from "./release-log.mjs";
+import { DEFAULT_FAIL_ON as REVIEW_DEFAULT_FAIL_ON, LEVELS as REVIEW_LEVELS, reviewJobWords } from "./review-run.mjs";
 import { DEFAULT_FAIL_ON, LEVELS } from "./security-scan.mjs";
 import { groupAlive, OWNER, processGone } from "./slots.mjs";
 
@@ -33,7 +34,7 @@ export const RELEASE_EXIT = Object.freeze({ refused: 5, rolledBack: 6, notRestor
  *  verify.timeoutSec says otherwise (1 to 600). */
 export const VERIFY_TRY_SEC = 60;
 const RUNNER = fileURLToPath(new URL("./release-job.mjs", import.meta.url));
-const TOP_KEYS = ["checks", "build", "deploy", "verify", "rollback", "security"];
+const TOP_KEYS = ["checks", "build", "deploy", "verify", "rollback", "security", "review"];
 const LABEL_MAX = 100;
 const RELEASES_LIMIT = 20;
 
@@ -51,7 +52,8 @@ function argvError(value, field) {
 
 /** dotime.release.json as text read into { config } with every default filled in, or { error } naming the field.
  *  config: { checks: [{ label, command }], build, deploy, verify: { command, tries, everySec, timeoutSec } | null, rollback,
- *  security: { failOn } }; build and rollback are null when not set. */
+ *  security: { failOn }, review?: { command, failOn } }; build and rollback are null when not set, and review is left
+ *  out. */
 export function parseReleaseConfig(text) {
     const fail = (why) => ({ error: `${CONFIG_FILE}: ${why}` });
     let raw;
@@ -107,9 +109,22 @@ export function parseReleaseConfig(text) {
         }
         failOn = raw.security.failOn ?? DEFAULT_FAIL_ON;
     }
+    let review = null;
+    if (raw.review !== undefined) {
+        if (!isPlain(raw.review)) return fail("review needs an object with command, and failOn if wanted");
+        const extra = Object.keys(raw.review).find((key) => !["command", "failOn"].includes(key));
+        if (extra) return fail(`review.${extra} is not a known field; review has command and failOn`);
+        const why = argvError(raw.review.command, "review.command");
+        if (why) return fail(why);
+        if (raw.review.failOn !== undefined && !REVIEW_LEVELS.includes(raw.review.failOn)) {
+            return fail(`review.failOn needs one of ${REVIEW_LEVELS.join(", ")}`);
+        }
+        review = { command: raw.review.command, failOn: raw.review.failOn ?? REVIEW_DEFAULT_FAIL_ON };
+    }
     return {
         config: {
             checks, build: raw.build ?? null, deploy: raw.deploy, verify, rollback: raw.rollback ?? null, security: { failOn },
+            ...(review ? { review } : {}),
         },
     };
 }
@@ -160,6 +175,7 @@ export function releaseBudgetMin(config, { project, settings, rows, now }) {
         total += limit(kindOf(checkLabel(project, check.label), redactedCommand(check.command)), check.command);
     }
     total += limit("security", ["security"]);
+    if (config.review) total += limit("review", config.review.command);
     if (config.build) total += limit("build", config.build);
     total += limit("deploy", config.deploy) * (config.rollback ? 2 : 1);
     if (config.verify) total += verifyNeedMs(config.verify) / 60_000;
@@ -299,8 +315,11 @@ export function dropReleaseLock(file, pid = process.pid, { gone = processGone, g
 }
 
 /** The lines of --dry-run: the commit, the previous release and each step with its redacted command, and for each check
- *  whether `run` would skip it now. would(check) answers that, as { skip, why }. */
-export function dryRunLines({ config, top, project, commit, previous, deployLimit, tracked = true }, would) {
+ *  and the review whether `run` would skip it now. would(check) answers that for a check, and wouldReview() for the
+ *  review, as { skip, why }. */
+export function dryRunLines(
+    { config, top, project, commit, previous, deployLimit, tracked = true }, would, wouldReview = () => ({ skip: false, why: "" }),
+) {
     const lines = [];
     const tree = !commit.head ? "no commit on HEAD: the release would be refused"
         : commit.clean !== true ? "uncommitted changes: the release would be refused" : "clean";
@@ -316,6 +335,11 @@ export function dryRunLines({ config, top, project, commit, previous, deployLimi
             + `command ${redactedCommand(check.command)}`);
     }
     lines.push(`release: ${++n}. security: runs fresh on this commit, the full check, fail-on ${config.security.failOn}; never skipped`);
+    if (config.review) {
+        const { skip, why } = wouldReview();
+        lines.push(`release: ${++n}. review: ${skip ? `would be skipped, ${why}` : `would run${why ? `, ${why}` : ""}`}; `
+            + `base ${short(previous?.commit)}, fail-on ${config.review.failOn}; command ${redactedCommand(config.review.command)}`);
+    }
     if (config.build) lines.push(`release: ${++n}. build: would run, never skipped; command ${redactedCommand(config.build)}`);
     lines.push(`release: ${++n}. clean tree again: a step that changed the tree refuses the release before the deploy`);
     lines.push(`release: ${++n}. deploy: run limit ${deployLimit} min; command ${redactedCommand(config.deploy)}`);
@@ -383,7 +407,14 @@ export async function cmdRelease(args, ctx, deps) {
             ? { skip: false, why: "never skipped, its command has a hidden value" }
             : warning ? { skip: false, why: "the journal window could not be read whole" }
                 : deps.wouldSkip({ label: checkLabel(project, check.label), command: check.command }, { top, commit, rows }));
-        for (const line of dryRunLines({ config, top, project, commit, previous, deployLimit, tracked }, would)) deps.print(line);
+        const wouldReview = () => {
+            const { command, failOn } = config.review;
+            if (hasSecret(command)) return { skip: false, why: "never skipped, its command has a hidden value" };
+            if (warning) return { skip: false, why: "the journal window could not be read whole" };
+            const words = reviewJobWords({ failOn, base: previous?.commit ?? null, command });
+            return deps.wouldSkip({ label: `${project}: review`, command: words, kind: "review" }, { top, commit, rows });
+        };
+        for (const line of dryRunLines({ config, top, project, commit, previous, deployLimit, tracked }, would, wouldReview)) deps.print(line);
         return 0;
     }
     const id = randomBytes(8).toString("hex");
