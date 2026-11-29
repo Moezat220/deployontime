@@ -21,6 +21,8 @@ export const CANCEL_EXIT = 8;
 const USAGE_EXIT = 2;
 // How long after the grace a cancel waits for the run to end: the run's own backstop comes 5 s after the grace.
 const END_WAIT_MS = 10_000;
+// How long a cancel looks again, before its TERM, while the process list cannot be read.
+const BEFORE_WAIT_MS = 2_000;
 const STEP_MS = 50;
 const PID_HINT = "give the pid of a running or waiting job, as dotime-queue status shows it";
 
@@ -63,17 +65,13 @@ function dropStale(dirs, isAlive) {
     }
 }
 
-/** Whether the process with an entry's pid is still the one that wrote it, judged strictly, as before any signal: its
- *  start in clock ticks on Linux, else its age within a few seconds of the entry's born. Unlike the readers of the
- *  slots, a live process group of the job never makes up for a start that does not match: a `run` that was killed may
- *  leave its job's group behind while its pid goes to an unrelated process. */
-export const strictlySame = (entry) => Number.isFinite(entry?.born)
-    && sameProcess(entry.pid, entry.born, { strict: true, ticks: entry.ticks, boot: entry.boot });
-
-/** What one look at the process of an entry ({ pid, born, ticks?, boot? }) tells while a cancel waits for it to end:
- *  "gone" when no process has its pid, "other" when its pid names a process with another start, "same" while it is
- *  the entry's own process, judged as strictly as strictlySame(), and null when that is not known yet: a reading of ps
- *  that failed or came back empty is never taken for the end of the run. deps: { isAlive, ages, readTicks, readBoot,
+/** What one look at the process of an entry ({ pid, born, ticks?, boot? }) tells, before a cancel's TERM and while it
+ *  waits for the run to end: "gone" when no process has its pid, "other" when its pid names a process with another
+ *  start, "same" while it is the entry's own process, and null when that is not known yet: a reading of ps that failed
+ *  or came back empty is never taken for the end of the run, nor for another process. It judges strictly: its start in
+ *  clock ticks on Linux, else its age within a few seconds of the entry's born. Unlike the readers of the slots, a live
+ *  process group of the job never makes up for a start that does not match: a `run` that was killed may leave its
+ *  job's group behind while its pid goes to an unrelated process. deps: { isAlive, ages, readTicks, readBoot,
  *  now }, ages(pids) giving a Map of pid to seconds run. */
 export function lookAt(entry, {
     isAlive = alive, ages = (pids) => parseElapsed(probeProcessAges(pids)), readTicks = startTicks, readBoot = bootId,
@@ -118,18 +116,20 @@ export const endedHow = (row, tz) => `${row.outcome}${row.exit == null ? "" : `,
 /** Cancels the waiting or running job of this state folder that pid names, and waits until its run has ended. Gives
  *  { exit, line, out, end, label?, state?, freed? }: line is the one line to show, on stdout when out is true, else on
  *  stderr; end is "cancelled", "ended" (the job had already ended: exit 0), "refused" (exit 2, the line starts with
- *  `refused:`) or "failed" (exit 1: the run could not be signalled or still runs after the grace and the run's own
- *  backstop; its request is removed then, so a later TERM to the run is a plain stop). Before the TERM the pid must
- *  still be the entry's own process by isSame(): an entry with no start is refused, and a pid that belongs to another
- *  process now is reported as ended, with nothing signalled. While it waits, the run has ended once look(entry) says
- *  "gone" or "other"; a look that gives null is not known yet. ctx: { settings, files, tz }. deps: { now, sleep, kill,
- *  isAlive, isSame, look, owns, lister }: isAlive(pid) says which requests of ended runs to drop; owns(entry), when
+ *  `refused:`) or "failed" (exit 1: the process list could not be read before the TERM, the run could not be
+ *  signalled, or it still runs after the grace and the run's own backstop; its request is removed then, so a run that
+ *  has not taken the TERM as a cancel takes a later TERM as a plain stop, while a running job that did goes on
+ *  stopping as cancelled). Before the TERM, lookBefore(entry) must say "same": an entry with no start is refused, a
+ *  pid that is gone or belongs to another process now is reported as ended, with nothing signalled, and a look that
+ *  gives null is asked again for up to 2 s, then exits 1 with nothing signalled. While it waits, the run has ended
+ *  once look(entry) says "gone" or "other"; a look that gives null is not known yet. ctx: { settings, files, tz }.
+ *  deps: { now, sleep, kill, isAlive, lookBefore, look, owns, lister }: isAlive(pid) says which requests of ended runs to drop; owns(entry), when
  *  given, must be true of the entry the pid names before anything is signalled, else the answer is end "other" with
  *  no line; lister is the command a refusal points to for the list of jobs. Both `dotime-queue cancel` and the MCP
  *  tool queue_cancel cancel through this. */
 export async function cancelJob(pid, { settings, files, tz }, {
     now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
-    kill = (pid, signal) => process.kill(pid, signal), isAlive = alive, isSame = strictlySame, look = (entry) => lookAt(entry),
+    kill = (pid, signal) => process.kill(pid, signal), isAlive = alive, lookBefore = (entry) => lookAt(entry), look = (entry) => lookAt(entry),
     owns = null, lister = "dotime-queue status",
 } = {}) {
     const graceMs = settings.limits.killGraceMs;
@@ -153,7 +153,17 @@ export async function cancelJob(pid, { settings, files, tz }, {
         return refused(entry.label, `refused: cancel: the entry of "${entry.label}", pid ${pid}, keeps no start time, so its process `
             + "cannot be told from a later one with the same pid; nothing was signalled");
     }
-    if (!isSame(entry)) {
+    let first = lookBefore(entry);
+    for (const until = now() + BEFORE_WAIT_MS; first === null && now() < until;) {
+        await sleep(STEP_MS);
+        first = lookBefore(entry);
+    }
+    if (first === null) {
+        return failed(entry.label, `cancel: could not tell whether pid ${pid} is still the run of "${entry.label}", `
+            + "as the process list could not be read; nothing was signalled");
+    }
+    if (first === "gone") return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended; nothing to cancel`);
+    if (first !== "same") {
         return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
             + "another process now; nothing was signalled, and its entry in the queue is freed once what it left in its process group has ended");
     }
