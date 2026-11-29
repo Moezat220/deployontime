@@ -813,6 +813,14 @@ test("queue_release: a waiting release leaves the line by its job id, and nothin
     await server.close();
 });
 
+test("queue_release: each exit code of dotime-queue release has its outcome word, and a dry run is dry-run only on exit 0", async () => {
+    const { releaseOutcome } = await import("./tools.mjs");
+    const words = [[0, "released"], [5, "refused"], [6, "rolled-back"], [7, "not-restored"], [75, "gave-up"], [130, "left"], [2, "bad-config"]];
+    for (const [exit, word] of words) assert.equal(releaseOutcome(exit), word, `exit ${exit}`);
+    for (const exit of [1, 3, 8, 127, null]) assert.equal(releaseOutcome(exit), null, `exit ${exit}`);
+    assert.deepEqual([releaseOutcome(0, true), releaseOutcome(5, true), releaseOutcome(2, true)], ["dry-run", "refused", "bad-config"]);
+});
+
 test("queue_release: its words are read back by dotime-queue release as the same label, wait and dry run", async () => {
     const { releaseWords } = await import("./tools.mjs");
     const { parseReleaseArgs } = await import("../queue/release.mjs");

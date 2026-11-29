@@ -203,11 +203,12 @@ export const TOOLS = Object.freeze([
         title: "Cancel a job",
         description: "Takes a waiting job out of the line or stops a running one, as `dotime-queue cancel <pid>` does, "
             + "and answers once its run has ended; the job then finishes with exit 8, outcome cancelled, which is no "
-            + "failure of the code. It stops only this user's queue jobs: a pid or job id that names no job of this "
-            + "state folder is refused, and nothing is signalled. Give pid, the job's pid as queue_status shows it, or "
-            + "jobId, as queue_run, queue_security or queue_release returned it; not both. A job that is still starting, right after "
-            + "queue_run, is refused as well; cancel it again a moment later. A job that has already ended is said so, "
-            + "and that is no error.",
+            + "failure of the code. A job of queue_release ends with the exit code of its release instead: 5, refused, "
+            + "when nothing was deployed. It stops only this user's queue jobs: a pid or job id that names no job of "
+            + "this state folder is refused, and nothing is signalled. Give pid, the job's pid as queue_status shows "
+            + "it, or jobId, as queue_run, queue_security or queue_release returned it; not both. A job that is still "
+            + "starting, right after queue_run, is refused as well; cancel it again a moment later. A job that has "
+            + "already ended is said so, and that is no error.",
         inputSchema: {
             type: "object",
             properties: {

@@ -421,7 +421,8 @@ run has ended. A refusal is a tool error that starts `queue_cancel refused:`, an
 that starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files,
 and the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
 run has not started yet is refused, and can be cancelled again a moment later. A refusal of `queue_cancel` points to
-`queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`.
+`queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`; a job of
+`queue_release` ends with the exit code of its release instead: 5, `refused`, when nothing was deployed.
 
 ### `passed`
 
