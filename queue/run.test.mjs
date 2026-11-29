@@ -3,7 +3,7 @@
 // signals go only to processes started here, and a stand-in takes the signal handlers instead of this process.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ const { readHealth } = await import("./health.mjs");
 const { DEFAULTS, paths } = await import("./settings.mjs");
 const { capacityPlan } = await import("./capacity.mjs");
 const { alive } = await import("./proctree.mjs");
-const { enqueue, takePlace, takeSlot } = await import("./slots.mjs");
+const { enqueue, OWNER, takePlace, takeSlot } = await import("./slots.mjs");
 const { placeKey } = await import("./nested.mjs");
 const { notify, runNotifyCommand } = await import("./notify.mjs");
 const { addNotice } = await import("./notices.mjs");
@@ -572,6 +572,19 @@ test("runJob: a TERM with a cancel request takes the run-limit stop: TERM, KILL 
     assert.deepEqual([line.reason, line.signal], [undefined, undefined], "no failure reason and no stop signal");
     assert.deepEqual(job.said, ["cancelled: exit 8, stopped after 0 min run, as dotime-queue cancel asked; journalled as cancelled and not as failed"]);
     assert.deepEqual([slots(box), job.signals.eventNames()], [[], []]);
+});
+
+test("run: a cancel request left by an earlier process with this pid and another start keeps a TERM a plain stop", async () => {
+    const box = sandbox(), pidFile = join(box.work, "job.pid"), d = makeDeps(box);
+    mkdirSync(box.ctx.files.cancels, { recursive: true });
+    const stale = join(box.ctx.files.cancels, `${process.pid}.json`);
+    writeFileSync(stale, JSON.stringify({ pid: process.pid, born: OWNER.born - 60_000, at: NOW }));
+    const run = settle(runCommand(["run", "--label", "docs-site: build", "--", NODE, "-e", savePid(pidFile)], box.ctx, d.deps));
+    await until(() => existsSync(pidFile));
+    d.signals.emit("SIGTERM");
+    assert.equal(await run.result, 1);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.signal]), [["stopped", "SIGTERM"]]);
+    assert.equal(existsSync(stale), true, "a request that is not this process's own is left alone");
 });
 
 test("runJob: a cancel that comes after the run limit has begun its stop leaves it a run-limit stop", async () => {

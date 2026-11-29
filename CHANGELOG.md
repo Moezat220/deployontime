@@ -6,8 +6,11 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 ## Unreleased
 
 - **`dotime-queue cancel <pid>`** takes a waiting or running job out of the queue at once, by the pid `status` shows:
-  a waiting job leaves the line, a running one is stopped as at the run limit, nested runs inside it with it, and
-  its `run` exits 8 with a `cancelled:` line. The journal line is `cancelled`, which never counts as a failure.
+  a waiting job leaves the line, a running one is stopped as at the run limit and the nested runs inside it stop
+  with it, and its `run` exits 8 with a `cancelled:` line. The journal line is `cancelled`, which never counts as a
+  failure.
+- The text `setup --write` puts in agent files names exit 8 and the `cancelled:` line among the queue's own codes.
+  Run `dotime-queue setup --write` again to update it.
 
 ## 0.4.2
 

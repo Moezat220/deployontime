@@ -30,10 +30,11 @@ export const BLOCK_LINES = Object.freeze([
     "",
     'A test or lint run that prints "skipped:" already passed on this exact commit and exits 0; add --no-skip in front',
     "of the -- only to run it again on purpose. Exit 75 means the job gave up waiting for a slot, not a failure; exit",
-    "124 means it was stopped at its run limit. Exit 3 means the same check already failed twice on unchanged code",
-    "and was not run: change the code first, or, when the failure was not caused by the code, add",
-    '--after-fix "<what changed>" in front of the --. A code of 3, 75 or 124 is the queue\'s only when it also prints a',
-    '"dotime-queue: refused:", "gave up:" or "timed out:" line on stderr; without that line it is the job\'s own code.',
+    "124 means it was stopped at its run limit; exit 8 means dotime-queue cancel took the job out. Exit 3 means the",
+    "same check already failed twice on unchanged code and was not run: change the code first, or, when the failure",
+    'was not caused by the code, add --after-fix "<what changed>" in front of the --. A code of 3, 8, 75 or 124 is the',
+    'queue\'s only when it also prints a "dotime-queue: refused:", "cancelled:", "gave up:" or "timed out:" line on',
+    "stderr; without that line it is the job's own code.",
 ]);
 
 /** The whole block, markers included, with the given line ending and none after the end marker. */

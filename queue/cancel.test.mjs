@@ -94,7 +94,9 @@ test("cancel: a job that ignores TERM gets KILL after the grace, as at the run l
     const job = pidIn(pidFile);
     const began = Date.now();
     assert.equal((await cli(box, ["cancel", String(run.child.pid)])).code, 0);
-    assert.equal(Date.now() - began >= 250, true, "the job outlived the TERM until the grace was over");
+    const took = Date.now() - began;
+    assert.equal(took >= 250, true, "the job outlived the TERM until the grace was over");
+    assert.equal(took < 4000, true, `the KILL after the grace ended it, not the backstop 5.25 s later: ${took} ms`);
     assert.equal((await run.done).code, 8);
     await until(() => ended(job), 10_000);
     assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.stopFailed ?? null]), [["cancelled", 8, null]]);
@@ -179,6 +181,35 @@ test("cancel: a pid that is no job of this state folder is refused with exit 2 a
     assert.equal(ended(pidIn(pidFile)), false, "a job of another state folder is never signalled");
     assert.equal((await cli(other, ["cancel", String(elsewhere.child.pid)])).code, 0);
     assert.equal((await elsewhere.done).code, 8);
+    stranger.kill("SIGKILL");
+});
+
+test("cancel: a slot whose pid now names another start is never signalled, even while the job's group lives on", async () => {
+    const box = sandbox();
+    // Its own group keeps the slot looking held to the readers of the slots, as a job group left by a killed run does.
+    const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore", detached: true }), { group: true });
+    const hourAgo = Date.now() - 3_600_000;
+    takeSlot(stranger.pid, "shop-api: e2e", 1, { born: hourAgo, pgid: stranger.pid, startedAt: hourAgo }, dirs(box));
+    assert.match(await statusOf(box), new RegExp(`running "shop-api: e2e": pid ${stranger.pid}, `));
+    const result = await cli(box, ["cancel", String(stranger.pid)]);
+    assert.deepEqual([result.code, result.stderr], [0, ""]);
+    assert.equal(result.stdout, `cancel: "shop-api: e2e", pid ${stranger.pid}, already ended: its run process is gone and pid `
+        + `${stranger.pid} belongs to another process now; nothing was signalled, and its entry in the queue is freed once what `
+        + "it left in its process group has ended\n");
+    assert.equal(ended(stranger.pid), false, "nothing was signalled");
+    assert.deepEqual(files(box, "cancel"), []);
+    stranger.kill("SIGKILL");
+});
+
+test("cancel: an entry that keeps no start time is refused with exit 2 and nothing is signalled", async () => {
+    const box = sandbox();
+    const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    takeSlot(stranger.pid, "shop-api: e2e", 1, {}, dirs(box));
+    const result = await cli(box, ["cancel", String(stranger.pid)]);
+    assert.equal(result.code, 2);
+    const said = `dotime-queue: refused: cancel: the entry of "shop-api: e2e", pid ${stranger.pid}, keeps no start time`;
+    assert.equal(result.stderr.startsWith(said), true, result.stderr);
+    assert.equal(ended(stranger.pid), false, "nothing was signalled");
     stranger.kill("SIGKILL");
 });
 

@@ -168,7 +168,8 @@ journalled.
 While it waits, `run` prints its position and what holds it, at each change of position and again after each
 minute of waiting.
 
-**Ctrl-C.** While the job waits, Ctrl-C or TERM takes it out of the line and `run` exits 130. While the job runs,
+**Ctrl-C.** While the job waits, Ctrl-C or TERM takes it out of the line and `run` exits 130 (a TERM from
+[`cancel`](#cancel): exit 8). While the job runs,
 INT, TERM and HUP are passed on to the whole job, and the run is journalled as `stopped`: neither a pass nor a
 failure.
 
@@ -366,8 +367,8 @@ dotime-queue cancel <pid>
 ```
 
 Takes one job out of the queue at once, so its slot or place in line is free for the next job. The pid is the one
-`status` shows on the job's `running`, `waiting` or `nested` line: the pid of its `run` process, which is the job's id
-while it is in the queue. `cancel` writes a request for that process into `cancel/` and sends it TERM, then waits
+`status` shows on the job's `running`, `waiting` or `nested` line: the pid of its `run` process, for as long as the
+job is in the queue. `cancel` writes a request for that process into `cancel/` and sends it TERM, then waits
 until the process has ended and prints one line on stdout, for example
 `cancelled: "shop-api: e2e", pid 4120, was running; its slot is free`.
 
@@ -377,9 +378,10 @@ until the process has ended and prints one line on stdout, for example
 - A **running** job is stopped the way the [run limit](#run-limits) stops it: TERM to its whole process group, KILL
   `limits.killGraceMs` later, and the same backstop. Its `run` exits 8 with `dotime-queue: cancelled: exit 8, stopped
   after 12 min run, ...`; when the last KILL is refused, the line says `stop failed after ...` and the journal line gets
-  `stopFailed`, as for the run limit. The [nested runs](#run) inside it are stopped with it, as at the run limit, and
-  are journalled as stopped. A cancelled [isolated run](#isolated-runs) leaves its worktree as a run stopped at its
-  limit leaves it.
+  `stopFailed`, as for the run limit. The [nested runs](#run) inside it are stopped with it, as at the run limit. A
+  running one may be journalled as `stopped`, or have no line of its own when the KILL comes before it writes one; one
+  that still waits for a nested place leaves with `left`, exit 130. A cancelled [isolated run](#isolated-runs) leaves
+  its worktree as a run stopped at its limit leaves it.
 - A **nested** run can be cancelled by its own pid as well. Its parent's command then sees exit 8 from it, and the
   parent goes on or ends as that command decides.
 
@@ -398,8 +400,19 @@ ended: ran, exit 4, at 14:02 UTC; nothing to cancel`, and exits 0, so a cancel t
 end is no error. `cancel` exits 1 when the process could not be signalled, or still runs `limits.killGraceMs` plus 10
 seconds later.
 
-A `run` of an older release of the queue that shares the state folder does not read the request: it takes the TERM as
-any TERM, leaves the line with exit 130 or stops its job as `stopped`.
+Right before the TERM, and while it waits, `cancel` checks that the pid still belongs to the process that wrote the
+entry, strictly: its start in clock ticks on Linux, else its start time within a few seconds. A live process group of
+the job does not make up for a start that does not match, as it does for the readers of the slots. When a `run` was
+killed and its pid now belongs to another process, nothing is signalled: `cancel` prints `cancel: "<label>", pid 4120,
+already ended: its run process is gone and pid 4120 belongs to another process now; nothing was signalled, ...` and
+exits 0, and the entry is freed once what the job left in its process group has ended. An entry that keeps no start
+time is refused with exit 2.
+
+- A `run` of an older release of the queue that shares the state folder does not read the request: it takes the TERM
+  as a plain stop, so the journal says `left` or `stopped`, and `cancel` may exit 1 after `limits.killGraceMs` plus
+  10 s.
+- Cancelling the pid of a [`release`](#release), or of a step nested in it, stops the whole release: a cancelled check
+  counts as a check that did not pass, and the release job is stopped as at its run limit.
 
 ### `passed`
 
@@ -448,7 +461,8 @@ dotime-queue history [--days <n> | --day <YYYY-MM-DD>]
 
 Sums up the journal: one row for all projects and one per project, with outcome counts, waiting time and the gates
 that caused the waiting. `lost N` counts the [cut-off runs](#cut-off-runs). Once a row has jobs taken out with
-[`cancel`](#cancel), `cancelled N` follows; they count in nothing else. Once a row has skipped jobs, its outcome
+[`cancel`](#cancel), `cancelled N` follows; they count as jobs, in the waiting and run time, but as neither failed
+nor stopped. Once a row has skipped jobs, its outcome
 counts end with `skipped N (saved M min)`, where M is the run time of the passing runs those jobs relied on. Then
 come `flaky N`, the [flaky checks](#flaky-checks) of that row whose runs ended in the range, and `scheduled N`, the
 jobs of the row that the [schedule tick](#scheduled-jobs) started. Once there are any, `missed N` and `busy N`
@@ -1323,7 +1337,7 @@ options. Exit codes do not change.
 | --- | --- |
 | the job's own | The job ran and ended by itself. A job ended by a signal gives 1; see [`run`](#run). |
 | 0 | Also a `test` or `lint` job that was skipped because it already passed on this commit; see [`run`](#run). |
-| 1 | Also, for every command, a state folder that belongs to another user: nothing is used or changed. The stderr line `dotime-queue: the state folder <dir> belongs to another user` tells it apart from a job's own exit 1. |
+| 1 | Also, for every command, a state folder that belongs to another user: nothing is used or changed. The stderr line `dotime-queue: the state folder <dir> belongs to another user` tells it apart from a job's own exit 1. Also `cancel` when the job's `run` process could not be signalled, or still ran `limits.killGraceMs` plus 10 s later. |
 | 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. Also `cancel` with a pid that names no job of this state folder, with a `refused:` line. |
 | 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
 | 4 | `security` only: it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed). Not a pass; see [`security`](#security). |
@@ -1791,7 +1805,8 @@ Each line of `journal.jsonl` is one JSON object with `v` (the format, now 1), `l
 `redact.mjs`), `head` and `clean` (the commit and whether the tree was clean), `kind`, `limitMin`,
 `limitBasis`, `fp` (the hash of the code, used by the repeated-failure stop) and `cmdKey` (a keyed hash of the command
 as it ran: HMAC-SHA256 with the key in `command-key`, 32 hex digits). Some lines add `stem`, `afterFix`,
-`signal`, `stopFailed`, `stoppedAt`, `leftInGroup` (what was stopped in the job's group after it ended, also on a
+`signal`, `stopFailed`, `stoppedAt`, `cancelledAt` (on a `cancelled` line: when [`cancel`](#cancel) asked),
+`leftInGroup` (what was stopped in the job's group after it ended, also on a
 `lost` line), `reason` (on a failed, timed-out or stopped run: see [Failure
 reasons](#failure-reasons)), `longRunAt`, `warnedAt`, `nested` with `parentPid` (the `pid` of the job it ran in),
 `isolate` (an isolated run), `security` (the counts of a [security](#security) job), `stamp` (on a line with outcome

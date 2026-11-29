@@ -91,16 +91,17 @@ test("planText: a byte order mark at the start is kept; one in front of the begi
     assert.match(planText(`\uFEFF${blockText()}\n`).error, /markers do not form one begin and one end/);
 });
 
-test("the block names exits 75, 124 and 3, and what to do after exit 3", () => {
+test("the block names exits 75, 124, 8 and 3, and what to do after exit 3", () => {
     const text = BLOCK_LINES.join(" ");
-    for (const part of ["Exit 75", "exit 124", "Exit 3", "failed twice on unchanged code", "--after-fix"]) {
+    for (const part of ["Exit 75", "exit 124", "exit 8", "dotime-queue cancel", "Exit 3", "failed twice on unchanged code", "--after-fix"]) {
         assert.equal(text.includes(part), true, part);
     }
 });
 
-test("the block says the queue's stderr line, not the exit code alone, tells its 3, 75 and 124 from the job's own", () => {
+test("the block says the queue's stderr line, not the exit code alone, tells its 3, 8, 75 and 124 from the job's own", () => {
     const text = BLOCK_LINES.join(" ");
-    for (const part of ['"dotime-queue: refused:"', '"gave up:"', '"timed out:"', "without that line it is the job's own code"]) {
+    const parts = ["3, 8, 75 or 124", '"dotime-queue: refused:"', '"cancelled:"', '"gave up:"', '"timed out:"'];
+    for (const part of [...parts, "without that line it is the job's own code"]) {
         assert.equal(text.includes(part), true, part);
     }
     for (const line of BLOCK_LINES) assert.ok(line.length <= 120, line);

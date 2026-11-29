@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
 import { readJson, writeJsonAtomic } from "./files.mjs";
 import { readWindow } from "./journal-window.mjs";
+import { sameProcess } from "./proctree.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 import { processGone, snapshot } from "./slots.mjs";
 import { DAY } from "./units.mjs";
@@ -57,6 +58,13 @@ function dropStale(dirs, isGone) {
     }
 }
 
+/** Whether the process with an entry's pid is still the one that wrote it, judged strictly, as before any signal: its
+ *  start in clock ticks on Linux, else its age within a few seconds of the entry's born. Unlike the readers of the
+ *  slots, a live process group of the job never makes up for a start that does not match: a `run` that was killed may
+ *  leave its job's group behind while its pid goes to an unrelated process. */
+export const strictlySame = (entry) => Number.isFinite(entry?.born)
+    && sameProcess(entry.pid, entry.born, { strict: true, ticks: entry.ticks, boot: entry.boot });
+
 /** The pid in the words after `cancel`, as { pid }, or { error }. */
 export function cancelPid(words) {
     if (!words.length) return { error: "cancel: needs the pid of a running or waiting job, as dotime-queue status shows it" };
@@ -84,11 +92,13 @@ export function findJob(snap, pid) {
 /** `cancel <pid>`: cancels the waiting or running job of this state folder that pid names, and waits until its run
  *  has ended. Exits 0 once it has, and also for a job that had already ended; 2 for a usage error and, with a
  *  `refused:` line, for a pid that names no job of this state folder; 1 when the run could not be signalled or still
- *  runs after the grace and the run's own backstop. ctx: { settings, files, tz }. deps: { print, say, now, sleep, kill,
- *  isGone }. */
+ *  runs after the grace and the run's own backstop. Before the TERM, and while it waits, the pid must still be the
+ *  entry's own process by strictlySame(): an entry with no start is refused with exit 2, and a pid that belongs to
+ *  another process now is reported as ended, exit 0, with nothing signalled. ctx: { settings, files, tz }. deps:
+ *  { print, say, now, sleep, kill, isGone, isSame }. */
 export async function cmdCancel(args, { settings, files, tz }, {
     print, say, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
-    kill = (pid, signal) => process.kill(pid, signal), isGone = (entry) => processGone(entry),
+    kill = (pid, signal) => process.kill(pid, signal), isGone = (entry) => processGone(entry), isSame = strictlySame,
 } = {}) {
     const read = cancelPid(args.slice(1));
     if (read.error) {
@@ -111,6 +121,16 @@ export async function cmdCancel(args, { settings, files, tz }, {
         return USAGE_EXIT;
     }
     const { entry, state, freed } = found;
+    if (!Number.isFinite(entry.born)) {
+        say(`refused: cancel: the entry of "${entry.label}", pid ${pid}, keeps no start time, so its process cannot be told `
+            + "from a later one with the same pid; nothing was signalled");
+        return USAGE_EXIT;
+    }
+    if (!isSame(entry)) {
+        print(`cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
+            + "another process now; nothing was signalled, and its entry in the queue is freed once what it left in its process group has ended");
+        return 0;
+    }
     dropStale(files, isGone);
     askCancel(entry, files, now());
     try {
@@ -124,9 +144,10 @@ export async function cmdCancel(args, { settings, files, tz }, {
         say(`cancel: could not signal "${entry.label}", pid ${pid} (${e.code ?? e.message})`);
         return 1;
     }
+    const gone = () => isGone(entry) || !isSame(entry);
     const until = now() + graceMs + END_WAIT_MS;
-    while (!isGone(entry) && now() < until) await sleep(STEP_MS);
-    if (!isGone(entry)) {
+    while (!gone() && now() < until) await sleep(STEP_MS);
+    if (!gone()) {
         say(`cancel: asked "${entry.label}", pid ${pid}, to stop, but it still runs ${Math.round((graceMs + END_WAIT_MS) / 1000)} s later`);
         return 1;
     }

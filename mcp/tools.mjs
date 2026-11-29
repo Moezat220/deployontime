@@ -146,7 +146,7 @@ export const TOOLS = Object.freeze([
         description: "The state of a job started with queue_run: starting, waiting, running, finished or lost (its "
             + "runner ended without a result: the machine restarted or the queue process died; lostAt is when the "
             + "queue journal recorded it, and rerunAs the job that started it again). For a finished job: the exit code and the outcome from the queue "
-            + "journal (ran, skipped, refused, timed-out, gave-up, left, stopped, could-not-start). flaky is null, or "
+            + "journal (ran, skipped, refused, timed-out, gave-up, left, stopped, could-not-start, cancelled). flaky is null, or "
             + "for a failed or refused run of a check that also passed on the same clean commit, the counts and a note. "
             + "A failed, timed-out or stopped run carries reason, the class of the failure from the queue journal "
             + "(run-limit, signal, port, network, disk, files, memory, test, build, security, not-checked or unknown). "

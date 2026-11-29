@@ -761,6 +761,10 @@ export async function runCommand(args, ctx, deps) {
             },
         };
     }
+    // A TERM of a cancel that comes after the job has ended finds this listener, so it cannot end `run` before its
+    // last steps: the flaky note, the worktree, the done notice and the removal of its own request.
+    const lateTerm = () => {};
+    signals.on("SIGTERM", lateTerm);
     const waitDeps = { ...deps, sleep: watch.sleep, leaving: watch.leaving };
     const runIt = async () => {
         if (!outer) return runInLine(job, waitDeps, deps);
@@ -784,6 +788,7 @@ export async function runCommand(args, ctx, deps) {
     } finally {
         watch.drop();
         dropCancel({ ...OWNER, pid }, files);
+        signals.off("SIGTERM", lateTerm);
     }
 }
 
