@@ -372,6 +372,24 @@ test("setup: what it prints follows the limits in config.json, not the room of t
     }
 });
 
+test("setup: the warnings of config.json are printed without --mcp; with --mcp the file is not read", () => {
+    const own = tempDir("setup-warn-home");
+    writeFileSync(join(own, "config.json"), JSON.stringify({ health: WIDE_OPEN, slotz: 3 }));
+    const plain = cli([], tempDir("setup-warn"), cleanEnv(own));
+    assert.deepEqual([plain.status, plain.stderr], [0, "dotime-queue: setting ignored: slotz is not a known setting\n"]);
+    assert.equal(plain.stdout.endsWith(`${blockText()}\n`), true, plain.stdout);
+    const written = cli(["--write"], tempDir("setup-warn-write"), cleanEnv(own));
+    assert.deepEqual([written.status, written.stderr], [0, "dotime-queue: setting ignored: slotz is not a known setting\n"]);
+    assert.equal(written.stdout.endsWith("created AGENTS.md\nchanged: AGENTS.md\n"), true, written.stdout);
+    for (const text of [JSON.stringify({ slotz: 3 }), "{ not json"]) {
+        writeFileSync(join(own, "config.json"), text);
+        const mcp = cli(["--mcp"], tempDir("setup-warn-mcp"), cleanEnv(own));
+        assert.deepEqual([mcp.status, mcp.stderr], [0, ""], text);
+        assert.doesNotMatch(mcp.stdout, /health gate|hint:/);
+    }
+    assert.deepEqual(readdirSync(own), ["config.json"]);
+});
+
 // ---- the command ----
 
 test("setup: a dry run prints what it would do and the block, and changes nothing", () => {
