@@ -6,7 +6,8 @@
 // top folder the release ran in, for people to read. A `started` line with no `end` line, such as one left by a
 // release whose process died during the deploy, reads as `unknown`. The previous release, the one a rollback goes
 // back to, is always the newest `released` one of the same repository whose verify ran and passed, or that had no
-// verify set and says so: `unknown`, `rolled-back` and `not-restored` never are. Commands in the log are redacted (see redact.mjs); the environment is never logged.
+// verify set and says so: `unknown`, `rolled-back` and `not-restored` never are. Commands in the log are redacted
+// (see redact.mjs); the environment is never logged.
 import { dateTime } from "./clock.mjs";
 import { append, parseLines, readLines } from "./journal.mjs";
 
