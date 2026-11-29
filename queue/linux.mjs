@@ -124,7 +124,9 @@ export function supplyBattery(supplies) {
     return { onBattery, pct, plugged };
 }
 
-/** The files of the CPU limit of the control group: v2 for cgroup version 2, v1Quota and v1Period for version 1. */
+/** The files of the CPU limit of the control group: v2 for cgroup version 2, v1Quota and v1Period for version 1. All
+ *  are at the top of /sys/fs/cgroup, where a container finds its own control group. The file that names the control
+ *  group of a process is not read, so a limit below the top, such as one on a systemd slice of the host, is missed. */
 export const CGROUP_CPU_FILES = Object.freeze({
     v2: "/sys/fs/cgroup/cpu.max",
     v1Quota: "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
@@ -161,10 +163,12 @@ export function parseCfsLimit(quotaText, periodText) {
     return quotaCpus(String(quotaText ?? "").trim(), String(periodText ?? "").trim());
 }
 
-/** The CPU limit of the control group this process runs in, in CPUs, or null when none is known: on any platform but
- *  Linux, without the files, or with text that is not a limit. The version 2 file is read first; only when it is
- *  missing or empty are the version 1 files read. read: the reader of one file, which returns empty text when it
- *  cannot read it. */
+/** The CPU limit in the files of CGROUP_CPU_FILES, in CPUs, or null when none is known: on any platform but Linux,
+ *  without the files, or with text that is not a limit. That is the limit of a container, which has its own control
+ *  group at the top of /sys/fs/cgroup. A limit set on a systemd slice of the host, or on any other control group
+ *  below the top, is not read and gives null: the user sets slots there. The version 2 file is read first; only when
+ *  it is missing or empty are the version 1 files read. read: the reader of one file, which returns empty text when
+ *  it cannot read it. */
 export function cgroupCpuLimit({ platform = process.platform, read = readCgroupFile } = {}) {
     if (platform !== "linux") return null;
     try {

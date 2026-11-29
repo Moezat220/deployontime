@@ -12,8 +12,8 @@ typecheck of a few files finishes quickly and does not need the queue.
 What the queue does for every job started through it:
 
 1. **Line.** Jobs queue up first come, first served. Only a set number hold a slot at the same time: 2 by
-   default, and on a computer with more than 5 cores up to half the cores while the CPU has room; a slot count you
-   set yourself is used as is. See [Extra slots](#extra-slots).
+   default, 1 on a computer with a CPU budget under 2 CPUs, and on a computer with more than 5 cores up to half the
+   cores while the CPU has room; a slot count you set yourself is used as is. See [Extra slots](#extra-slots).
 2. **Gate.** The first in line starts only when a slot is free and the computer has room: load, free memory, free
    disk, and the battery when the computer runs on it. See [Health gate](#health-gate).
 3. **Limit.** The job runs under a time limit. At the limit, the job and everything it started are stopped.
@@ -338,8 +338,8 @@ that waits for a place under its parent says `waiting for a nested place` and na
 counts from when it began to wait, and once it runs, from when it started to run. The one thing `status` changes is
 a [cut-off run](#cut-off-runs): it journals it as `lost` and frees its slot.
 
-The first line ends with how many slots this computer has and why: `2, this computer has 4 cores` on a computer with 5
-cores or fewer, `up to 8 while the CPU has room (half of 16 cores)` on a larger one, and `3, set in settings` or
+The first line ends with how many slots this computer has and why: `2, this computer has 4 cores` on a computer with 2
+to 5 cores, `up to 8 while the CPU has room (half of 16 cores)` on a larger one, and `3, set in settings` or
 `up to 6 while the CPU has room (maxSlots set in settings)` when the settings file sets the number; see
 [Extra slots](#extra-slots). For example `slots: 1 of 2 taken, 0 waiting; 2, this computer has 4 cores`. On a
 computer with a CPU budget under 2 CPUs and no `slots` set, the default is 1 and the line says why and how to change
@@ -1120,12 +1120,15 @@ setup writes only inside the project folder, and only the files it names. A `CLA
 is one with a second hard link, since that other name may be outside the project folder. A missing `AGENTS.md`
 is created only when no file or link of that name exists, so a dangling link is never followed. Before
 anything is written, every file to change is checked: when one cannot be read or written (a read-only file, for
-example), setup names it, writes nothing and exits 1. It never writes the state folder; it reads only `config.json`,
-for the health gate below.
+example), setup names it, writes nothing and exits 1. It never writes the state folder. Without `--mcp` it reads
+`config.json` there, for the health gate below; with `--mcp` it reads nothing there.
 
-Without `--mcp`, setup then reads the [health gate](#health-gate) once, as `status` does. Only when the gate is shut
-now, which on a small computer can be the case right after install, it prints why, that jobs wait until it opens,
-and for low memory or disk the hint a waiting `run` prints:
+Without `--mcp`, setup then reads the [health gate](#health-gate) once, as `status` does, with the limits in
+`config.json`. Reading that file prints the same warnings on stderr as in every other command: `setting ignored: ...`
+for a value that does not fit or a name that is not known, and `config.json ignored: ...` for a file that is not
+valid JSON or cannot be read. setup still does its work then, and its exit code does not change. Only when the gate is
+shut now, which on a small computer can be the case right after install, it prints why, that jobs wait until it
+opens, and for low memory or disk the hint a waiting `run` prints:
 
 ```
 health gate: shut now: memory too low: 12% free, 20% needed; jobs wait until it opens
@@ -1689,26 +1692,32 @@ slots the computer has, but only when at that moment:
 
 The most slots comes from one of three places, in this order:
 
-- `maxSlots` set in the settings file: that number, which must be at least `slots`. A `maxSlots` that does not fit,
-  such as `0`, `"3"` or a number below `slots`, gives exactly `slots`, with a warning: no extra slots until it is
+- `maxSlots` set in the settings file: that number, which must be at least the base slots: `slots`, or 1 where
+  `slots` is not set and the CPU budget is under 2 CPUs (see below). A `maxSlots` that does not fit, such as `0`,
+  `"3"` or a number below the base slots, gives exactly the base slots, with a warning: no extra slots until it is
   fixed, never the automatic number.
 - `slots` set in the settings file, without `maxSlots`: exactly `slots`, so no extra slots. A slot count you chose is
   never raised, also when it is the same number as the default.
-- Neither set: half the cores, at least 2. A computer with 5 cores or fewer therefore has exactly the 2 default slots
-  and no extra slots, and runs as if extra slots did not exist: no live CPU reading for them, no other messages.
+- Neither set: half the cores, at least 2. A computer with 2 to 5 cores therefore has exactly the 2 default slots
+  and no extra slots, and runs as if extra slots did not exist: no live CPU reading for them, no other messages. A
+  computer with a CPU budget under 2 CPUs, such as one with 1 core, has 1 slot instead, and no extra slots either.
 
 What counts is whether the file sets the key, not whether the value equals the default. The CPU budget is the smaller
-of the cores Node reports and, on Linux, the CPU limit of the control group when one is set: `/sys/fs/cgroup/cpu.max`
-for cgroup version 2 (`150000 100000` is 1.5 CPUs, `max 100000` no limit), else `cpu.cfs_quota_us` divided by
-`cpu.cfs_period_us` under `/sys/fs/cgroup/cpu/` for version 1 (a quota of -1 is no limit). A file that is missing,
-cannot be read or does not hold a limit counts as no limit. While the budget is under 2 CPUs and `slots` is not set,
-the default is 1 slot, and only a `maxSlots` set in the file gives more; a `slots` set in the file is never lowered.
-Inside a container whose CPU share is limited some other way, the core count and the CPU reading may describe the
-host, so set `slots` (and `maxSlots`) yourself there.
+of the cores Node reports and, on Linux, the CPU limit of the control group when one is set. That limit is read only
+at the top of `/sys/fs/cgroup`: `/sys/fs/cgroup/cpu.max` for cgroup version 2 (`150000 100000` is 1.5 CPUs,
+`max 100000` no limit), else `cpu.cfs_quota_us` divided by `cpu.cfs_period_us` under `/sys/fs/cgroup/cpu/` for
+version 1 (a quota of -1 is no limit). A file that is missing, cannot be read or does not hold a limit counts as no
+limit. This is the limit of a container, which finds its own control group at that place. A limit set on a systemd
+slice of the host, or on any other control group below the top, is not read: set `slots` yourself there. While the
+budget is under 2 CPUs and `slots` is not set, the base is 1 slot, and only a `maxSlots` set in the file gives more:
+`maxSlots` 1 is exactly that 1 slot, and `maxSlots` 3 gives up to 3 while the CPU has room. A `slots` set in the file
+is never lowered. Inside a container whose CPU share is limited some other way, the core count and the CPU reading
+may describe the host, so set `slots` (and `maxSlots`) yourself there.
 `status` names the source at the end of its first line, and `queue_status` of the
 [MCP server](../README.md#use-with-an-mcp-client) gives it as `base` (the base slots), `max` (the most slots) and
-`source` (`maxSlots`, `slots` or `cores`). The rules live in `capacity.mjs`, which is handed only numbers, so the
-same answer holds for any computer.
+`source` (`maxSlots`, `slots` or `cores`). `cores` stands for the CPU budget of the computer: it is also the source
+when the CPU limit of the control group, not the core count, made the base 1, and the line then names the budget.
+The rules live in `capacity.mjs`, which is handed only numbers, so the same answer holds for any computer.
 
 The base slots are the slot files numbered 0 to `slots` − 1, and the others are the extra slots. A base slot that
 frees while jobs hold extra slots is taken again at once, without the CPU check, as any base slot is. A job that took
@@ -1943,7 +1952,7 @@ default. Only a missing file is silent.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `slots` | 2 | Jobs that may run at once: the base slots, always there. Not set, it is 1 when the CPU budget (the cores, or on Linux the CPU limit of the control group when it is smaller; see [Extra slots](#extra-slots)) is under 2 CPUs, else 2. Set in this file without `maxSlots`, it is the exact number: no extra slots, and never lowered. At least 1; a fraction is rounded down. |
-| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. A value that does not fit gives exactly `slots`, with a warning. |
+| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. Where `slots` is not set and the CPU budget is under 2 CPUs, the base is 1, so 1 fits there. A value that does not fit gives exactly the base slots, with a warning. |
 | `extraSlotCpuPct` | 60 | An extra slot is given only while the live CPU reading is below this percent busy. From 1 to 100. |
 | `extraSlotSettleSec` | 5 | An extra slot is given only when no job has started in this many seconds. |
 | `nestedPerJob` | 2 | Nested runs that one job may run at once; a further one waits for a place under that job. A whole number, at least 1. See nested runs under [`run`](#run). |
@@ -2169,7 +2178,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `schedule-check.mjs` | The report on scheduled jobs in `~/Library/LaunchAgents`, macOS only. | entry point | Reads job files, appends to `schedule-check.jsonl`. |
 | `setup.mjs` | The queue instruction block and where `setup` puts it in a project's agent files; the MCP settings it prints. | library | Reads and, with `--write`, writes `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the project folder. |
 | `args.mjs` | The flags each command accepts, their values, the label and kind checks, and the usage text. | library | None. |
-| `settings.mjs` | Defaults, `config.json`, which slot settings the user set, and the file names in the state folder. | library | Reads `config.json` and the `DOTIME_` variables, when an entry point asks; reads the core count and the CPU limit of the control group for the capacity plan. |
+| `settings.mjs` | Defaults, `config.json`, which slot settings the user set, and the file names in the state folder. | library | Reads `config.json` and the `DOTIME_` variables, when an entry point asks; reads the core count and the CPU limit of the control group for the capacity plan, and for a `maxSlots` below the default `slots`. |
 | `slots.mjs` | Slot, waiting-line, nested-run and place files: snapshot, join, take, release, update. | library | Reads and writes `slots/`, `line/`, `nested/` and `places/`; runs `ps` for process ages. |
 | `lost.mjs` | Cut-off runs: the claim of a dead holder's slot and its one `lost` journal line, and the marker of an MCP re-run. | library | Moves slot files to `lost/` and removes them; appends to the journal. |
 | `nested.mjs` | Nested runs: the marker a job is given, the check that a marker is genuine, and the key of a parent's places. | library | Runs `ps` when no listing is given. |
@@ -2201,7 +2210,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |
 | `stats.mjs` | The percentile that limits and `history` share. | library | None. |
 | `units.mjs` | Time units and rounding. | library | None. |
-| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform, one started with a faster clock (`fastClock`) or one that marks its first clock reading (`clockSeen`), job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
+| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform or with another core count (`asCores`), one started with a faster clock (`fastClock`) or one that marks its first clock reading (`clockSeen`), job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
 
 ## Tests
 

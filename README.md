@@ -88,8 +88,9 @@ The queue is a command that agents put in front of their heavy commands:
 dotime-queue run --label "shop-api: unit tests" -- npm test
 ```
 
-1. **Turn.** The job takes the next free slot, or waits its turn. A computer with 5 cores or fewer has 2 slots; a larger
-   one gets more, up to half its cores, but only while the CPU has room. A slot count set in the settings is used as is.
+1. **Turn.** The job takes the next free slot, or waits its turn. A computer with 2 to 5 cores has 2 slots, and one
+   with a CPU budget under 2 CPUs has 1; a larger one gets more, up to half its cores, but only while the CPU has
+   room. A slot count set in the settings is used as is.
 2. **Health.** Has the computer room for it? Before it starts, the queue looks at CPU load, free memory, free disk
    and, on battery, the charge.
 3. **Limit.** It runs under a time limit learned from earlier passed runs: first the command's own, then those of its
@@ -305,8 +306,9 @@ Yes: `dotime-queue schedule add` with `--every 1h` or `--cron "0 2 * * *"`, then
 <details>
 <summary><strong>How many jobs run at once?</strong></summary>
 
-Two on a computer with 5 cores or fewer; on a larger one up to half the cores while the CPU has room, and the number
-in your settings when you set one; see [Extra slots](queue/README.md#extra-slots).
+Two on a computer with 2 to 5 cores, and one where the CPU budget is under 2 CPUs; on a larger one up to half the
+cores while the CPU has room, and the number in your settings when you set one; see
+[Extra slots](queue/README.md#extra-slots).
 </details>
 
 <details>

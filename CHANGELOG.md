@@ -7,14 +7,19 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 - **`dotime-queue setup`** (not with `--mcp`) reads the health gate once and, only when it is shut now, says why,
   that jobs wait until it opens, and the hint a waiting `run` prints: which limit to lower in which `config.json`.
-  It still never writes the state folder, and a reading that fails prints nothing.
+  It still never writes the state folder, and a reading that fails prints nothing. It reads `config.json` for the
+  limits, so it now prints the warnings of that file too, as every other command does.
 - **The default slot count** is 1 instead of 2 on a computer whose CPU budget is under 2 CPUs: the smaller of the
   cores Node reports and, on Linux, the CPU limit of the control group (`/sys/fs/cgroup/cpu.max`, or the version 1
   quota and period files). Extra slots never raise it there unless `maxSlots` is set, and a `slots` set in
   `config.json` is never lowered. `status` says in its slots line when the default was lowered, and how to set it.
+  `maxSlots` is judged against that base: `maxSlots` 1 fits there, without a warning. The limit is read at the top of
+  `/sys/fs/cgroup`, which is the limit of a container; one set on a systemd slice of the host is not read, so set
+  `slots` yourself there.
 - **`run --isolate`** in a repository without `user.name` and `user.email` now says what to do, in order: the two
   `git config` commands for the repository, then a commit in the worktree it names, then `integrate`. It no longer
-  prints the plain integrate line in that case.
+  prints the plain integrate line in that case. The folder in those commands is quoted for a POSIX shell where it
+  needs it, so they work when pasted also for a folder with a space or a quote in its name.
 - **The manual** says under `review` that a later exit 1 or exit 4 of the same review on the same commit voids its
   pass, so the next review runs again until a new pass.
 - **`dotime-queue releases`** shows the previous release of a release that was refused before its deploy (by a
