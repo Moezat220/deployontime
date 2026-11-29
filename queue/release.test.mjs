@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
+import { cleanEnv, fakeGitleaks, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
 
 isolateProcess("release-home");
 const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
@@ -394,12 +394,6 @@ test("kind release: never a pass stamp, and the release job is never refused by 
 
 // ---- the command, end to end ----
 
-const FAKE_GITLEAKS = `#!${NODE}
-const fs = require("node:fs"), args = process.argv.slice(2);
-if (args[0] === "version") { console.log("8.30.1"); process.exit(0); }
-fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]");
-`;
-
 /** A state folder, a fake target, a repository with dotime.release.json committed, and a bin folder with a fake
  *  gitleaks first on PATH (none with gitleaks: false). */
 function sandbox({ raw = null, settings = {}, gitleaks = true } = {}) {
@@ -410,10 +404,7 @@ function sandbox({ raw = null, settings = {}, gitleaks = true } = {}) {
     const live = liveTarget();
     const repo = makeRepo(join(tempDir("release-repo"), "shop"), { "notes.txt": "first\n", "dotime.release.json": JSON.stringify(raw ?? fullConfig(live)) });
     const bin = tempDir("release-bin");
-    if (gitleaks) {
-        writeFileSync(join(bin, "gitleaks"), FAKE_GITLEAKS);
-        chmodSync(join(bin, "gitleaks"), 0o755);
-    }
+    if (gitleaks) fakeGitleaks(bin);
     const PATH = [bin, dirname(NODE), "/usr/bin", "/bin"].join(":");
     const top = testGit(repo, "rev-parse", "--show-toplevel").trim();
     return { home, live, repo, env: cleanEnv(home, { PATH }), top, key: repoKey(repo) };

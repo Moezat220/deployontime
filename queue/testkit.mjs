@@ -3,7 +3,7 @@
 // configuration and hooks of whoever runs the tests. Every test file imports this module before the modules under
 // test. Importing it already points DOTIME_HOME at a fresh temp folder and sends notices to the log file only, so a
 // test that forgets isolateProcess() still never touches the real state folder.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -199,6 +199,19 @@ export function feedCpuReading(home, busyCpuPct) {
     write();
     const timer = setInterval(write, 40);
     return () => clearInterval(timer);
+}
+
+/** Writes a fake gitleaks into the folder bin, made to run, and gives its path: `gitleaks version` answers 8.30.1 and
+ *  a scan writes an empty report to its --report-path, a scan that finds nothing. Put bin first on PATH to use it. */
+export function fakeGitleaks(bin) {
+    const file = join(bin, "gitleaks");
+    writeFileSync(file, `#!${process.execPath}
+const fs = require("node:fs"), args = process.argv.slice(2);
+if (args[0] === "version") { console.log("8.30.1"); process.exit(0); }
+fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]");
+`);
+    chmodSync(file, 0o755);
+    return file;
 }
 
 export const pause = (ms) => new Promise((done) => setTimeout(done, ms));

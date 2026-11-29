@@ -4,13 +4,13 @@
 // Signals are sent only to processes started here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
-    asCores, asPlatform, cleanEnv, ended, FOREVER, git, isolateProcess, makeRepo, pause, tempDir, track, until,
+    asCores, asPlatform, cleanEnv, ended, fakeGitleaks, FOREVER, git, isolateProcess, makeRepo, pause, tempDir, track, until,
 } from "../queue/testkit.mjs";
 
 isolateProcess("mcp");
@@ -788,11 +788,6 @@ test("tasks: queue_security with the tasks extension answers with a task, comple
 const RELEASE_DEPLOY = `require("node:fs").writeFileSync(require("node:path").join(__dirname, "current.txt"), `
     + "process.env.DOTIME_RELEASE_COMMIT);\n";
 const RELEASE_VERIFY = `process.exit(require("node:fs").existsSync(require("node:path").join(__dirname, "current.txt")) ? 0 : 1);\n`;
-const FAKE_GITLEAKS = `#!${NODE}
-const fs = require("node:fs"), args = process.argv.slice(2);
-if (args[0] === "version") { console.log("8.30.1"); process.exit(0); }
-fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]");
-`;
 
 /** A state folder, a fake target, a repository "shop" with dotime.release.json committed, and a fake gitleaks first
  *  on PATH. */
@@ -805,8 +800,7 @@ function releaseSandbox(config = {}) {
     const release = { deploy: [NODE, join(live, "deploy.cjs")], verify: { command: [NODE, join(live, "verify.cjs")], tries: 1, everySec: 1 } };
     const repo = makeRepo(join(tempDir("mcp-release-repo"), "shop"), { "notes.txt": "first\n", "dotime.release.json": JSON.stringify(release) });
     const bin = tempDir("mcp-release-bin");
-    writeFileSync(join(bin, "gitleaks"), FAKE_GITLEAKS);
-    chmodSync(join(bin, "gitleaks"), 0o755);
+    fakeGitleaks(bin);
     const PATH = [bin, dirname(NODE), "/usr/bin", "/bin"].join(":");
     return { home, repo, live, env: cleanEnv(home, { PATH }) };
 }
@@ -830,7 +824,7 @@ test("queue_release: dryRun is a job of dotime-queue release --dry-run; queue_jo
     const { id, started } = await releaseJob(server, box, { dryRun: true });
     assert.deepEqual(started.structuredContent, {
         jobId: id, state: "starting", label: "shop: release", command: ["dotime-queue", "release", "--dry-run"],
-        cwd: started.structuredContent.cwd, dryRun: true,
+        cwd: realpathSync(box.repo), dryRun: true,
     });
     const request = requestOf(box, id);
     // No label given: the command makes its own default, so the words name none.
@@ -969,6 +963,75 @@ test("queue_release: a lost release, or one that ended with no release exit code
     await jobUntil(server, quick);
     assert.equal(existsSync(lostFiles.rerun), false, "the lost release is not started again");
     assert.equal(jobFilesOf(box).filter((name) => name.endsWith(".json")).length, 3, "no new job besides the one queue_run started");
+    await server.close();
+});
+
+test("queue_release: a finished release has flaky null, also when its journal lines would make any other job's check flaky", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const { id } = await releaseJob(server, box, { dryRun: true });
+    const dry = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([dry.outcome, Object.hasOwn(dry, "flaky"), dry.flaky], ["dry-run", true, null]);
+    // A release job that ended 6, whose own line failed and whose label passed before on the same clean commit. The lines
+    // carry no kind, so only queue_job's own rule for a release keeps flaky null here.
+    const gone = "3c".repeat(12);
+    const files = goneReleaseJob(box, gone, { exit: { exit: 6, signal: null } });
+    const { queuePid, startedAt } = JSON.parse(readFileSync(files.pid, "utf8"));
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const line = (pid, exit, ago) => JSON.stringify({
+        label: "shop: release", cmd: "dotime-queue release", project: "shop", cwd: box.repo, head, clean: true, outcome: "ran", exit, pid,
+        queuedAt: new Date(startedAt).toISOString(), startedAt: new Date(startedAt).toISOString(), endedAt: new Date(Date.now() - ago).toISOString(),
+    });
+    writeFileSync(join(box.home, "journal.jsonl"), `${line(queuePid + 1, 0, 50_000)}\n${line(queuePid, 6, 40_000)}\n`);
+    const ended = (await server.call("queue_job", { jobId: gone })).structuredContent;
+    assert.deepEqual([ended.exitCode, ended.outcome, Object.hasOwn(ended, "flaky"), ended.flaky], [6, "rolled-back", true, null]);
+    assert.equal(ended.state, "finished");
+    await server.close();
+});
+
+test("queue_release: with no label, the default label is the git top folder's name, also when cwd is a folder below it", async () => {
+    const box = releaseSandbox();
+    const below = join(box.repo, "web", "pages");
+    mkdirSync(below, { recursive: true });
+    const server = startServer(box);
+    const { id, started } = await releaseJob(server, { ...box, repo: below }, { dryRun: true });
+    assert.deepEqual([started.structuredContent.label, started.structuredContent.cwd], ["shop: release", realpathSync(below)]);
+    const request = requestOf(box, id);
+    assert.deepEqual([request.queueArgs, request.label], [["release", "--dry-run"], "shop: release"]);
+    const info = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.label], [0, "dry-run", "shop: release"]);
+    await server.close();
+});
+
+test("queue_release: a given label with spaces around it is trimmed in the job, its words and the request", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const { id, started } = await releaseJob(server, box, { label: "  shop: ship  ", dryRun: true });
+    assert.equal(started.structuredContent.label, "shop: ship");
+    assert.deepEqual(started.structuredContent.command, ["dotime-queue", "release", "--label=shop: ship", "--dry-run"]);
+    const request = requestOf(box, id);
+    assert.deepEqual([request.queueArgs, request.label], [["release", "--label=shop: ship", "--dry-run"], "shop: ship"]);
+    const info = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.label], [0, "dry-run", "shop: ship"]);
+    await server.close();
+});
+
+// A server whose git, asked for the top folder, does not answer in time: spawnSync gives what it gives at its timeout.
+const SLOW_GIT = ["--import", `data:text/javascript,${encodeURIComponent("import cp from \"node:child_process\"; "
+    + "import { syncBuiltinESMExports } from \"node:module\"; const real = cp.spawnSync; "
+    + "cp.spawnSync = (file, args, options) => (file === \"git\" && args.includes(\"--show-toplevel\") ? { status: null, "
+    + "signal: \"SIGTERM\", stdout: \"\", stderr: \"\", error: Object.assign(new Error(\"spawnSync git ETIMEDOUT\"), "
+    + "{ code: \"ETIMEDOUT\" }) } : real(file, args, options)); syncBuiltinESMExports();")}`];
+
+test("queue_release: a git that does not answer in time is refused as not checked, not as a folder outside git", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box, { nodeArgs: SLOW_GIT });
+    const out = await server.call("queue_release", { cwd: box.repo, dryRun: true });
+    assert.equal(out.isError, true, JSON.stringify(out));
+    assert.equal(out.content[0].text,
+        "invalid arguments for queue_release: git did not answer within 10 s; run it again when the computer is less busy");
+    assert.equal(out.content[0].text.includes("not in a git repository"), false);
+    assert.deepEqual(jobFilesOf(box), [], "nothing was started");
     await server.close();
 });
 

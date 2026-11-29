@@ -1,11 +1,11 @@
 // Importing testkit alone, without isolateProcess(), already gives the test file a state folder of its own.
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-    asCores, asPlatform, clockSeen, ended, fastClock, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until,
+    asCores, asPlatform, clockSeen, ended, fakeGitleaks, fastClock, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until,
     withChild,
 } from "./testkit.mjs";
 import { test } from "node:test";
@@ -138,4 +138,17 @@ test("pidIn and ended: anything but a pid above 1 is refused; ended is true for 
     assert.equal(ended(zombie), true, "a zombie has ended");
     parent.kill("SIGKILL");
     await once(parent, "exit");
+});
+
+test("fakeGitleaks: puts a gitleaks in the folder that gives a version and writes an empty report, a scan that finds nothing", () => {
+    const bin = tempDir("fake-gitleaks");
+    const file = fakeGitleaks(bin);
+    assert.equal(file, join(bin, "gitleaks"));
+    assert.equal(statSync(file).mode & 0o777, 0o755);
+    const version = spawnSync(file, ["version"], { encoding: "utf8" });
+    assert.deepEqual([version.status, version.stdout], [0, "8.30.1\n"]);
+    const report = join(tempDir("fake-gitleaks-report"), "report.json");
+    const scan = spawnSync(file, ["dir", ".", "--report-format=json", `--report-path=${report}`], { encoding: "utf8" });
+    assert.equal(scan.status, 0, scan.stderr);
+    assert.equal(readFileSync(report, "utf8"), "[]");
 });
