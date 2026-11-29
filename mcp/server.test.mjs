@@ -233,6 +233,7 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     const jobTool = tools.find((t) => t.name === "queue_job");
     assert.match(jobTool.description, /A job of queue_review has the outcome of the review/);
     assert.match(jobTool.description, /timed-out \(124\), could-not-start \(127\)/);
+    assert.match(jobTool.description, /stopped for one a signal ended, whatever its exit code/);
     assert.match(jobTool.description, /a review skipped on its pass stamp has skipped: true and stamp, and no review/);
     assert.match(jobTool.description, /commandVerdict: the review command's own word where it differs/);
     await server.close();
@@ -1006,13 +1007,15 @@ test("queue_release: bad input is refused before anything starts, and no command
 // The review command of the sandbox: the queue brings no reviewer. It is committed as scripts/review.cjs and reads
 // what to do from a plan file outside the repository, named in FAKE_REVIEW_PLAN, so another plan never changes the
 // commit or the tree. plan.write: an object merged into a pass verdict for the commit it was handed, or false for no
-// verdict file at all. Each call is logged beside the plan.
+// verdict file at all; plan.hang: it writes its pid beside the plan and waits until it is stopped. Each call is logged
+// beside the plan.
 const REVIEW_COMMAND = `const fs = require("node:fs");
 const planFile = process.env.FAKE_REVIEW_PLAN;
 const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
 fs.appendFileSync(planFile + ".calls", JSON.stringify({ argv: process.argv.slice(2), base: process.env.DOTIME_REVIEW_BASE }) + "\\n");
 const verdict = { commit: process.env.DOTIME_REVIEW_COMMIT, verdict: "pass", findings: [], ...plan.write };
 if (plan.write) fs.writeFileSync(process.env.DOTIME_REVIEW_VERDICT, JSON.stringify(verdict));
+if (plan.hang) { fs.writeFileSync(planFile + ".pid", String(process.pid)); setInterval(() => {}, 1000); }
 `;
 
 /** A state folder and a repository "shop" that holds the review command and, as its commit, dotime.release.json with
@@ -1109,6 +1112,22 @@ test("queue_review: a failing review is findings, exit 1, an error for a task, a
         ["fail", "pass", 1, "medium"]);
     assert.match(strict.done.content[0].text, /, outcome findings; review: verdict fail \(the command said pass\), critical 0, high 0, medium 1, /);
     assert.equal(info.review.commandVerdict, undefined, "a verdict fail needs no other word");
+    await server.close();
+});
+
+test("queue_job: a review that a signal ended has the journal's word for it as its outcome, never ok", async () => {
+    const box = reviewSandbox({ plan: { write: false, hang: true } });
+    const server = startServer(box);
+    const { id } = await reviewJob(server, box, {}, TASKS_META);
+    await until(() => existsSync(`${box.planFile}.pid`), 10_000);
+    const cancel = await server.request("tasks/cancel", { taskId: id, _meta: MODERN_META });
+    assert.equal(cancel.error, undefined, JSON.stringify(cancel));
+    const done = await taskUntil(server, id);
+    const info = done.result.structuredContent;
+    // The journal says stopped; the exit 4 of the command, not checked, is no word for how it ended.
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.reason?.class], [4, "stopped", false, "signal"]);
+    assert.deepEqual([done.status, done.result.isError], ["completed", true]);
+    assert.match(done.result.content[0].text, /, exit 4, outcome stopped\n/);
     await server.close();
 });
 
@@ -1453,16 +1472,19 @@ test("queue_review: each exit code of dotime-queue review has its outcome word, 
     ];
     for (const [exit, row, word] of words) assert.equal(reviewOutcome(exit, row), word, `exit ${exit}`);
     // Exit 0 or 1 of a process that left no line of its own, or another line, is no result of a review.
-    for (const [exit, row] of [[0, null], [1, null], [0, ran(1)], [1, ran(0)], [1, { outcome: "stopped", exit: 1 }]]) {
+    for (const [exit, row] of [[0, null], [1, null], [0, ran(1)], [1, ran(0)]]) {
         assert.equal(reviewOutcome(exit, row), null, `exit ${exit} with ${JSON.stringify(row)}`);
     }
+    // A job that a signal ended has the journal's word, whatever code the review gave for it; it is never passed.
+    for (const exit of [0, 1, 4, 143, null]) assert.equal(reviewOutcome(exit, { outcome: "stopped", exit: 1 }), "stopped", `exit ${exit}`);
     // The run limit and a review job that could not start have their words by the code as well.
     assert.deepEqual([reviewOutcome(124, { outcome: "timed-out" }), reviewOutcome(127, { outcome: "could-not-start" })], ["timed-out", "could-not-start"]);
     assert.deepEqual([reviewOutcome(124, null), reviewOutcome(127, null)], ["timed-out", "could-not-start"]);
     assert.deepEqual([reviewOutcome(5, ran(5)), reviewOutcome(null, null)], [null, null]);
-    // The list is closed: any other code has no word, whatever its journal line says.
-    const others = [reviewOutcome(143, { outcome: "stopped" }), reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" })];
+    // The list is closed: any other code has no word, unless its journal line ends with one of the queue's words.
+    const others = [reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" }), reviewOutcome(9, { outcome: "ran" })];
     assert.deepEqual(others, [null, null, null]);
+    assert.deepEqual([reviewOutcome(9, { outcome: "left" }), reviewOutcome(9, { outcome: "timed-out" })], ["left", "timed-out"]);
 });
 
 test("reviewFields: commandVerdict is passed on only as a verdict word, and the text names it", async () => {

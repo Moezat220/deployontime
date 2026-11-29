@@ -5,6 +5,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such
+  as `stopped` for one a signal ended, where it gave `not-checked` or `null` by the exit code; `ok` stays false.
 - **The MCP tool `queue_job`** gives the `stamp` of a skipped job only in its own shape: `head` a full commit,
   `endedAt` a text made one line, `runMin` a number of minutes; other fields are left out, and a stamp of any other
   shape is `null`.
