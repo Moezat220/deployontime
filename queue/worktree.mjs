@@ -363,9 +363,10 @@ export function outcomeOf(row) {
 
 /** The last step of `run --isolate`, once the job has ended. After exit 0 the changes the command left uncommitted
  *  are committed on the job's branch as "dotime: <label>" (not when git holds no name and e-mail, or a hook refuses;
- *  they stay uncommitted then, and a line says so), and a line names the folder, the branch and the integrate
- *  command. After anything else the worktree is kept as it is, and a line says how to remove it. The state file gets
- *  the outcome. Returns the lines to print. */
+ *  they stay uncommitted then, and a line says so; without the name and e-mail a second line gives the steps to
+ *  integrate them, in order), and otherwise a line names the folder, the branch and the integrate command. After
+ *  anything else the worktree is kept as it is, and a line says how to remove it. The state file gets the outcome.
+ *  Returns the lines to print. */
 export function finishIsolate(state, row, exit, { home, env, now }) {
     const lines = [];
     const outcome = exit === 0 ? "passed" : outcomeOf(row);
@@ -375,8 +376,15 @@ export function finishIsolate(state, row, exit, { home, env, now }) {
         const left = changesIn(state.worktree, out, env);
         if (left === null) lines.push(`could not read git status in ${state.worktree}; changes there stay uncommitted`);
         else if (left.length && !hasIdentity(state.worktree, env)) {
+            const one = left.length === 1;
             lines.push(`not committed: git has no user.name and user.email for ${state.top}; the ${left.length} `
-                + `${left.length === 1 ? "change stays" : "changes stay"} uncommitted in ${state.worktree}`);
+                + `${one ? "change stays" : "changes stay"} uncommitted in ${state.worktree}`);
+            // The merge commit of integrate needs them too, so they are set for the repository, not only the worktree.
+            const config = (key, value) => `git -C ${state.top} config ${key} "${value}"`;
+            lines.push(`to integrate ${one ? "it" : "them"}: 1. ${config("user.name", "<name>")} and `
+                + `${config("user.email", "<e-mail>")}; 2. commit the ${one ? "change" : "changes"} in ${state.worktree} `
+                + `on branch ${state.branch}; 3. dotime-queue integrate ${state.id} -- <check>`);
+            return endIsolate(state, outcome, exit, null, home, now, lines);
         } else if (left.length) {
             const added = gitRun(state.worktree, ["add", "-A", "--", ...leftOutSpecs(out)], { env, timeout: NO_LIMIT });
             const made = added.ok
@@ -396,6 +404,11 @@ export function finishIsolate(state, row, exit, { home, env, now }) {
         lines.push(`kept ${state.worktree} on branch ${state.branch} for a look; remove it with: `
             + `dotime-queue discard ${state.id}`);
     }
+    return endIsolate(state, outcome, exit, committed, home, now, lines);
+}
+
+/** Writes the outcome to the state file and returns lines, with a line added when the file cannot be written. */
+function endIsolate(state, outcome, exit, committed, home, now, lines) {
     try {
         writeState(home, { ...state, outcome, exit, endedAt: now, ...(committed ? { committed } : {}) });
     } catch (e) {

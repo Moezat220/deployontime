@@ -208,15 +208,18 @@ test("run --isolate: isolateLinks links ignored paths of the checkout; the links
     assert.deepEqual(readState(box.home, iso.id).links, ["node_modules"]);
 });
 
-test("run --isolate: without a git name and e-mail the changes stay uncommitted, and a line says so", async () => {
+test("run --isolate: without a git name and e-mail the changes stay uncommitted, and a line says what to do, in order", async () => {
     const box = sandbox();
     const env = Object.fromEntries(Object.entries(box.env).filter(([name]) => !/^GIT_(AUTHOR|COMMITTER)_/.test(name) && name !== "EMAIL"));
     const ran = await start(box, ["run", "--isolate", "--label", "shop-api: edit", "--", ...editLine(1, "x")], { env });
     assert.equal(ran.code, 0);
     const iso = lastIsolate(box);
-    assert.equal(ran.stderr, `dotime-queue: not committed: git has no user.name and user.email for ${realpathSync(box.repo)}; `
+    const top = realpathSync(box.repo);
+    assert.equal(ran.stderr, `dotime-queue: not committed: git has no user.name and user.email for ${top}; `
         + `the 1 change stays uncommitted in ${iso.worktree}\n`
-        + `dotime-queue: isolated in ${iso.worktree} on branch ${iso.branch}; integrate with: dotime-queue integrate ${iso.id} -- <check>\n`);
+        + `dotime-queue: to integrate it: 1. git -C ${top} config user.name "<name>" and `
+        + `git -C ${top} config user.email "<e-mail>"; 2. commit the change in ${iso.worktree} on branch ${iso.branch}; `
+        + `3. dotime-queue integrate ${iso.id} -- <check>\n`);
     assert.equal(status(iso.worktree), " M notes.txt\n");
 });
 

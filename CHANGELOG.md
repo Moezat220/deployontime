@@ -5,6 +5,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **`run --isolate`** in a repository without `user.name` and `user.email` now says what to do, in order: the two
+  `git config` commands for the repository, then a commit in the worktree it names, then `integrate`. It no longer
+  prints the plain integrate line in that case.
 - **The manual** says under `review` that a later exit 1 or exit 4 of the same review on the same commit voids its
   pass, so the next review runs again until a new pass.
 - **`dotime-queue releases`** shows the previous release of a release that was refused before its deploy (by a

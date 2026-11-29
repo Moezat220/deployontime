@@ -1,12 +1,12 @@
 // The release log: $DOTIME_HOME/releases.jsonl, one JSON line per event of a release. A release that got as far as
 // deploying writes a `started` line before the deploy and an `end` line once it knows how it ended; a release refused
-// before that writes only its `end` line, which then also names the previous release (`previous`). Lines of one release share its id. A repository is named by `repo`, the
-// real path of its common git folder (repoKey in git.mjs), so the main worktree and every linked worktree of it share
-// one history and one previous release; `top` keeps the top folder the release ran in, for people to read. A
-// `started` line with no `end` line, such as one left by a release whose process died during the deploy, reads as
-// `unknown`. The previous release, the one a rollback goes back to, is always the newest `released` one of the same
-// repository whose verify ran and passed, or that had no verify set and says so: `unknown`, `rolled-back` and
-// `not-restored` never are. Commands in the log are redacted (see redact.mjs); the environment is never logged.
+// before that writes only its `end` line, which then also names the previous release (`previous`). Lines of one
+// release share its id. A repository is named by `repo`, the real path of its common git folder (repoKey in git.mjs),
+// so the main worktree and every linked worktree of it share one history and one previous release; `top` keeps the
+// top folder the release ran in, for people to read. A `started` line with no `end` line, such as one left by a
+// release whose process died during the deploy, reads as `unknown`. The previous release, the one a rollback goes
+// back to, is always the newest `released` one of the same repository whose verify ran and passed, or that had no
+// verify set and says so: `unknown`, `rolled-back` and `not-restored` never are. Commands in the log are redacted (see redact.mjs); the environment is never logged.
 import { dateTime } from "./clock.mjs";
 import { append, parseLines, readLines } from "./journal.mjs";
 

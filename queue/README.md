@@ -1335,10 +1335,17 @@ dotime-queue: isolated in ~/.dotime/worktrees/shop-api-3fa9c2d1 on branch dotime
 
 Without a configured `user.name` and `user.email` (or the `GIT_AUTHOR_` and `GIT_COMMITTER_` variables), or when a
 commit hook refuses, the changes stay uncommitted and a `not committed:` line says so; `integrate` refuses such a job
-until they are committed. After a failure, a timeout or a stop, the worktree is kept as it is, nothing is committed,
-and the line is `dotime-queue: kept <folder> on branch <branch> for a look; remove it with: dotime-queue discard
-<id>`. The journal line of an isolated run adds `isolate`: `{ id, branch, worktree, base, baseBranch }`, where
-`baseBranch` is null on a detached HEAD.
+until they are committed. Without the name and e-mail a second line gives the steps in order, since the merge commit of
+`integrate` needs them as well:
+
+```
+dotime-queue: to integrate it: 1. git -C <top folder> config user.name "<name>" and git -C <top folder> config user.email "<e-mail>"; 2. commit the change in <worktree> on branch <branch>; 3. dotime-queue integrate <id> -- <check>
+```
+
+After a failure, a timeout or a stop, the worktree is kept as it is, nothing is committed, and the line is
+`dotime-queue: kept <folder> on branch <branch> for a look; remove it with: dotime-queue discard <id>`. The journal
+line of an isolated run adds `isolate`: `{ id, branch, worktree, base, baseBranch }`, where `baseBranch` is null on a
+detached HEAD.
 
 **`integrate <id> -- <check command>`.** Run it in a folder of the same repository. It refuses with exit 2 and
 changes nothing when the check command is missing, the job did not end with exit 0, the job's worktree has
