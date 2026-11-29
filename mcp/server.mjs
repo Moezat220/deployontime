@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The dotime-mcp command: an MCP server on standard input and output that offers the machine queue as tools
-// (queue_status, queue_passed, queue_history, queue_run, queue_security, queue_job). It is JSON-RPC 2.0, one message per line, written
-// by hand with no SDK. It serves both kinds of MCP client:
+// (queue_status, queue_passed, queue_history, queue_run, queue_security, queue_job, queue_cancel). It is JSON-RPC 2.0,
+// one message per line, written by hand with no SDK. It serves both kinds of MCP client:
 // - revision 2026-07-28, which has no handshake: every request names its protocol version in
 //   _meta["io.modelcontextprotocol/protocolVersion"], and server/discover lists the versions this server supports;
 // - revision 2025-11-25 and the ones before it, which open with initialize and notifications/initialized.
@@ -35,7 +35,8 @@ export const SERVER_INFO = Object.freeze({ name: "dotime-mcp", title: "DeployOnT
 const INSTRUCTIONS = "Run heavy commands (test suites, builds) with queue_run instead of starting them directly, "
     + "then poll queue_job with the job id until it is finished (a client with the tasks extension gets a task "
     + "instead and its result when the job ends). queue_status shows the slots and the line; "
-    + "queue_passed finds the pass stamp of a folder's commit; queue_history sums up the journal.";
+    + "queue_passed finds the pass stamp of a folder's commit; queue_history sums up the journal; queue_cancel takes "
+    + "a waiting or running job out of the queue.";
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 const isId = (id) => typeof id === "string" || Number.isInteger(id);
@@ -105,6 +106,8 @@ export function createServer({ context, log = () => {} }) {
             const ctx = withLost(context(), STARTS_JOBS.includes(params.name));
             const out = callTool(params.name, args, ctx);
             if (!out) return { error: `Unknown tool: ${short(params.name)}` };
+            // queue_cancel answers once the run it stops has ended.
+            if (typeof out.then === "function") return out.then((result) => ({ result }));
             // A job that started becomes a task for a client that asked for one; a refusal stays a plain result.
             if (modern && STARTS_JOBS.includes(params.name) && !out.isError && wantsTasks(params)) {
                 return { result: createdTask(out.structuredContent.jobId, ctx) };
@@ -128,7 +131,8 @@ export function createServer({ context, log = () => {} }) {
             if (hasId && (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) return null;
             return failure(isId(message.id) ? message.id : null, ERRORS.invalidRequest, "Invalid request: method must be a string");
         }
-        // Notifications (initialized, cancelled and any other) are never answered; every request here ends at once.
+        // Notifications (initialized, cancelled and any other) are never answered. Every request here ends at once but
+        // a call of queue_cancel, whose reply is a promise that comes once the run it stops has ended.
         if (!hasId) return null;
         if (!isId(message.id)) return failure(null, ERRORS.invalidRequest, "Invalid request: id must be a string or a whole number");
         const { id, method, params } = message;
@@ -138,23 +142,32 @@ export function createServer({ context, log = () => {} }) {
         const era = method === "initialize" ? { modern: false } : eraOf(id, params);
         if (era.error) return era.error;
         const out = handler(params, era.modern);
-        // The tasks methods are only part of revision 2026-07-28.
-        if (!out) return failure(id, ERRORS.methodNotFound, `Method not found: ${short(method)}`);
-        if (out.error) return failure(id, ERRORS.invalidParams, out.error);
-        return reply(id, shaped(out.result, era.modern || !!out.modern));
+        const answer = (done) => {
+            // The tasks methods are only part of revision 2026-07-28.
+            if (!done) return failure(id, ERRORS.methodNotFound, `Method not found: ${short(method)}`);
+            if (done.error) return failure(id, ERRORS.invalidParams, done.error);
+            return reply(id, shaped(done.result, era.modern || !!done.modern));
+        };
+        return typeof out?.then === "function" ? out.then(answer) : answer(out);
     }
 
     return {
+        /** The reply to one line, null when none is due, or for a call of queue_cancel a promise of the reply that
+         *  never rejects. */
         handleLine(line) {
             const text = line.trim();
             if (!text) return null;
             let message;
             try { message = JSON.parse(text); } catch { return failure(null, ERRORS.parse, "Parse error: the line is not valid JSON"); }
-            try {
-                return handleMessage(message);
-            } catch (e) {
+            const internal = (e) => {
                 log(`internal error: ${e?.stack ?? e}`);
                 return failure(isPlain(message) && isId(message.id) ? message.id : null, ERRORS.internal, "Internal error");
+            };
+            try {
+                const out = handleMessage(message);
+                return typeof out?.then === "function" ? out.catch(internal) : out;
+            } catch (e) {
+                return internal(e);
             }
         },
     };
@@ -214,6 +227,14 @@ export async function main(env = process.env) {
         if (!message || closed) return;
         process.stdout.write(`${JSON.stringify(message)}\n`);
     };
+    // Replies still to come, of queue_cancel calls: sent before the server ends when its input closes.
+    const pending = new Set();
+    const answer = (line) => {
+        const out = server.handleLine(line);
+        if (typeof out?.then !== "function") return send(out);
+        const sent = out.then(send).catch(() => {}).finally(() => pending.delete(sent));
+        pending.add(sent);
+    };
     return new Promise((resolve) => {
         const finish = (code) => {
             if (closed) return;
@@ -225,11 +246,14 @@ export async function main(env = process.env) {
         process.stdout.on("error", () => finish(0));
         for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => finish(code));
         const reader = lineReader(
-            (line) => send(server.handleLine(line)),
+            answer,
             () => send(failure(null, ERRORS.parse, `Parse error: a message line is longer than ${MAX_LINE_BYTES} bytes`)),
         );
         process.stdin.on("data", (chunk) => reader.push(chunk));
-        process.stdin.on("end", () => { reader.end(); finish(0); });
+        process.stdin.on("end", () => {
+            reader.end();
+            Promise.allSettled([...pending]).then(() => finish(0));
+        });
         process.stdin.on("error", () => finish(0));
     });
 }

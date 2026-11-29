@@ -9,6 +9,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   a waiting job leaves the line, a running one is stopped as at the run limit and the nested runs inside it stop
   with it, and its `run` exits 8 with a `cancelled:` line. The journal line is `cancelled`, which never counts as a
   failure.
+- **The MCP tool `queue_cancel`** does what `dotime-queue cancel` does, through the same code, by `pid` or by the
+  `jobId` of a job the server started, and stops only this user's queue jobs; `queue_job` then shows the job as
+  `cancelled`, exit 8.
 - The text `setup --write` puts in agent files names exit 8 and the `cancelled:` line among the queue's own codes.
   Run `dotime-queue setup --write` again to update it.
 

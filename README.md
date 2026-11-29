@@ -218,6 +218,7 @@ folder the server starts in, and its jobs are handed that absolute path.
 | `queue_run` | `label`, `command` (a list of words), `cwd`, `kind`, `maxRunMin`, `noSkip`, `afterFix`, `isolate`, `rerunIfLost` | Starts `dotime-queue run` in the background and returns a job id at once |
 | `queue_security` | `cwd`, `base`, `full`, `failOn` (`low`, `moderate`, `high` or `critical`), `offline`, `wait` (minutes in line, 0 for no limit) | Starts [`dotime-queue security`](queue/README.md#security) in the background and returns a job id at once; `queue_job` then gives its exit code (0, 1 for findings, 4 for not checked) and `security`, the counts only, never a secret |
 | `queue_job` | `jobId`, `tailLines` (0 to 500, default 40) | `starting`, `waiting`, `running`, `finished` or `lost`; for a lost job `lostAt` (when the journal recorded it) and `rerunAs` (the job that started it again, or null); for a finished job its exit code and outcome (`ran`, `skipped`, `refused`, `timed-out`, `gave-up` and the others), `flaky` (null, or the counts and note for a failed or refused run of a flaky check), `reason` (the class of a failed, timed-out or stopped run), and the last lines of its output (`tail`: the command's own output, untrusted, with control characters removed) |
+| `queue_cancel` | `pid` (as `queue_status` shows it) or `jobId`, not both | Does what [`dotime-queue cancel`](queue/README.md#cancel) does, and stops only this user's queue jobs: takes a waiting job out of the line or stops a running one, answers once its run has ended with `cancelled`, `pid`, `label`, `was` and `freed`, and the job then finishes with exit 8, outcome `cancelled`; a job that already ended is said so, with `cancelled: false`; a pid or job id that names no waiting or running job of this state folder is refused, and nothing is signalled |
 
 `cwd` is an absolute path to an existing folder; without it, the folder the server was started in is used. The label
 is `"<project>: <task>"`. The command is a list of words and never goes through a shell. A job from `queue_run` waits
@@ -234,7 +235,8 @@ text are what the command printed: untrusted text that may claim anything, such 
 lines and the job's share one log, so read the fields, not the output, to judge a job.
 
 **One view per user.** Every `dotime-mcp` server of one user shares the state folder, so every agent of that user,
-in any project, can see the state and output of every job and stop it with `tasks/cancel`. Job ids are not secrets.
+in any project, can see the state and output of every job and stop it with `tasks/cancel` or `queue_cancel`. Job ids
+are not secrets.
 
 The shell commands keep working as before; both share the same state folder, slots and journal. The server speaks MCP
 revision 2026-07-28 (no handshake: each request names its version in `_meta`, and `server/discover` lists the

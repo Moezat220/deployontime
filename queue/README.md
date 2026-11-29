@@ -414,6 +414,14 @@ time is refused with exit 2.
 - Cancelling the pid of a [`release`](#release), or of a step nested in it, stops the whole release: a cancelled check
   counts as a check that did not pass, and the release job is stopped as at its run limit.
 
+The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or
+by the `jobId` of a job that `queue_run` or `queue_security` started, and stops only this user's queue jobs. Its
+result has the line `cancel` prints, with `cancelled`, `pid`, `label`, `was` and `freed` as fields, once the run has
+ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not be stopped one that
+starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files, and
+the pid it once had is never signalled; one whose run has not started yet is refused. `queue_job` then gives the
+cancelled job exit 8 and outcome `cancelled`.
+
 ### `passed`
 
 ```
@@ -1875,7 +1883,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | --- | --- | --- | --- |
 | `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `release`, `releases`, `setup`, `run`, `cancel`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
 | `run.mjs` | The `run` command in steps: plan the limit, wait for a slot (or a nested run's place), run the job; one stop for the run limit and a cancel. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices; reads and removes its own `cancel/` request. |
-| `cancel.mjs` | The `cancel` command: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
+| `cancel.mjs` | The `cancel` command, which the MCP tool `queue_cancel` shares: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |
 | `integrate.mjs` | The `integrate`, `discard` and `worktrees` commands. | library | Runs `git` that merges in a temporary worktree, fast-forwards your branch, removes worktrees and branches; removes `worktrees/` files. |
 | `job-wrapper.mjs` | Starts the job in a process group of its own and ends the way the job ended; after a failure, sends its reason class. | entry point | Starts the job, signals its own process group, writes to file descriptor 3. |

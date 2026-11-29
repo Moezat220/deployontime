@@ -2,7 +2,7 @@
 // file in the cancel folder, naming the `run` process by its pid and start, and sends that process TERM. A waiting run
 // that finds its request leaves the line; a running one stops its job the way the run limit does (see run.mjs). Both
 // journal the job as cancelled and exit with CANCEL_EXIT. A run that finds no request takes the TERM as before, so a
-// TERM from anywhere else still means what it did.
+// TERM from anywhere else still means what it did. The MCP tool queue_cancel cancels through cancelJob() as well.
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
@@ -89,47 +89,44 @@ export function findJob(snap, pid) {
     return waiting ? { entry: waiting, state: "waiting in line", freed: "it has left the line" } : null;
 }
 
-/** `cancel <pid>`: cancels the waiting or running job of this state folder that pid names, and waits until its run
- *  has ended. Exits 0 once it has, and also for a job that had already ended; 2 for a usage error and, with a
- *  `refused:` line, for a pid that names no job of this state folder; 1 when the run could not be signalled or still
- *  runs after the grace and the run's own backstop. Before the TERM, and while it waits, the pid must still be the
- *  entry's own process by strictlySame(): an entry with no start is refused with exit 2, and a pid that belongs to
- *  another process now is reported as ended, exit 0, with nothing signalled. ctx: { settings, files, tz }. deps:
- *  { print, say, now, sleep, kill, isGone, isSame }. */
-export async function cmdCancel(args, { settings, files, tz }, {
-    print, say, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+/** How a run ended, from its journal row: "<outcome>, exit <n>, at <time>". */
+export const endedHow = (row, tz) => `${row.outcome}${row.exit == null ? "" : `, exit ${row.exit}`}, at ${clockTime(Date.parse(row.endedAt), tz)}`;
+
+/** Cancels the waiting or running job of this state folder that pid names, and waits until its run has ended. Gives
+ *  { exit, line, out, end, label?, state?, freed? }: line is the one line to show, on stdout when out is true, else on
+ *  stderr; end is "cancelled", "ended" (the job had already ended: exit 0), "refused" (exit 2, the line starts with
+ *  `refused:`) or "failed" (exit 1: the run could not be signalled or still runs after the grace and the run's own
+ *  backstop). Before the TERM, and while it waits, the pid must still be the entry's own process by strictlySame(): an
+ *  entry with no start is refused, and a pid that belongs to another process now is reported as ended, with nothing
+ *  signalled. ctx: { settings, files, tz }. deps: { now, sleep, kill, isGone, isSame }. Both `dotime-queue cancel` and
+ *  the MCP tool queue_cancel cancel through this. */
+export async function cancelJob(pid, { settings, files, tz }, {
+    now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
     kill = (pid, signal) => process.kill(pid, signal), isGone = (entry) => processGone(entry), isSame = strictlySame,
 } = {}) {
-    const read = cancelPid(args.slice(1));
-    if (read.error) {
-        say(read.error);
-        return USAGE_EXIT;
-    }
-    const { pid } = read;
     const graceMs = settings.limits.killGraceMs;
     const found = findJob(snapshot({ dirs: files, graceMs }), pid);
+    const ended = (label, line) => ({ exit: 0, out: true, end: "ended", label, line });
+    const refused = (label, line) => ({ exit: USAGE_EXIT, out: false, end: "refused", ...(label === null ? {} : { label }), line });
+    const failed = (label, line) => ({ exit: 1, out: false, end: "failed", label, line });
     if (!found || found.ended) {
         const row = found ? null : lastRowOf(pid, files.journal, now());
         if (found || row) {
-            const how = row ? `${row.outcome}${row.exit == null ? "" : `, exit ${row.exit}`}, at ${clockTime(Date.parse(row.endedAt), tz)}`
-                : "what it left in its process group is being stopped";
-            print(`cancel: "${(found?.entry ?? row).label}", pid ${pid}, already ended: ${how}; nothing to cancel`);
-            return 0;
+            const how = row ? endedHow(row, tz) : "what it left in its process group is being stopped";
+            const label = (found?.entry ?? row).label;
+            return ended(label, `cancel: "${label}", pid ${pid}, already ended: ${how}; nothing to cancel`);
         }
-        say(`refused: cancel: pid ${pid} is no running or waiting job in the state folder ${files.home}; `
+        return refused(null, `refused: cancel: pid ${pid} is no running or waiting job in the state folder ${files.home}; `
             + "dotime-queue status lists the jobs and their pids");
-        return USAGE_EXIT;
     }
     const { entry, state, freed } = found;
     if (!Number.isFinite(entry.born)) {
-        say(`refused: cancel: the entry of "${entry.label}", pid ${pid}, keeps no start time, so its process cannot be told `
-            + "from a later one with the same pid; nothing was signalled");
-        return USAGE_EXIT;
+        return refused(entry.label, `refused: cancel: the entry of "${entry.label}", pid ${pid}, keeps no start time, so its process `
+            + "cannot be told from a later one with the same pid; nothing was signalled");
     }
     if (!isSame(entry)) {
-        print(`cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
+        return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
             + "another process now; nothing was signalled, and its entry in the queue is freed once what it left in its process group has ended");
-        return 0;
     }
     dropStale(files, isGone);
     askCancel(entry, files, now());
@@ -137,23 +134,33 @@ export async function cmdCancel(args, { settings, files, tz }, {
         kill(pid, "SIGTERM");
     } catch (e) {
         rmSync(requestFile(files, pid), { force: true });
-        if (e.code === "ESRCH") {
-            print(`cancel: "${entry.label}", pid ${pid}, already ended; nothing to cancel`);
-            return 0;
-        }
-        say(`cancel: could not signal "${entry.label}", pid ${pid} (${e.code ?? e.message})`);
-        return 1;
+        if (e.code === "ESRCH") return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended; nothing to cancel`);
+        return failed(entry.label, `cancel: could not signal "${entry.label}", pid ${pid} (${e.code ?? e.message})`);
     }
     const gone = () => isGone(entry) || !isSame(entry);
     const until = now() + graceMs + END_WAIT_MS;
     while (!gone() && now() < until) await sleep(STEP_MS);
     if (!gone()) {
-        say(`cancel: asked "${entry.label}", pid ${pid}, to stop, but it still runs ${Math.round((graceMs + END_WAIT_MS) / 1000)} s later`);
-        return 1;
+        return failed(entry.label, `cancel: asked "${entry.label}", pid ${pid}, to stop, but it still runs `
+            + `${Math.round((graceMs + END_WAIT_MS) / 1000)} s later`);
     }
     rmSync(requestFile(files, pid), { force: true });
-    print(`cancelled: "${entry.label}", pid ${pid}, was ${state}; ${freed}`);
-    return 0;
+    return { exit: 0, out: true, end: "cancelled", label: entry.label, state, freed, line: `cancelled: "${entry.label}", pid ${pid}, was ${state}; ${freed}` };
+}
+
+/** `cancel <pid>`: cancelJob() for the pid in the words, with its line printed. Exits 0 once the run has ended, and
+ *  also for a job that had already ended; 2 for a usage error and, with a `refused:` line, for a pid that names no job
+ *  of this state folder or an entry with no start; 1 when the run could not be signalled or still runs after the grace
+ *  and the run's own backstop. ctx: { settings, files, tz }. deps: { print, say } and those of cancelJob(). */
+export async function cmdCancel(args, ctx, { print, say, ...deps } = {}) {
+    const read = cancelPid(args.slice(1));
+    if (read.error) {
+        say(read.error);
+        return USAGE_EXIT;
+    }
+    const done = await cancelJob(read.pid, ctx, deps);
+    (done.out ? print : say)(done.line);
+    return done.exit;
 }
 
 // The last journal line of the run process pid that ended in the last day, or null.

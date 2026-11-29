@@ -8,6 +8,7 @@ import { realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { labelProblem } from "../queue/args.mjs";
+import { cancelJob, endedHow } from "../queue/cancel.mjs";
 import { planFields } from "../queue/capacity.mjs";
 import { historyLines, statusView } from "../queue/cli.mjs";
 import { flakyFor } from "../queue/flaky.mjs";
@@ -164,6 +165,27 @@ export const TOOLS = Object.freeze([
             additionalProperties: false,
         },
         annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    {
+        name: "queue_cancel",
+        title: "Cancel a job",
+        description: "Takes a waiting job out of the line or stops a running one, as `dotime-queue cancel <pid>` does, "
+            + "and answers once its run has ended; the job then finishes with exit 8, outcome cancelled, which is no "
+            + "failure of the code. It stops only this user's queue jobs: a pid or job id that names no waiting or "
+            + "running job of this state folder is refused, and nothing is signalled. Give pid, the job's pid as "
+            + "queue_status shows it, or jobId, as queue_run or queue_security returned it; not both. A job that has "
+            + "already ended is said so, and that is no error.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                pid: text("integer", "The pid of a waiting or running job, as queue_status shows it.", {
+                    minimum: 2, maximum: Number.MAX_SAFE_INTEGER,
+                }),
+                jobId: text("string", "The job id queue_run or queue_security returned.", { minLength: 1, maxLength: 100 }),
+            },
+            additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
 ]);
 
@@ -568,6 +590,43 @@ function queueJob(args, ctx) {
     return result(lines, info);
 }
 
+/** Cancels a job by its pid, through the same cancelJob() as `dotime-queue cancel`, or by the job id of a job started
+ *  here: only a waiting or running one is handed on, by the pid of its queue process. A finished or lost job is said
+ *  to have ended from its own files, so a pid it once had is never signalled; a starting one has no run process yet
+ *  and is refused. A refusal and a run that could not be stopped are tool errors; each line is made one line, as it
+ *  holds a stored label. */
+async function queueCancel(args, ctx) {
+    if ((args.pid === undefined) === (args.jobId === undefined)) fail(args.pid === undefined ? "give pid or jobId" : "give pid or jobId, not both");
+    let pid = args.pid;
+    let named = {};
+    if (args.jobId !== undefined) {
+        const id = args.jobId;
+        if (!JOB_ID_RE.test(id)) fail(`jobId ${JSON.stringify(id)} is not a job id; queue_run returns one`);
+        const status = jobStatus(id, ctx);
+        if (!status) refuse(`refused: job ${id} was never started here or was pruned after ${KEEP_DAYS} days`);
+        const { job, where } = status;
+        const label = oneLine(job.request.label);
+        named = { jobId: id };
+        pid = Number.isInteger(job.pid?.queuePid) ? job.pid.queuePid : null;
+        if (where.state === "finished" || where.state === "lost") {
+            const row = where.state === "finished" ? journalLine(job.request, job.pid, lineWindow(job, ctx)) : null;
+            const how = row ? endedHow(row, ctx.tz) : where.state === "lost" ? "lost" : `exit ${job.exit.exit ?? "none"}`;
+            const line = `cancel: "${label}", job ${id}${pid === null ? "" : `, pid ${pid}`}, already ended: ${how}; nothing to cancel`;
+            return result([line], { cancelled: false, ...named, pid, label });
+        }
+        if (where.state === "starting") {
+            refuse(`refused: job ${id} "${label}" is still starting; it has no run process to stop yet, so nothing was signalled; `
+                + "cancel it again in a moment");
+        }
+    }
+    const done = await cancelJob(pid, ctx, { kill: ctx.kill });
+    const line = oneLine(done.line);
+    if (done.end === "refused") refuse(line.replace(/^refused: cancel: /, "refused: "));
+    if (done.end === "failed") throw new Error(line.replace(/^cancel: /, ""));
+    const fields = done.end === "cancelled" ? { was: done.state, freed: done.freed } : {};
+    return result([line], { cancelled: done.end === "cancelled", ...named, pid, label: done.label, ...fields });
+}
+
 /** One clause on the security counts of a journal line: counts and names only. */
 export function securityText(s) {
     const deps = Object.entries(s.dependencies ?? {}).map(([level, n]) => `${level} ${n}`).join(", ");
@@ -580,7 +639,7 @@ export function securityText(s) {
 
 const HANDLERS = {
     queue_status: queueStatus, queue_passed: queuePassed, queue_history: queueHistory, queue_run: queueRun,
-    queue_security: queueSecurity, queue_job: queueJob,
+    queue_security: queueSecurity, queue_job: queueJob, queue_cancel: queueCancel,
 };
 
 /** The deps a real server hands to the tools, on top of the settings, files and zone read for each call. */
@@ -591,21 +650,28 @@ export const realToolDeps = (env) => ({
 
 /** Runs a tool and gives the tools/call result: { content, structuredContent, isError }. A tool name that is not
  *  in TOOLS gives null, for the caller to answer with a protocol error. Arguments that do not fit, and any failure
- *  inside a tool, give a result with isError and a sentence on what went wrong; nothing here throws. */
+ *  inside a tool, give a result with isError and a sentence on what went wrong; nothing here throws. queue_cancel,
+ *  which waits for the run it stops to end, gives a promise of that result instead, and the promise never rejects;
+ *  every other tool answers at once. */
 export function callTool(name, args, ctx) {
     const tool = TOOLS.find((t) => t.name === name);
     if (!tool) return null;
     const error = (message) => ({ content: [{ type: "text", text: message }], isError: true });
     const problems = argumentProblems(args, tool.inputSchema);
     if (problems.length) return error(`invalid arguments for ${name}: ${problems.join("; ")}`);
-    try {
-        const out = HANDLERS[name](args, ctx);
-        // The fields again as JSON text, for clients that do not read structuredContent.
-        const content = [{ type: "text", text: out.text }, { type: "text", text: JSON.stringify(out.structured) }];
-        return { content, structuredContent: out.structured, isError: false };
-    } catch (e) {
+    // The fields again as JSON text, for clients that do not read structuredContent.
+    const answer = (out) => ({
+        content: [{ type: "text", text: out.text }, { type: "text", text: JSON.stringify(out.structured) }], structuredContent: out.structured, isError: false,
+    });
+    const caught = (e) => {
         if (e instanceof ArgumentError) return error(`invalid arguments for ${name}: ${e.message}`);
         if (e instanceof Refusal) return error(`${name} ${e.message}`);
         return error(`${name} failed: ${e?.message ?? String(e)}`);
+    };
+    try {
+        const out = HANDLERS[name](args, ctx);
+        return typeof out?.then === "function" ? out.then(answer, caught) : answer(out);
+    } catch (e) {
+        return caught(e);
     }
 }
