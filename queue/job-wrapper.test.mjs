@@ -102,21 +102,27 @@ test("groupNoted: only a file that names the queue process as holder and the job
     assert.equal(noted(null), false, "no file");
 });
 
-/** A clock and a timer for waitForGroup() that move only when it waits; looks counts the times it looked. */
+/** A clock and a timer for waitForGroup() that move only when it waits; looks counts the times it looked, each of
+ *  which reads the clock once, after the one reading at the start. */
 function groupWait({ notedFrom = Infinity, goneFrom = Infinity, limitMs = 100 } = {}) {
-    let t = 0, looks = 0;
+    let t = 0, readings = 0;
     const waiting = waitForGroup({
-        noted: () => { looks++; return t >= notedFrom; }, gone: () => t >= goneFrom, limitMs, everyMs: 10,
-        now: () => t, later: (fn, ms) => { t += ms; fn(); },
+        noted: () => t >= notedFrom, gone: () => t >= goneFrom, limitMs, everyMs: 10,
+        now: () => { readings++; return t; }, later: (fn, ms) => { t += ms; fn(); },
     });
-    return waiting.then((how) => ({ how, looks, waited: t }));
+    return waiting.then((how) => ({ how, looks: readings - 1, waited: t }));
 }
 
 test("waitForGroup: noted at the first look without a wait, later after a wait, gone once the queue process is", async () => {
     assert.deepEqual(await groupWait({ notedFrom: 0 }), { how: "noted", looks: 1, waited: 0 });
     assert.deepEqual(await groupWait({ notedFrom: 30 }), { how: "noted", looks: 4, waited: 30 });
     assert.deepEqual(await groupWait({ goneFrom: 20 }), { how: "gone", looks: 3, waited: 20 });
-    assert.deepEqual(await groupWait({ notedFrom: 20, goneFrom: 20 }), { how: "noted", looks: 3, waited: 20 }, "the note wins");
+});
+
+test("waitForGroup: a note counts only while the queue process that wrote it is still there", async () => {
+    assert.deepEqual(await groupWait({ notedFrom: 0, goneFrom: 0 }), { how: "gone", looks: 1, waited: 0 }, "gone before the first look");
+    assert.deepEqual(await groupWait({ notedFrom: 20, goneFrom: 20 }), { how: "gone", looks: 3, waited: 20 });
+    assert.deepEqual(await groupWait({ notedFrom: 100, goneFrom: 100 }), { how: "gone", looks: 11, waited: 100 }, "at the limit too");
 });
 
 test("waitForGroup: late once the limit has passed, after one more look in which a note still counts", async () => {
@@ -197,6 +203,24 @@ test("wrapper: once the queue process is gone while it waits for the note, it en
     standIn.kill("SIGKILL");
     await until(() => ended(wrapperPid), 5000);
     assert.equal(existsSync(ran), false);
+});
+
+test("wrapper: a note left by a queue process that is gone before the wrapper first looks starts no command", async () => {
+    const dir = tempDir("wrapper-group-left"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran"), pidFile = join(dir, "wrapper.pid");
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
+    // A stand-in for a queue process that starts the wrapper, notes its process group and is killed at once, long
+    // before the wrapper is up.
+    const queue = "const fs = require(\"node:fs\"); const c = require(\"node:child_process\").spawn(process.execPath, "
+        + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(script)}], `
+        + `{ detached: true, stdio: "ignore", env: { ...process.env, ${GROUP_FILE}: ${JSON.stringify(slot)} } }); `
+        + `fs.writeFileSync(${JSON.stringify(slot)}, JSON.stringify({ pid: process.pid, pgid: c.pid })); `
+        + `fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
+        + `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); process.kill(process.pid, "SIGKILL");`;
+    const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(HOME), stdio: "ignore" }));
+    await new Promise((resolve) => standIn.on("close", resolve));
+    const wrapperPid = track(pidIn(pidFile), { group: true });
+    await until(() => ended(wrapperPid), 5000);
+    assert.equal(existsSync(ran), false, "the command started with no queue process left to stop it");
 });
 
 test("wrapper: once the queue process is gone, a child of the job that started a session of its own is stopped too", async () => {

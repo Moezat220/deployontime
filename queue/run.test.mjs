@@ -13,7 +13,8 @@ import { ended, fastClock, FOREVER, isolateProcess, pidIn, readNotices, savePid,
 
 isolateProcess("run");
 const { EXIT, journalWriter, lowRoomHint, ownJobOf, planJob, realDeps, reasonOf, runCommand, runJob, viaNested, waitForSlot } = await import("./run.mjs");
-const { lateGroupText, reasonLine } = await import("./job-wrapper.mjs");
+const { GROUP_FILE, lateGroupText, reasonLine } = await import("./job-wrapper.mjs");
+const { tempName } = await import("./files.mjs");
 const { cmdStatus, runDeps } = await import("./cli.mjs");
 const { readHealth } = await import("./health.mjs");
 const { DEFAULTS, paths } = await import("./settings.mjs");
@@ -604,23 +605,54 @@ test("runJob: a command that cannot start ends with 127 and is journalled as cou
     assert.equal(job.said[0].startsWith("start failed: exit 127, "), true);
 });
 
-test("runJob: a job whose process group never reaches its slot is not started: exit 127, could-not-start, with the reason", async () => {
-    const box = sandbox(), ran = join(box.work, "ran");
-    // The slot file goes away between the start of the job and the note of its process group, so the note fails. The
-    // wrapper's clock runs a thousand times as fast, so its wait for the note ends in a moment.
-    const spawnJob = (program, args, options) => {
-        const child = track(spawn(program, [...fastClock(), ...args], { ...options, stdio: ["ignore", "ignore", "ignore", "pipe"] }), { group: true });
-        rmSync(join(box.home, "slots", "slot-0.json"));
-        return child;
-    };
+// A real 30 seconds must never pass in these tests: the wrapper's clock is sped up, or the job ends before any wait.
+const NO_REAL_WAIT_MS = 10_000;
+
+test("runJob: a wrapper that never finds its process group in the file it was given starts no command: exit 127, with the reason", async () => {
+    const box = sandbox(), ran = join(box.work, "ran"), other = join(box.work, "slot-9.json");
+    writeFileSync(other, JSON.stringify({ pid: process.pid, label: "docs-site: build" }));
+    // The wrapper is pointed at a file that never names its group, and its clock runs a thousand times as fast, so
+    // its wait for the note ends in a moment.
+    const spawnJob = (program, args, options) => track(spawn(program, [...fastClock(), ...args], {
+        ...options, env: { ...options.env, [GROUP_FILE]: other }, stdio: ["ignore", "ignore", "ignore", "pipe"],
+    }), { group: true });
     const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
-    const job = startJob(box, [NODE, "-e", script], { deps: { spawn: spawnJob } });
+    const from = Date.now(), job = startJob(box, [NODE, "-e", script], { deps: { spawn: spawnJob } });
     assert.equal(await job.run.result, EXIT.noStart);
+    assert.ok(Date.now() - from < NO_REAL_WAIT_MS, "the wait ran on the real clock");
     assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["could-not-start", 127]]);
-    assert.deepEqual(job.said, [`start failed: exit 127, ${lateGroupText(process.pid, "slot-0.json")}`]);
-    assert.equal(existsSync(ran), false, "the command ran without its process group in the slot");
-    assert.deepEqual([job.clock.pending, job.signals.eventNames()], [[], []]);
+    assert.deepEqual(job.said, [`start failed: exit 127, ${lateGroupText(process.pid, "slot-9.json")}`]);
+    assert.equal(existsSync(ran), false, "the command ran without its process group in the file");
+    assert.deepEqual([slots(box), job.clock.pending, job.signals.eventNames()], [[], [], []]);
 });
+
+// What breaks the note of the job's process group, once the wrapper has been started.
+const BROKEN_NOTES = {
+    "a slot file that is gone": (slotFile) => rmSync(slotFile),
+    // A folder in the place of the temporary file makes the write fail, as a full disk does; the slot file stays.
+    "a slot file that cannot be written": (slotFile) => mkdirSync(tempName(slotFile)),
+};
+for (const [what, breakNote] of Object.entries(BROKEN_NOTES)) {
+    test(`runJob: ${what} when the process group is noted ends the job at once: exit 127, the wrapper stopped, the slot freed`, async () => {
+        const box = sandbox(), ran = join(box.work, "ran");
+        let wrapper = null;
+        const spawnJob = (program, args, options) => {
+            wrapper = track(spawn(program, args, { ...options, stdio: ["ignore", "ignore", "ignore", "pipe"] }), { group: true });
+            breakNote(join(box.home, "slots", "slot-0.json"));
+            return wrapper;
+        };
+        const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
+        const from = Date.now(), job = startJob(box, [NODE, "-e", script], { deps: { spawn: spawnJob } });
+        assert.equal(await job.run.result, EXIT.noStart);
+        assert.ok(Date.now() - from < NO_REAL_WAIT_MS, "the job was held until the wrapper gave up by itself");
+        assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["could-not-start", 127]]);
+        assert.deepEqual(job.said, ["start failed: exit 127, the job's process group could not be noted in slot-0.json: "
+            + "the file is gone, held by another process or could not be written; the command was not started"]);
+        assert.equal(ended(wrapper.pid), true, "the wrapper still waits for the note");
+        assert.equal(existsSync(ran), false, "the command ran without its process group in the slot");
+        assert.deepEqual([slots(box), job.clock.pending, job.signals.eventNames()], [[], [], []]);
+    });
+}
 
 test("runJob: the job finds the marker of its slot in DOTIME_JOB and DOTIME_PARENT, for a run of the queue inside it", async () => {
     const box = sandbox(), seen = join(box.work, "marker");
