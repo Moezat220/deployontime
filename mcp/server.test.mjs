@@ -1098,6 +1098,36 @@ test("queue_cancel: a job whose runner ended without a result is already ended, 
     await server.close();
 });
 
+test("queue_cancel: a run that cannot be signalled is a tool error, sent through the server's kill, with no request left", async () => {
+    const files = paths({ DOTIME_HOME: tempDir("mcp-cancel") });
+    // This process holds the slot, with its real start, so the strict check passes and only the signal fails.
+    takeSlot(process.pid, "shop: e2e", 1, {}, files);
+    const sent = [];
+    const kill = (pid, signal) => {
+        sent.push([pid, signal]);
+        throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    };
+    const ctx = { files, settings: { limits: { killGraceMs: 250 } }, tz: "UTC", kill };
+    const out = await callTool("queue_cancel", { pid: process.pid }, ctx);
+    assert.equal(out.isError, true);
+    assert.equal(out.content[0].text, `queue_cancel failed: could not signal "shop: e2e", pid ${process.pid} (EPERM)`);
+    assert.deepEqual(sent, [[process.pid, "SIGTERM"]]);
+    assert.deepEqual(readdirSync(files.cancels), []);
+});
+
+test("queue_cancel: a reply still to come when the server's input closes is sent before the server ends", async () => {
+    const box = sandbox();
+    const server = startServer(box);
+    const id = await runJob(server, box, { label: "shop: build site", command: nodeCommand(FOREVER) });
+    await jobUntil(server, id, (info) => info.state === "running");
+    const reply = server.request("tools/call", { name: "queue_cancel", arguments: { jobId: id } });
+    server.child.stdin.end();
+    const answer = await reply;
+    assert.equal(answer.result.isError, false, JSON.stringify(answer));
+    assert.equal(answer.result.structuredContent.cancelled, true);
+    assert.equal((await server.exited).code, 0);
+});
+
 // ---- the job files ----
 
 test("queueArgs: every value is joined to its flag, and the command follows --", () => {
