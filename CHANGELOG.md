@@ -8,7 +8,7 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 - **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
   `queue_job` then gives `headMoved` (`from`, `to`), says that HEAD moved, and gives `ok` false when the job ran on,
   or reviewed, another commit: one that waited in line while HEAD moved (not checked, exit 4), or one that started
-  after HEAD moved, which `review` itself cannot tell. A review whose command was running when HEAD moved is not
+  after HEAD moved, which `review` itself cannot tell. A review whose command ends with HEAD on another commit is not
   checked (exit 4), as before, and has no `headMoved`; HEAD that moves after the job has ended changes nothing in
   `queue_job`.
 - **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such

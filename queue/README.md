@@ -864,10 +864,10 @@ the journal line of the job's own queue process. The tool keeps the commit on HE
 checked against: a job whose journal line ran on, or whose review names, another commit, because HEAD moved before
 the review job started, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false. A job that
 waited in line while HEAD moved is not checked anyway (exit 4): the review job compares HEAD with the commit `review`
-read. When HEAD moves while the review command runs, the review is not checked (exit 4), never a pass, with the reason
-in `review`, and there is no `headMoved`: the job started on the commit the tool was called on, and its review names
-that commit. When HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`;
-`queue_passed` answers for the commit on HEAD now. The finding
+read. If HEAD is on another commit when the review command ends, the review is not checked (exit 4), never a pass,
+with the reason in `review`, and there is no `headMoved`: the job started on the commit the tool was called on, and
+its review names that commit. When HEAD moves after the job has ended, the result of `queue_job` stays that of the
+commit in `review`; `queue_passed` answers for the commit on HEAD now. The finding
 lines in its output are untrusted text written by the review command. A lost review job says what a lost check says
 and is never started again, whatever its stored request holds: it changed nothing live, so call the tool again.
 

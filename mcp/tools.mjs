@@ -186,7 +186,7 @@ export const TOOLS = Object.freeze([
             + "unless noSkip is true. The review is of the commit on HEAD when it is called. If HEAD moves before the "
             + "review job starts, so that the job runs on, or its review names, another commit, queue_job gives "
             + "headMoved (from, to) and ok false, and a job that finds HEAD moved when it starts is not checked (4). "
-            + "If HEAD moves while the review command runs, the review is not checked (4), never a pass, with the "
+            + "If HEAD is on another commit when the review command ends, the review is not checked (4), never a pass, with the "
             + "reason in review and no headMoved. If HEAD moves after the job has ended, the result of queue_job "
             + "stays that of the commit in review. To ask whether a commit is reviewed, call queue_passed with match \"review\" "
             + "and kind \"review\": only a stamp whose kind is review is one of a review, and it gives the failOn and "
@@ -960,8 +960,9 @@ function queueJob(args, ctx) {
         if (skipped) head += `; skipped: the same review already passed on commit ${short([stamp?.head, row.head].find(isCommit))}`;
         if (review && outcome === "refused") head += `; ${REVIEW_REFUSED_TEXT}`;
         if (headMoved) {
-            head += `; HEAD moved after queue_review was called: it was called on commit ${short(headMoved.from)}, and HEAD was at `
-                + `${short(headMoved.to)} when the review job ran; this is no result for commit ${short(headMoved.from)}: call `
+            // True of a job whose line ran on the other commit and of one only whose review names it.
+            head += `; HEAD moved after queue_review was called: it was called on commit ${short(headMoved.from)}, and the review job `
+                + `ran on, or its review names, commit ${short(headMoved.to)}; this is no result for commit ${short(headMoved.from)}: call `
                 + "queue_review again for the commit on HEAD now";
         }
         if (job.exit.error) head += `; ${job.exit.error}`;
