@@ -2,14 +2,14 @@
 // runner, with gitleaks, npm and osv-scanner replaced by small node scripts written here and put first on PATH. What
 // each fake tool answers comes from a JSON file named in FAKE_TOOLS, and each call is logged to it, so a test can see
 // which tools ran with which words. Nothing touches the network. Fake keys are built from parts at run time.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, git as testGit, isolateProcess, makeRepo, pause, tempDir, track } from "./testkit.mjs";
+import { cleanEnv, git as testGit, isolateProcess, makeRepo, pause, tempDir, track, until } from "./testkit.mjs";
 
 isolateProcess("security");
 const { DEFAULTS, loadSettings, paths, timeZone } = await import("./settings.mjs");
@@ -33,7 +33,14 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_TOOLS + ".calls", JSON.stringify({ tool: ${JSON.stringify(tool)}, args }) + "\\n");
 const own = config[${JSON.stringify(tool)}] || {};
 if (args[0] === "version" || args[0] === "--version") { console.log(own.version || "1.2.3"); process.exit(0); }
-if (own.killParent) { process.kill(process.ppid, own.killParent); setInterval(() => {}, 1000); return; }
+if (own.killParent) {
+    // Wait like a working scanner, but never outlive the parent it stopped: exit once it is gone, or after 30 s.
+    const parent = process.ppid;
+    process.kill(parent, own.killParent);
+    const started = Date.now();
+    setInterval(() => { if (process.ppid !== parent || Date.now() - started > 30000) process.exit(0); }, 100);
+    return;
+}
 if (${JSON.stringify(tool)} === "gitleaks") {
     const scope = args.includes("--staged") ? "staged" : args.includes("--pre-commit") ? "unstaged" : "history";
     const report = args.find((a) => a.startsWith("--report-path=")).slice(14);
@@ -45,6 +52,20 @@ process.stderr.write(own.stderr || "");
 process.exit(own.status || 0);
 `;
 
+// Every fake tool must end with its test: one still running from this file's bin folders fails the file.
+const bins = [];
+const fakesLeft = () => {
+    const ps = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout ?? "";
+    return ps.split("\n").filter((l) => bins.some((b) => l.includes(`${b}/`)));
+};
+after(async () => {
+    try { await until(() => fakesLeft().length === 0, 5_000); } catch {
+        const left = fakesLeft();
+        for (const l of left) { try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* already gone */ } }
+        assert.fail(`fake tools still running after the tests (now stopped):\n${left.join("\n")}`);
+    }
+});
+
 /** A state folder, a repository and a bin folder with the fake tools named in tools (gitleaks, npm, osv-scanner),
  *  first on PATH; answers: what they say. */
 function sandbox({ tools = ["gitleaks", "npm"], answers = {}, files } = {}) {
@@ -52,6 +73,7 @@ function sandbox({ tools = ["gitleaks", "npm"], answers = {}, files } = {}) {
     writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60, slots: DEFAULTS.slots, health: WIDE_OPEN, limits: { killGraceMs: 250 } }));
     const repo = makeRepo(join(tempDir("security-repo"), "shop"), files);
     const bin = tempDir("security-bin");
+    bins.push(bin);
     for (const tool of tools) {
         writeFileSync(join(bin, tool), FAKE(tool));
         chmodSync(join(bin, tool), 0o755);
