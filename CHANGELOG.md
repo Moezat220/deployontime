@@ -73,9 +73,9 @@ with a CPU budget under 2 CPUs, where 2 jobs at once could crowd it.
   later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and
   `commit` of that review and its counts: a review passed with these settings, which is not the whole tree at the
   committed level when the base is narrow.
-- **The manual, the README and the MCP tool texts** say which exit code a cancelled release ends with at each step,
-  that `tasks/cancel` of a waiting release exits 130, and that a lost release is not simply run again: look at
-  `dotime-queue releases` and the live state first.
+- **The manual and the README** say which exit code a cancelled release ends with at each step, that `tasks/cancel`
+  of a waiting release exits 130, and that a lost release is not simply run again: look at `dotime-queue releases`
+  and the live state first. The MCP tool texts say the first and the last.
 
 ## 0.5.0
 
