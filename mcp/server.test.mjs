@@ -114,7 +114,7 @@ test("handshake: initialize answers with the client's version or the newest it s
     assert.equal((await server.request("initialize", { protocolVersion: "2099-01-01" })).result.protocolVersion, "2025-11-25");
     assert.equal((await server.request("initialize", {})).error.code, -32602);
     const list = await server.request("tools/list");
-    assert.equal(list.result.tools.length, 7);
+    assert.equal(list.result.tools.length, 8);
     assert.equal((await server.close()).code, 0);
 });
 
@@ -122,7 +122,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const box = sandbox();
     const server = startServer(box);
     const plain = await server.request("tools/list");
-    assert.equal(plain.result.tools.length, 7);
+    assert.equal(plain.result.tools.length, 8);
     assert.equal(plain.result.resultType, undefined);
     const discover = await server.request("server/discover", { _meta: MODERN_META });
     assert.deepEqual(discover.result.supportedVersions, ["2026-07-28", "2025-11-25"]);
@@ -133,7 +133,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const modern = await server.request("tools/list", { _meta: MODERN_META });
     assert.equal(modern.result.resultType, "complete");
     assert.equal(modern.result.cacheScope, "public");
-    assert.equal(modern.result.tools.length, 7);
+    assert.equal(modern.result.tools.length, 8);
     const status = await server.call("queue_status", {}, MODERN_META);
     assert.equal(status.resultType, "complete");
     assert.equal(status.isError, false);
@@ -150,12 +150,12 @@ test("no handshake: a request that names its version in _meta is served stateles
     await server.close();
 });
 
-test("tools/list: the seven tools in a fixed order, each with a strict object schema", async () => {
+test("tools/list: the eight tools in a fixed order, each with a strict object schema", async () => {
     const box = sandbox();
     const server = startServer(box);
     const { tools } = (await server.request("tools/list")).result;
     assert.deepEqual(tools.map((t) => t.name), [
-        "queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_job", "queue_cancel",
+        "queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_release", "queue_job", "queue_cancel",
     ]);
     for (const tool of tools) {
         assert.equal(tool.inputSchema.type, "object", tool.name);
@@ -184,6 +184,16 @@ test("tools/list: the seven tools in a fixed order, each with a strict object sc
     const cancel = tools.find((t) => t.name === "queue_cancel");
     assert.deepEqual([cancel.annotations.readOnlyHint, cancel.annotations.destructiveHint], [false, true]);
     assert.match(cancel.description, /only this user's queue jobs/);
+    // No way to pass a command: a release runs only what the committed dotime.release.json holds.
+    assert.deepEqual(Object.keys(byName.queue_release.properties), ["cwd", "label", "maxWait", "dryRun"]);
+    assert.deepEqual(byName.queue_release.required, ["cwd"]);
+    assert.deepEqual([byName.queue_release.properties.maxWait.type, byName.queue_release.properties.maxWait.minimum], ["integer", 0]);
+    assert.equal(byName.queue_release.properties.dryRun.type, "boolean");
+    const release = tools.find((t) => t.name === "queue_release");
+    assert.deepEqual([release.annotations.readOnlyHint, release.annotations.destructiveHint], [false, true]);
+    assert.match(release.description, /one commit of the folder after its checks/);
+    assert.match(release.description, /deploy, verify and rollback commands from dotime\.release\.json/);
+    assert.match(release.description, /exit 7 means a person must look at the live state/i);
     await server.close();
 });
 
@@ -686,6 +696,142 @@ test("tasks: queue_security with the tasks extension answers with a task, comple
     assert.deepEqual(done.result.structuredContent.reason, { class: "not-checked" });
     assert.deepEqual(done.result.structuredContent.security.notChecked, ["secrets"]);
     assert.match(done.result.structuredContent.tail, /^security: secrets: not checked; gitleaks was not found on PATH$/m);
+    await server.close();
+});
+
+// ---- queue_release ----
+
+// A fake target for `dotime-queue release`: nothing real is deployed. The deploy writes the commit it was handed to
+// live/current.txt, and verify passes once that file is there. gitleaks is a fake that finds nothing.
+const RELEASE_DEPLOY = `require("node:fs").writeFileSync(require("node:path").join(__dirname, "current.txt"), `
+    + "process.env.DOTIME_RELEASE_COMMIT);\n";
+const RELEASE_VERIFY = `process.exit(require("node:fs").existsSync(require("node:path").join(__dirname, "current.txt")) ? 0 : 1);\n`;
+const FAKE_GITLEAKS = `#!${NODE}
+const fs = require("node:fs"), args = process.argv.slice(2);
+if (args[0] === "version") { console.log("8.30.1"); process.exit(0); }
+fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]");
+`;
+
+/** A state folder, a fake target, a repository "shop" with dotime.release.json committed, and a fake gitleaks first
+ *  on PATH. */
+function releaseSandbox(config = {}) {
+    const home = tempDir("mcp-release-home");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60, ...config, health: WIDE_OPEN, limits: { killGraceMs: 250 } }));
+    const live = tempDir("mcp-release-live");
+    writeFileSync(join(live, "deploy.cjs"), RELEASE_DEPLOY);
+    writeFileSync(join(live, "verify.cjs"), RELEASE_VERIFY);
+    const release = { deploy: [NODE, join(live, "deploy.cjs")], verify: { command: [NODE, join(live, "verify.cjs")], tries: 1, everySec: 1 } };
+    const repo = makeRepo(join(tempDir("mcp-release-repo"), "shop"), { "notes.txt": "first\n", "dotime.release.json": JSON.stringify(release) });
+    const bin = tempDir("mcp-release-bin");
+    writeFileSync(join(bin, "gitleaks"), FAKE_GITLEAKS);
+    chmodSync(join(bin, "gitleaks"), 0o755);
+    const PATH = [bin, dirname(NODE), "/usr/bin", "/bin"].join(":");
+    return { home, repo, live, env: cleanEnv(home, { PATH }) };
+}
+const liveCommit = (box) => { try { return readFileSync(join(box.live, "current.txt"), "utf8"); } catch { return null; } };
+const requestOf = (box, id) => JSON.parse(readFileSync(jobFiles(jobsFolder(box), id).request, "utf8"));
+
+/** Starts queue_release, registers its runner's process group for cleanup, and gives its id. */
+async function releaseJob(server, box, args, meta) {
+    const started = await server.call("queue_release", { cwd: box.repo, ...args }, meta);
+    assert.equal(started.isError ?? false, false, JSON.stringify(started));
+    const id = started.structuredContent?.jobId ?? started.taskId;
+    const pidFile = jobFiles(jobsFolder(box), id).pid;
+    await until(() => existsSync(pidFile));
+    track(JSON.parse(readFileSync(pidFile, "utf8")).runnerPid, { group: true });
+    return { id, started };
+}
+
+test("queue_release: dryRun is a job of dotime-queue release --dry-run; queue_job gives its text, outcome dry-run", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const { id, started } = await releaseJob(server, box, { dryRun: true });
+    assert.deepEqual(started.structuredContent, {
+        jobId: id, state: "starting", label: "shop: release", command: ["dotime-queue", "release", "--label=shop: release", "--dry-run"],
+        cwd: started.structuredContent.cwd, dryRun: true,
+    });
+    const request = requestOf(box, id);
+    assert.deepEqual([request.queueArgs, request.kind, request.dryRun], [["release", "--label=shop: release", "--dry-run"], "release", true]);
+    const done = await jobUntil(server, id);
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [0, "dry-run", true]);
+    assert.match(info.tail, /^release: dry run, nothing is run; repository \S+shop, commit [0-9a-f]{8}, tree clean$/m);
+    assert.match(info.tail, /^release: \d+\. deploy: run limit \d+ min; command /m);
+    assert.match(done.content[0].text, /, exit 0, outcome dry-run\n/);
+    assert.equal(liveCommit(box), null, "nothing was deployed");
+    await server.close();
+});
+
+test("queue_release: a dirty tree is refused, exit 5, outcome refused, and nothing is deployed", async () => {
+    const box = releaseSandbox();
+    writeFileSync(join(box.repo, "notes.txt"), "not committed\n");
+    const server = startServer(box);
+    const { id } = await releaseJob(server, box, { label: "shop: ship", maxWait: 5 });
+    assert.deepEqual(requestOf(box, id).queueArgs, ["release", "--label=shop: ship", "--max-wait=5"]);
+    const done = await jobUntil(server, id);
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [5, "refused", false]);
+    assert.match(info.tail, /release: refused: exit 5; the working tree has uncommitted changes; .*nothing was deployed/);
+    assert.match(done.content[0].text, /, exit 5, outcome refused\n/);
+    assert.equal(liveCommit(box), null);
+    await server.close();
+});
+
+test("queue_release: a release that deploys and verifies is released, exit 0, and the tasks extension gets it as a task", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const { id, started } = await releaseJob(server, box, {}, TASKS_META);
+    assert.equal(started.resultType, "task", JSON.stringify(started));
+    const done = await taskUntil(server, id);
+    assert.deepEqual([done.status, done.result.isError, done.statusMessage], ["completed", false, "finished, exit 0, outcome released"]);
+    const info = done.result.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.label], [0, "released", true, "shop: release"]);
+    assert.match(info.tail, /release: released: commit [0-9a-f]{8} is live, verified on try 1/);
+    assert.equal(liveCommit(box), head);
+    const rows = journalOf(box);
+    assert.deepEqual(rows.map((r) => [r.label, r.kind]), [["shop: release security", "security"], ["shop: release", "release"]]);
+    await server.close();
+});
+
+test("queue_release: a waiting release leaves the line by its job id, and nothing is deployed", async () => {
+    const box = releaseSandbox({ slots: 1 });
+    const server = startServer(box);
+    const holder = await runJob(server, box, { label: "shop: build site", command: nodeCommand(FOREVER) });
+    await jobUntil(server, holder, (info) => info.state === "running");
+    const { id } = await releaseJob(server, box, {});
+    await jobUntil(server, id, (info) => info.state === "waiting");
+    const left = await server.call("queue_cancel", { jobId: id });
+    assert.equal(left.isError, false, left.content[0].text);
+    assert.deepEqual([left.structuredContent.cancelled, left.structuredContent.jobId, left.structuredContent.was], [true, id, "waiting in line"]);
+    const info = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [5, "refused", false]);
+    assert.match(info.tail, /nothing was deployed/);
+    assert.equal(liveCommit(box), null);
+    await server.call("queue_cancel", { jobId: holder });
+    await jobUntil(server, holder);
+    await server.close();
+});
+
+test("queue_release: bad input is refused before anything starts, and no command can be passed", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const plain = tempDir("mcp-release-plain");
+    const refusals = [
+        [{}, /^invalid arguments for queue_release: cwd is required$/],
+        [{ cwd: "shop" }, /^invalid arguments for queue_release: cwd must be an absolute path, got "shop"$/],
+        [{ cwd: box.repo, command: ["sh", "-c", "true"] }, /^invalid arguments for queue_release: unknown argument "command"$/],
+        [{ cwd: box.repo, dryRun: "yes" }, /dryRun must be a boolean/],
+        [{ cwd: box.repo, maxWait: -1 }, /maxWait must be at least 0/],
+        [{ cwd: box.repo, label: "no colon here" }, /label must look like "<project>: <task>"/],
+        [{ cwd: plain }, /^invalid arguments for queue_release: this folder is not in a git repository/],
+    ];
+    for (const [args, expected] of refusals) {
+        const out = await server.call("queue_release", args);
+        assert.equal(out.isError, true, JSON.stringify(args));
+        assert.match(out.content[0].text, expected, JSON.stringify(args));
+    }
+    assert.deepEqual(jobFilesOf(box), [], "nothing was started");
     await server.close();
 });
 
