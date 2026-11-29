@@ -7,14 +7,16 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { cleanEnv, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
 
 isolateProcess("release-home");
-const { DEFAULTS, loadSettings } = await import("./settings.mjs");
+const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
 const { gitState, repoKey } = await import("./git.mjs");
 const { cmdString, findStamp } = await import("./journal.mjs");
-const { planJob } = await import("./run.mjs");
+const { planJob, runCommand } = await import("./run.mjs");
+const { runDeps } = await import("./cli.mjs");
 const { REDACTED, redactArgs, redactedCommand } = await import("./redact.mjs");
 const {
     cmdRelease, committedReleaseConfig, dropReleaseLock, holderWords, parseReleaseConfig,
@@ -449,6 +451,30 @@ test("release: happy path through the queue; the token is in no printed line, re
         assert.equal(text.includes(token), false);
     }
     assert.ok(calls(box.live).includes("check --auth=" + token), "the check itself got the real value");
+});
+
+test("release: the release job finds its own release even when its process group reaches the slot late: not refused", async () => {
+    const box = sandbox(), home = { DOTIME_HOME: box.home }, said = [], say = (text) => said.push(text);
+    const ctx = { settings: loadSettings(home), files: paths(home), tz: "UTC", jobEnv: box.env };
+    // The release job is started, and then this process stands still for a moment before the job's process group is
+    // noted in its slot, as a busy computer can hold a release between the two.
+    const lateSpawn = (program, args, options) => {
+        const child = track(spawn(program, args, { ...options, stdio: ["ignore", "ignore", "pipe", "pipe"] }), { group: true });
+        child.stderr.on("data", (text) => said.push(String(text)));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+        return child;
+    };
+    const deps = { ...runDeps(ctx), spawn: lateSpawn, say, signals: new EventEmitter() };
+    const code = await cmdRelease([], ctx, {
+        say, print: say, cwd: () => box.repo, gitState, repoTop: () => box.top, now: Date.now, notify: () => {},
+        run: (args, more) => runCommand(args, more, deps), wouldSkip: () => ({ skip: false }),
+    });
+    assert.equal(code, 0, said.join("\n"));
+    assert.equal(current(box.live), head(box));
+    assert.deepEqual(releaseLog(box).map((r) => `${r.event} ${r.outcome ?? ""}`.trim()), ["started", "end released"]);
+    assert.deepEqual(journal(box).map((r) => [r.label, r.outcome, r.exit, r.nested ?? false]), [
+        ["shop: tests", "ran", 0, true], ["shop: release security", "ran", 0, true], ["shop: release", "ran", 0, false],
+    ]);
 });
 
 test("release: a dirty tree is refused before anything is queued, and a missing gitleaks (security exit 4) is refused", async () => {

@@ -756,6 +756,32 @@ test("run: a signal while a nested run waits for a place ends it with 130 and le
     assert.deepEqual([nestedNotes(box), places(box), readdirSync(join(box.home, "line")), d.signals.eventNames()], [[], [blocker.split("/").at(-1)], [], []]);
 });
 
+// ---- a `run` that stands still between starting the job and noting the job's process group in its slot ----
+
+/** A spawn that starts the job and then holds this process still for ms before it hands the child back, as a busy
+ *  computer can hold a `run` between the two. */
+const lateSpawn = (spawnJob, ms = 300) => (...args) => {
+    const child = spawnJob(...args);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    return child;
+};
+
+test("run: a run of the queue inside a job is nested in it even when the job's process group reaches its slot late", async () => {
+    const box = sandbox({ slots: 1 }), d = makeDeps(box);
+    // The inner run is the real command, which reads its settings from the state folder: one slot, held by its parent.
+    writeFileSync(join(box.home, "config.json"), JSON.stringify({ slots: 1, maxSlots: 1, pollMs: 60 }));
+    d.deps.spawn = lateSpawn(d.deps.spawn);
+    const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+    const inner = [NODE, cli, "run", "--label", "docs-site: unit tests", "--max-wait", "0.01", "--", NODE, "-e", "process.exit(0)"];
+    const ctx = { ...box.ctx, runIn: box.work, jobEnv: { DOTIME_HOME: box.home } };
+    const exit = await runCommand(["run", "--label", "docs-site: test suite", "--", ...inner], ctx, d.deps);
+    assert.deepEqual(journal(box).map((line) => [line.label, line.outcome, line.exit, line.nested ?? false]), [
+        ["docs-site: unit tests", "ran", 0, true], ["docs-site: test suite", "ran", 0, false],
+    ], "a run that did not find its parent's slot waits for the one slot and gives up with exit 75");
+    assert.equal(exit, 0);
+    assert.deepEqual([slots(box), nestedNotes(box), d.signals.eventNames()], [[], [], []]);
+});
+
 // ---- runCommand, with a made-up reading or a clock moved by hand ----
 
 test("run: when the wait limit runs out, exit 75 names each health reading that kept the gate shut", async () => {
