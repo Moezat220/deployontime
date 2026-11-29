@@ -1,6 +1,6 @@
 // The release log: $DOTIME_HOME/releases.jsonl, one JSON line per event of a release. A release that got as far as
 // deploying writes a `started` line before the deploy and an `end` line once it knows how it ended; a release refused
-// before that writes only its `end` line. Lines of one release share its id. A repository is named by `repo`, the
+// before that writes only its `end` line, which then also names the previous release (`previous`). Lines of one release share its id. A repository is named by `repo`, the
 // real path of its common git folder (repoKey in git.mjs), so the main worktree and every linked worktree of it share
 // one history and one previous release; `top` keeps the top folder the release ran in, for people to read. A
 // `started` line with no `end` line, such as one left by a release whose process died during the deploy, reads as
@@ -38,6 +38,8 @@ export function releasesOf(rows, repo) {
             entry.commit ??= row.commit;
             entry.project ??= row.project;
             entry.top ??= row.top;
+            // A refusal has no started line; its end line names the previous release instead. An old one does not.
+            if (entry.previous == null && typeof row.previous === "string") entry.previous = row.previous;
             entry.endedAt = row.at;
             entry.outcome = OUTCOMES.includes(row.outcome) && row.outcome !== "unknown" ? row.outcome : "unknown";
             entry.reason = row.reason ?? null;

@@ -516,6 +516,28 @@ test("release: a review that exits 1 or 4 refuses the release with exit 5; the b
     }
 });
 
+test("releases: a release refused at the review names the release that is live as its previous one", async () => {
+    const box = releaseBox({ write: {} });
+    assert.equal((await cli(box, ["release"]).done).code, 0);
+    const first = head(box);
+    newCommit(box, "next\n");
+    setPlan(box, { write: { verdict: "fail" } });
+    const refused = await cli(box, ["release"]).done;
+    assert.equal(refused.code, 5, refused.stderr);
+    const end = releaseLog(box).at(-1);
+    assert.deepEqual([end.event, end.outcome, end.previous], ["end", "refused", first]);
+    // A refusal before the job is queued, here of a dirty tree, names it too.
+    writeFileSync(join(box.repo, "notes.txt"), "changed\n");
+    assert.equal((await cli(box, ["release"]).done).code, 5);
+    assert.equal(releaseLog(box).at(-1).previous, first);
+    const list = await cli(box, ["releases"]).done;
+    assert.equal(list.code, 0, list.stderr);
+    const short = first.slice(0, 8);
+    assert.match(list.stdout, new RegExp(`^refused: commit [0-9a-f]{8}, previous ${short}, .*review found a problem \\(exit 1\\)`, "m"));
+    assert.match(list.stdout, new RegExp(`^refused: commit [0-9a-f]{8}, previous ${short}, .*uncommitted changes`, "m"));
+    assert.match(list.stdout, /^released: commit [0-9a-f]{8}, previous none/m);
+});
+
 test("release --dry-run shows the review step and whether it would be skipped; an unknown field under review exits 2", async () => {
     const box = releaseBox({ write: {} }, { failOn: "medium" });
     const first = await cli(box, ["release", "--dry-run"]).done;

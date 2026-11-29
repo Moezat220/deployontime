@@ -1061,7 +1061,9 @@ dotime-queue releases [--cwd <dir>] [--limit <n>]
 
 Lists the releases of the repository (`--cwd`, else the current folder), newest first, at most `--limit` of them
 (default 20), from the release log: the outcome, the commit, the previous release, the time, the checks and the
-reason. Exits 0, or 2 for bad words or a folder outside git.
+reason. Exits 0, or 2 for bad words or a folder outside git. The previous release of a refused release is the one that
+was live when it was refused, also when the refusal came before the deploy; an `end` line written before this version
+has none, and shows `previous none`.
 
 ```
 releases: /home/you/shop, 3 of 3, newest first
@@ -2015,7 +2017,7 @@ modes, and only the private state folder around them keeps other users out.
 | `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. While what a cut-off run left in its group is stopped, a `.group` note under the run's claim name keeps when TERM and KILL were sent. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
 | `review/` | Per [`review`](#review) that runs now, two folders with mode 700, named for the pid of its `review` process: `verdict-<pid>-<random>`, where the review command writes its verdict file, and `summary-<pid>-<random>`, which the review job makes only once the command has ended, for the counts of the journal line. Both are removed when the review ends; what a killed `review` process left is removed by the next review once that pid is gone. |
-| `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only), `review` (the verdict and counts, when a review is set) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`. Only ever added to. |
+| `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only), `review` (the verdict and counts, when a review is set) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`, and `previous` when the release process writes it, as for a refusal, which has no `started` line. Only ever added to. |
 | `release-locks/` | One file per repository while a release of it runs, naming the `release` process that holds it, the release job (`job`) and the step it runs (`step`: the pid that leads its process group, its start marks, its name and the name of its program). Remove a file by hand only when no release, deploy or rollback of that repository runs. |
 | `notify.log` | Every notice sent. |
 | `reaper-state.json` | CPU samples between reaper runs. |

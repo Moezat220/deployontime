@@ -216,7 +216,7 @@ async function releaseSteps(plan, deps, setOrphanStop) {
         return deps.log.append({ ...base, event: "end", outcome, reason, ...more, at: iso(deps.now()) });
     };
     const refuse = (reason) => {
-        end("refused", reason);
+        end("refused", reason, { previous: previous?.commit ?? null });
         say(`release: refused: exit ${RELEASE_EXIT.refused}; ${reason}; nothing was deployed`);
         return RELEASE_EXIT.refused;
     };

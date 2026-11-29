@@ -298,6 +298,24 @@ test("release log: a started line with no end line reads unknown, and only a rel
     assert.match(lines[2], /^refused: commit cccccccc, previous none, time unknown, check "shop: tests" exited 1$/);
 });
 
+test("release log: a refusal takes previous from its end line; a started line gives it first; an old end line has none", () => {
+    const repo = "/work/shop", a = "a".repeat(40), b = "b".repeat(40);
+    const rows = [
+        { id: "1", repo, event: "end", outcome: "refused", commit: "c".repeat(40), previous: a, reason: "review found a problem (exit 1)" },
+        { id: "2", repo, event: "started", commit: "d".repeat(40), previous: b },
+        { id: "2", repo, event: "end", outcome: "rolled-back", commit: "d".repeat(40), previous: a },
+        { id: "3", repo, event: "end", outcome: "refused", commit: "e".repeat(40), reason: "an old line" },
+        { id: "4", repo, event: "end", outcome: "refused", commit: "f".repeat(40), previous: null, reason: "a first release" },
+    ];
+    const list = releasesOf(rows, repo);
+    assert.deepEqual(list.map((r) => r.previous ?? null), [a, b, null, null]);
+    const lines = releaseLines(list, { limit: 4, tz: "UTC", repo });
+    assert.deepEqual(lines.slice(1).map((l) => l.split(", ").slice(0, 2).join(", ")), [
+        "refused: commit ffffffff, previous none", "refused: commit eeeeeeee, previous none",
+        "rolled-back: commit dddddddd, previous bbbbbbbb", "refused: commit cccccccc, previous aaaaaaaa",
+    ]);
+});
+
 test("release claim: a second release of the same repository is refused while the first holds it; one whose holder is gone is taken", () => {
     const home = tempDir("release-claim");
     const dirs = { releaseLocks: join(home, "release-locks"), lost: join(home, "lost") };

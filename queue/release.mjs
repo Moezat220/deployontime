@@ -426,7 +426,8 @@ export async function cmdRelease(args, ctx, deps) {
     }
     const id = randomBytes(8).toString("hex");
     const logEnd = (reason, outcome = "refused") => appendRelease({
-        v: 1, event: "end", id, repo: key, top, project, commit: commit.head, outcome, reason, at: new Date(deps.now()).toISOString(),
+        v: 1, event: "end", id, repo: key, top, project, commit: commit.head, previous: previous?.commit ?? null, outcome, reason,
+        at: new Date(deps.now()).toISOString(),
     }, files.releases);
     const refuse = (reason) => {
         logEnd(reason);

@@ -5,6 +5,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **`dotime-queue releases`** shows the previous release of a release that was refused before its deploy (by a
+  check, the security check or the review), as the release that was live then, instead of `previous none`: the `end`
+  line of a refusal now names it. Lines written before keep showing `previous none`.
 - **`dotime-queue cancel`** removes its request when it exits 1, so a run that has not taken its TERM as a cancel
   takes a later TERM as a plain stop again; a running job that did goes on stopping as cancelled. A failed or empty
   reading of the process list no longer reads as the end of the run while it waits, so it can no longer say
