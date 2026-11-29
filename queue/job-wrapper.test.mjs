@@ -7,9 +7,9 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanEnv, ended, FOREVER, isolateProcess, pidIn, tempDir, track, until } from "./testkit.mjs";
+import { cleanEnv, ended, fastClock, FOREVER, isolateProcess, pidIn, tempDir, track, until } from "./testkit.mjs";
 
 const HOME = isolateProcess("job-wrapper");
 const {
@@ -87,6 +87,116 @@ test("wrapper: a command that cannot start is reported on descriptor 3 and ends 
     const code = await new Promise((resolve) => child.on("close", resolve));
     assert.deepEqual([code, stderr], [NO_START_EXIT, ""]);
     assert.equal(JSON.parse(report).startFailed.includes("ENOENT"), true);
+});
+
+// ---- the command starts only once the job's slot names its process group ----
+
+const { GROUP_FILE, GROUP_WAIT_MS, groupNoted, lateGroupText, waitForGroup } = await import("./job-wrapper.mjs");
+
+test("groupNoted: only a file that names the queue process as holder and the job's process group", () => {
+    const noted = (held) => groupNoted("/state/slots/slot-0.json", { queuePid: 5100, pgid: 5101, read: () => held });
+    assert.equal(noted({ pid: 5100, pgid: 5101 }), true);
+    assert.equal(noted({ pid: 5100 }), false, "the group is not noted yet");
+    assert.equal(noted({ pid: 5100, pgid: 5201 }), false, "the group of another job");
+    assert.equal(noted({ pid: 5200, pgid: 5101 }), false, "held by another queue process");
+    assert.equal(noted(null), false, "no file");
+});
+
+/** A clock and a timer for waitForGroup() that move only when it waits; looks counts the times it looked. */
+function groupWait({ notedFrom = Infinity, goneFrom = Infinity, limitMs = 100 } = {}) {
+    let t = 0, looks = 0;
+    const waiting = waitForGroup({
+        noted: () => { looks++; return t >= notedFrom; }, gone: () => t >= goneFrom, limitMs, everyMs: 10,
+        now: () => t, later: (fn, ms) => { t += ms; fn(); },
+    });
+    return waiting.then((how) => ({ how, looks, waited: t }));
+}
+
+test("waitForGroup: noted at the first look without a wait, later after a wait, gone once the queue process is", async () => {
+    assert.deepEqual(await groupWait({ notedFrom: 0 }), { how: "noted", looks: 1, waited: 0 });
+    assert.deepEqual(await groupWait({ notedFrom: 30 }), { how: "noted", looks: 4, waited: 30 });
+    assert.deepEqual(await groupWait({ goneFrom: 20 }), { how: "gone", looks: 3, waited: 20 });
+    assert.deepEqual(await groupWait({ notedFrom: 20, goneFrom: 20 }), { how: "noted", looks: 3, waited: 20 }, "the note wins");
+});
+
+test("waitForGroup: late once the limit has passed, after one more look in which a note still counts", async () => {
+    assert.deepEqual(await groupWait(), { how: "late", looks: 11, waited: 100 });
+    assert.deepEqual(await groupWait({ notedFrom: 100 }), { how: "noted", looks: 11, waited: 100 });
+    assert.equal(GROUP_WAIT_MS, 30_000);
+    assert.equal(lateGroupText(5100, "/state/slots/slot-0.json"),
+        "the queue process 5100 did not note this job's process group in slot-0.json within 30 s, so the command was not started");
+});
+
+/** Starts the wrapper as a queue process would that has not noted the job's process group yet: GROUP_FILE names a
+ *  slot file this process holds, without the group. The command writes what it finds in GROUP_FILE to `ran`.
+ *  note() writes the group into the slot file; closed resolves with { code, signal, report }. */
+function unnoted(nodeArgs = []) {
+    const dir = tempDir("wrapper-group"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran");
+    writeFileSync(slot, JSON.stringify({ pid: process.pid, label: "docs-site: build" }));
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, String(process.env.${GROUP_FILE}))`;
+    const child = track(spawn(process.execPath, [...nodeArgs, WRAPPER, String(process.pid), process.execPath, "-e", script], {
+        env: cleanEnv(HOME, { [GROUP_FILE]: slot }), stdio: ["ignore", "ignore", "pipe", "pipe"],
+    }));
+    let report = "", stderr = "";
+    child.stdio[3].on("data", (text) => { report += text; });
+    child.stderr.on("data", (text) => { stderr += text; });
+    const closed = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, report, stderr })));
+    const note = () => {
+        writeFileSync(`${slot}.part`, JSON.stringify({ pid: process.pid, label: "docs-site: build", pgid: child.pid }));
+        renameSync(`${slot}.part`, slot);
+    };
+    return { child, ran, note, closed };
+}
+/** Time enough for a started wrapper to be up and looking for its note. */
+const WRAPPER_UP_MS = 300;
+
+test("wrapper: the command starts only once the slot names the job's process group, and never finds GROUP_FILE", async () => {
+    const job = unnoted();
+    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    assert.equal(existsSync(job.ran), false, "the command started before its process group was in the slot");
+    job.note();
+    assert.deepEqual(await job.closed, { code: 0, signal: null, report: "", stderr: "" });
+    assert.equal(readFileSync(job.ran, "utf8"), "undefined");
+});
+
+test("wrapper: a TERM while it waits for the note ends it by that signal, and the command never starts", async () => {
+    const job = unnoted();
+    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    job.child.kill("SIGTERM");
+    const end = await Promise.race([job.closed, new Promise((done) => setTimeout(done, 5000, "still waiting"))]);
+    assert.deepEqual(end, { code: null, signal: "SIGTERM", report: "", stderr: "" });
+    job.note();
+    await new Promise((done) => setTimeout(done, 100));
+    assert.equal(existsSync(job.ran), false);
+});
+
+test("wrapper: a note that does not come within the limit is a start failure with its reason, exit 127, and no command", async () => {
+    // The wrapper's clock runs a thousand times as fast, so its 30 seconds pass in a moment.
+    const job = unnoted(fastClock());
+    const end = await job.closed;
+    assert.deepEqual([end.code, end.signal, end.stderr], [NO_START_EXIT, null, ""]);
+    assert.equal(readStartFailure(end.report), lateGroupText(process.pid, "slot-0.json"));
+    assert.equal(existsSync(job.ran), false);
+});
+
+test("wrapper: once the queue process is gone while it waits for the note, it ends without starting the command", async () => {
+    const dir = tempDir("wrapper-group-orphan"), slot = join(dir, "slot-0.json"), ran = join(dir, "ran"), pidFile = join(dir, "wrapper.pid");
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
+    // A stand-in for a queue process that holds the slot, starts the wrapper and never notes its process group.
+    const queue = `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(slot)}, JSON.stringify({ pid: process.pid })); `
+        + `const c = require("node:child_process").spawn(process.execPath, `
+        + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(script)}], `
+        + `{ detached: true, stdio: "ignore", env: { ...process.env, ${GROUP_FILE}: ${JSON.stringify(slot)} } }); `
+        + `fs.writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
+        + `fs.renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); ${FOREVER}`;
+    const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(HOME), stdio: "ignore" }));
+    await until(() => existsSync(pidFile));
+    const wrapperPid = track(pidIn(pidFile), { group: true });
+    await new Promise((done) => setTimeout(done, WRAPPER_UP_MS));
+    assert.equal(ended(wrapperPid), false);
+    standIn.kill("SIGKILL");
+    await until(() => ended(wrapperPid), 5000);
+    assert.equal(existsSync(ran), false);
 });
 
 test("wrapper: once the queue process is gone, a child of the job that started a session of its own is stopped too", async () => {

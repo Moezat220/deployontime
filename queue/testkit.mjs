@@ -163,6 +163,14 @@ export function asPlatform(platform) {
     return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
 }
 
+/** Node options that make performance.now() in a started script run `times` as fast, so a wait it measures on that
+ *  clock ends in a moment. Timers keep their real pace. */
+export function fastClock(times = 1000) {
+    const preload = "const real = performance.now.bind(performance), from = real(); "
+        + `performance.now = () => from + (real() - from) * ${Number(times)};`;
+    return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
+}
+
 /** Keeps a made-up shared health reading with the given live CPU reading in the state folder home, fresh enough that
  *  every waiting job takes it instead of reading this computer. Written under a temporary name and moved into place,
  *  as the queue writes it. Returns a function that stops it. */

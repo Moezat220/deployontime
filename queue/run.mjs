@@ -23,7 +23,7 @@ import {
 import { gitState as readGitState } from "./git.mjs";
 import { RERUN_MARKER, rerunOfEnv } from "./lost.mjs";
 import { healthVerdict } from "./health.mjs";
-import { NO_START_EXIT, readReason, readStartFailure, wrapperEnd } from "./job-wrapper.mjs";
+import { GROUP_FILE, NO_START_EXIT, readReason, readStartFailure, wrapperEnd } from "./job-wrapper.mjs";
 import { failReason } from "./failreason.mjs";
 import { isFailure } from "./reasons.mjs";
 import {
@@ -291,7 +291,9 @@ export async function waitForPlace(job, deps) {
  *  are in place, so the caller can remove the ones it had until then without a moment in which a signal finds none.
  *  The job finds the marker of its slot in JOB_MARKER and in PARENT_MARKER. A nested run passes its note in place of
  *  a slot and the marker of the outermost job's slot as slotMarker, so its job finds that slot in JOB_MARKER and the
- *  note in PARENT_MARKER, and the note gets the job's process group and is removed at the end the same way. With
+ *  note in PARENT_MARKER, and the note gets the job's process group and is removed at the end the same way. The
+ *  wrapper is told that file in GROUP_FILE and starts the command only once the process group is in it, so a run of
+ *  the queue inside the job never reads a slot or note that does not name the group yet. With
  *  job.noSkip (given for --no-skip, and for a job that could not be skipped itself) the job finds "1" in
  *  NO_SKIP_MARKER, so the runs nested in it are never skipped; without it the variable is left out.
  *  deps: { now, spawn, say, after, later, kill, notify, addNotice, gitState, signals }: after(minutes, fn) is the long
@@ -328,6 +330,8 @@ export function runJob(job, slot, deps) {
     const stdio = ["inherit", "inherit", "inherit", "pipe"];
     const env = {
         ...process.env, ...job.extraEnv, [JOB_MARKER]: job.slotMarker ?? markerOf(slot), [PARENT_MARKER]: markerOf(slot),
+        // For the wrapper alone, which waits for the process group noted below before it starts the command.
+        [GROUP_FILE]: slot,
     };
     // Only this job's own --no-skip, or the one it was handed as a nested run, reaches the runs nested in it.
     delete env[NO_SKIP_MARKER];

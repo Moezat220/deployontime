@@ -9,11 +9,11 @@ import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ended, FOREVER, isolateProcess, pidIn, readNotices, savePid, tempDir, track, until, withChild } from "./testkit.mjs";
+import { ended, fastClock, FOREVER, isolateProcess, pidIn, readNotices, savePid, tempDir, track, until, withChild } from "./testkit.mjs";
 
 isolateProcess("run");
 const { EXIT, journalWriter, lowRoomHint, ownJobOf, planJob, realDeps, reasonOf, runCommand, runJob, viaNested, waitForSlot } = await import("./run.mjs");
-const { reasonLine } = await import("./job-wrapper.mjs");
+const { lateGroupText, reasonLine } = await import("./job-wrapper.mjs");
 const { cmdStatus, runDeps } = await import("./cli.mjs");
 const { readHealth } = await import("./health.mjs");
 const { DEFAULTS, paths } = await import("./settings.mjs");
@@ -602,6 +602,24 @@ test("runJob: a command that cannot start ends with 127 and is journalled as cou
     assert.equal(await job.run.result, EXIT.noStart);
     assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["could-not-start", 127]]);
     assert.equal(job.said[0].startsWith("start failed: exit 127, "), true);
+});
+
+test("runJob: a job whose process group never reaches its slot is not started: exit 127, could-not-start, with the reason", async () => {
+    const box = sandbox(), ran = join(box.work, "ran");
+    // The slot file goes away between the start of the job and the note of its process group, so the note fails. The
+    // wrapper's clock runs a thousand times as fast, so its wait for the note ends in a moment.
+    const spawnJob = (program, args, options) => {
+        const child = track(spawn(program, [...fastClock(), ...args], { ...options, stdio: ["ignore", "ignore", "ignore", "pipe"] }), { group: true });
+        rmSync(join(box.home, "slots", "slot-0.json"));
+        return child;
+    };
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`;
+    const job = startJob(box, [NODE, "-e", script], { deps: { spawn: spawnJob } });
+    assert.equal(await job.run.result, EXIT.noStart);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["could-not-start", 127]]);
+    assert.deepEqual(job.said, [`start failed: exit 127, ${lateGroupText(process.pid, "slot-0.json")}`]);
+    assert.equal(existsSync(ran), false, "the command ran without its process group in the slot");
+    assert.deepEqual([job.clock.pending, job.signals.eventNames()], [[], []]);
 });
 
 test("runJob: the job finds the marker of its slot in DOTIME_JOB and DOTIME_PARENT, for a run of the queue inside it", async () => {

@@ -282,8 +282,9 @@ export function releaseSlot(slot, pid) {
 }
 
 /** Merges `fields` into `slot` if `pid` owns it; false otherwise, and false when the write fails. It never throws:
- *  a job calls it after its command has started, and a failed note must not end the job and leave the command
- *  running on its own. */
+ *  a job calls it after its wrapper has started, and a failed note must not end the job and leave the wrapper
+ *  running on its own. A job whose process group never reaches its slot or note this way does not start its command:
+ *  the wrapper waits for the group there, and then gives up (job-wrapper.mjs). */
 export function updateSlot(slot, pid, fields) {
     const current = slot && readJson(slot);
     if (current?.pid !== pid) return false;

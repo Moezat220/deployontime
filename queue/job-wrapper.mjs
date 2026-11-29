@@ -5,9 +5,13 @@
 // started at all, the wrapper says so on file descriptor 3 if the queue opened one, so the queue can tell that apart
 // from a job that ran and exited 127. The job's stdio is the wrapper's own, inherited as it is. After a failure, the
 // wrapper reads back what the job added to the file its stdout or stderr goes to, if it is a file (outputfile.mjs),
-// and sends on file descriptor 3 the class that output points to: never the output itself.
+// and sends on file descriptor 3 the class that output points to: never the output itself. The queue notes the
+// wrapper's process group in the job's slot only after it has started the wrapper, and a run of the queue inside the
+// job is taken as nested only once that note is there. So the wrapper starts the command only when the file the queue
+// names in GROUP_FILE holds the note, and waits for it, for a limited time, when it comes late.
 import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants as osConstants } from "node:os";
 import { isMainModule, loadSettings } from "./settings.mjs";
@@ -17,6 +21,7 @@ import { parseElapsed } from "./ps.mjs";
 import { startMarks } from "./linux.mjs";
 import { textReason } from "./failreason.mjs";
 import { outputSinks, readOutput, sourceOf } from "./outputfile.mjs";
+import { readJson } from "./files.mjs";
 
 const FORWARDED = ["SIGINT", "SIGTERM", "SIGHUP"];
 export const NO_START_EXIT = 127;
@@ -60,6 +65,48 @@ export function killRemembered(remembered, { same = sameProcess, kill = (pid, si
     }
     return sent;
 }
+
+/** The environment variable in which the queue names, for the wrapper alone, the slot file or nested note that must
+ *  hold the job's process group before the command starts. The wrapper takes it out of its environment, so the
+ *  command never finds it. Without it the command starts at once, as under a queue process that does not set it. */
+export const GROUP_FILE = "DOTIME_GROUP_FILE";
+/** How long the wrapper waits for that note before it gives up without starting the command. The queue writes it
+ *  right after it starts the wrapper, so only a queue process that stands still makes the wrapper wait at all. Thirty
+ *  seconds is far longer than a busy computer holds a process, and short enough that a note that will never come,
+ *  because the file is gone or cannot be written, is reported while someone still watches the job. */
+export const GROUP_WAIT_MS = 30_000;
+const GROUP_LOOK_MS = 10;
+
+/** True once file names queuePid as its holder and pgid as the process group of that holder's job. */
+export function groupNoted(file, { queuePid, pgid, read = readJson }) {
+    const held = read(file);
+    return held?.pid === queuePid && held?.pgid === pgid;
+}
+
+/** Resolves with "noted" once noted() is true, with "gone" once gone() is, and with "late" when limitMs have passed
+ *  with neither. The first look is made at once, with no wait before it, and one more look is made after the limit
+ *  has passed, so a note that came in the last moment still counts. now: a clock in ms that a change of the wall
+ *  clock does not move; later(fn, ms): a timer. */
+export function waitForGroup({
+    noted, gone, limitMs = GROUP_WAIT_MS, everyMs = GROUP_LOOK_MS, now = () => performance.now(), later = setTimeout,
+}) {
+    const from = now();
+    return new Promise((resolve) => {
+        const look = () => {
+            const late = now() - from >= limitMs;
+            if (noted()) resolve("noted");
+            else if (gone()) resolve("gone");
+            else if (late) resolve("late");
+            else later(look, everyMs);
+        };
+        look();
+    });
+}
+
+/** What the wrapper says when the note did not come in time. */
+export const lateGroupText = (queuePid, file, limitMs = GROUP_WAIT_MS) =>
+    `the queue process ${queuePid} did not note this job's process group in ${basename(file)} within ${limitMs / 1000} s, `
+    + "so the command was not started";
 
 /** The line the wrapper sends on file descriptor 3 when the command cannot be started. */
 export const startFailureLine = (message) => `${JSON.stringify({ startFailed: message })}\n`;
@@ -132,7 +179,7 @@ export function wrapperEnd(child, report, drainMs = REPORT_DRAIN_MS) {
     });
 }
 
-function main() {
+async function main() {
     const queuePid = Number(process.argv[2]), [program, ...args] = process.argv.slice(3);
     // The queue process has already reported any setting that does not fit.
     const { orphanCheckMs, killGraceMs } = loadSettings(process.env, { warn: () => {} }).limits;
@@ -155,6 +202,41 @@ function main() {
 
     // With default handlers the wrapper would die before the job and lose its exit status.
     for (const signal of FORWARDED) process.on(signal, ignore);
+    // Ends the wrapper without the command: the reason goes to the queue, or to stderr when there is no report pipe.
+    const noStart = (message) => {
+        try {
+            writeSync(3, startFailureLine(message));
+        } catch {
+            process.stderr.write(`dotime-queue: start failed: exit ${NO_START_EXIT}, ${message}\n`);
+        }
+        process.exit(NO_START_EXIT);
+    };
+    // Ends the wrapper as a plan of exitPlan() says.
+    const leave = (plan) => {
+        if (!plan.reraise) process.exit(plan.exit);
+        for (const name of FORWARDED) process.off(name, ignore);
+        process.kill(process.pid, plan.reraise);
+        setTimeout(() => process.exit(plan.orExit), 1000);
+    };
+
+    const groupFile = process.env[GROUP_FILE];
+    delete process.env[GROUP_FILE];
+    if (groupFile) {
+        // While there is no command yet, a signal that would have reached it ends the wrapper by that signal, so a
+        // job the queue stops in this moment never starts.
+        const stops = FORWARDED.map((signal) => [signal, () => { dropStops(); leave(exitPlan({ signal })); }]);
+        const dropStops = () => { for (const [signal, stop] of stops) process.off(signal, stop); };
+        for (const [signal, stop] of stops) process.on(signal, stop);
+        // The wrapper leads the job's process group, so the group has the wrapper's own pid.
+        const how = await waitForGroup({
+            noted: () => groupNoted(groupFile, { queuePid, pgid: process.pid }),
+            gone: () => queueGone({ ppid: process.ppid, queuePid }),
+        });
+        // Nothing was started, so there is nothing to stop once the queue process is gone.
+        if (how === "gone") process.exit(NO_START_EXIT);
+        if (how === "late") noStart(lateGroupText(queuePid, groupFile));
+        dropStops();
+    }
     // Noted before the job writes anything: what it wrote before is never read.
     const sinks = outputSinks();
     const job = spawn(program, args, { stdio: "inherit" });
@@ -176,22 +258,11 @@ function main() {
     }, orphanCheckMs);
     watch.unref();
 
-    job.on("error", (e) => {
-        try {
-            writeSync(3, startFailureLine(e.message));
-        } catch {
-            process.stderr.write(`dotime-queue: start failed: exit ${NO_START_EXIT}, ${e.message}\n`);
-        }
-        process.exit(NO_START_EXIT);
-    });
+    job.on("error", (e) => noStart(e.message));
     const end = (code, signal) => {
         const sent = failureReport({ code, signal }, sinks);
         if (sent) try { writeSync(3, reasonLine(sent)); } catch { /* no report pipe: the queue records unknown */ }
-        const plan = exitPlan({ code, signal });
-        if (!plan.reraise) process.exit(plan.exit);
-        for (const name of FORWARDED) process.off(name, ignore);
-        process.kill(process.pid, plan.reraise);
-        setTimeout(() => process.exit(plan.orExit), 1000);
+        leave(exitPlan({ code, signal }));
     };
     // An orphaned job ends only once the KILL step after the grace has run, which also ends the wrapper's own group.
     job.on("exit", (code, signal) => {
@@ -200,4 +271,4 @@ function main() {
     });
 }
 
-if (isMainModule(import.meta.url)) main();
+if (isMainModule(import.meta.url)) await main();

@@ -187,7 +187,9 @@ Details:
 - A command that cannot be started at all, for example a misspelled program name, makes `run` print a
   `start failed:` line and exit 127. It is journalled as `could-not-start`, which counts neither as a failure nor
   towards [Repeated failures](#repeated-failures). A command that starts and then exits 127 by itself, such as a
-  shell script that calls a missing program, is an ordinary failed run.
+  shell script that calls a missing program, is an ordinary failed run. The same line and exit come when the job's
+  process group has not reached its slot 30 seconds after `run` started the job: the command starts only once it is
+  there, so a `run` inside the job always finds the job it is nested in.
 - `run` ends when the job's main process ends. A process the job started in the background and left running does
   not keep `run` waiting.
 
@@ -1767,6 +1769,7 @@ Environment variables:
 | `DOTIME_NOTIFY_CMD` | not set | Shell command that receives each notice. |
 | `DOTIME_JOB` | set by `run` | Given to each job; names the slot of the outermost job, also inside nested runs. Not a setting: see nested runs under [`run`](#run). |
 | `DOTIME_PARENT` | set by `run` | Given to each job; names its direct parent: the slot it holds, or for the job of a nested run that run itself. Not a setting: see nested runs under [`run`](#run). |
+| `DOTIME_GROUP_FILE` | set by `run` | Given to the wrapper that starts a job's command: the slot or nested-run file that must name the job's process group before the command starts. Not handed on to the job's own command. Not a setting. |
 | `DOTIME_SCHEDULED` | set by `schedule tick` | Given to each run the tick starts: the id of its job, which `run` puts in `scheduled` in the journal line. Not handed on to the job's own command. Not a setting. |
 | `DOTIME_NO_SKIP` | set by `run` | `1` in a job started with `--no-skip`, in a job that could not be skipped itself (such as a build), and in any job nested in either; the runs nested in it are then never skipped. Not a setting: see **Checks that already passed** under [`run`](#run). |
 
@@ -1905,7 +1908,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `cancel.mjs` | The `cancel` command, which the MCP tool `queue_cancel` shares: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |
 | `integrate.mjs` | The `integrate`, `discard` and `worktrees` commands. | library | Runs `git` that merges in a temporary worktree, fast-forwards your branch, removes worktrees and branches; removes `worktrees/` files. |
-| `job-wrapper.mjs` | Starts the job in a process group of its own and ends the way the job ended; after a failure, sends its reason class. | entry point | Starts the job, signals its own process group, writes to file descriptor 3. |
+| `job-wrapper.mjs` | Starts the job in a process group of its own, once the job's slot names that group, and ends the way the job ended; after a failure, sends its reason class. | entry point | Reads the job's slot file, starts the job, signals its own process group, writes to file descriptor 3. |
 | `release.mjs` | The `release` and `releases` commands: their words, `dotime.release.json` as the commit holds it, the claim of one release per repository and who holds it, the run limit of the release job, `--dry-run`, and the exit code once the job has ended. | library | Reads `dotime.release.json`; runs `git` through `git.mjs`; writes and removes `release-locks/` files; appends to `releases.jsonl`; sends the outcome-unknown notice. |
 | `release-job.mjs` | The job of `release`: the checks, security and build as nested runs, then the deploy, verify and rollback run directly, each under a run limit; the end line and notice when its `release` process has died, with the running step left to finish. | entry point | Starts the deploy, verify and rollback in process groups of their own and signals them; writes its pid and the step's group into its `release-locks/` file; appends to `releases.jsonl`; sends the not-restored and outcome-unknown notices. |
 | `step-relay.mjs` | The go-between of each direct release step: copies its stdout and stderr to the job's, and to the same regular file or `/dev/null` once the `release` process is gone or a write fails, letting go of the pipe, so a step left to finish never dies of a broken pipe and never keeps the caller's pipe open. | entry point | Starts the step with pipes in the group it leads; watches the `release` process; closes descriptors 1 and 2 and opens `/dev/null` in their place; re-raises the step's signal on itself. |
