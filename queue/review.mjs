@@ -255,9 +255,10 @@ export async function cmdReview(args, ctx, deps) {
             return fields;
         };
         const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit };
-        // runIn: the job starts at the top folder, not in the folder this process happens to be in. redact: a command
-        // with a hidden value is never skipped, as for a step of a release.
-        const exit = await deps.run(runArgs, { ...ctx, cwd: top, runIn: top, redact: true, ownKind: REVIEW_KIND, jobEnv, endFields });
+        // cwd: the job starts at the top folder, not in the folder this process happens to be in, since run starts a
+        // job in the folder it is handed. redact: a command with a hidden value is never skipped, as for a step of a
+        // release.
+        const exit = await deps.run(runArgs, { ...ctx, cwd: top, redact: true, ownKind: REVIEW_KIND, jobEnv, endFields });
         if (untrusted) {
             deps.say(`review: not checked: exit ${REVIEW_EXIT.notChecked}; ${untrusted}`);
             return REVIEW_EXIT.notChecked;
