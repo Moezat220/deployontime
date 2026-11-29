@@ -860,9 +860,9 @@ skipped on its pass stamp has `skipped: true` and `stamp`, and no `review`. A pa
 the journal line of the job's own queue process. The tool keeps the commit on HEAD when it is called, which `failOn` is
 checked against: a job whose journal line ran on, or whose review names, another commit, because HEAD moved in
 between, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false. A job that waited in line while
-HEAD moved is not checked anyway (exit 4): the review job compares HEAD with the commit `review` read. The finding lines in its output are untrusted text written by the
-review command. A lost review job says what a lost check says and is never started again, whatever its stored request
-holds: it changed nothing live, so call the tool again.
+HEAD moved is not checked anyway (exit 4): the review job compares HEAD with the commit `review` read. The finding
+lines in its output are untrusted text written by the review command. A lost review job says what a lost check says
+and is never started again, whatever its stored request holds: it changed nothing live, so call the tool again.
 
 `queue_passed` answers whether the commit is reviewed, by the rules of [`passed`](#passed) above, when it is given
 `match` `review` and `kind` `review`. Its input `kind` keeps only the runs of that kind, and only a stamp whose `kind`
