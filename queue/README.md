@@ -1359,6 +1359,9 @@ until they are committed. Without the name and e-mail a second line gives the st
 dotime-queue: to integrate it: 1. git -C <top folder> config user.name "<name>" and git -C <top folder> config user.email "<e-mail>"; 2. commit the change in <worktree> on branch <branch>; 3. dotime-queue integrate <id> -- <check>
 ```
 
+The top folder in the two `git` commands is written as one word of a POSIX shell: in single quotes when it holds a
+space, a quote or another character a shell would act on, so the commands work when pasted.
+
 After a failure, a timeout or a stop, the worktree is kept as it is, nothing is committed, and the line is
 `dotime-queue: kept <folder> on branch <branch> for a look; remove it with: dotime-queue discard <id>`. The journal
 line of an isolated run adds `isolate`: `{ id, branch, worktree, base, baseBranch }`, where `baseBranch` is null on a
