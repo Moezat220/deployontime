@@ -35,6 +35,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   ran on that one's files and commit, the secrets check read that one's history, and the release could pass and
   deploy a commit none of them had seen, with a pass stamp that named it; from a folder below the top folder a
   relative command was not found. Every step of a release now starts at the top folder of the released repository.
+  A pass stamp that such a release wrote before this fix reads like any other, so a test or lint check of that same
+  commit can still be skipped on it; it no longer counts once the code changes.
 
 ## 0.4.2
 
