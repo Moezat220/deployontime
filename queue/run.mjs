@@ -13,6 +13,7 @@ import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseRunArgs, USAGE, USAGE_EXIT } from "./args.mjs";
 import { minutesSince } from "./clock.mjs";
+import { CANCEL_EXIT, cancelAsked, dropCancel } from "./cancel.mjs";
 import { failStop } from "./failstop.mjs";
 import { fingerprint } from "./fingerprint.mjs";
 import { flakyNoteFor } from "./flaky.mjs";
@@ -40,14 +41,16 @@ import { killTree, signalGroup, stopLeftGroup } from "./proctree.mjs";
 import { folderProject, jobProject } from "./project.mjs";
 import { commandHash, commandKey, hasSecret, printable, redactedCommand } from "./redact.mjs";
 import { capacityOf } from "./settings.mjs";
-import { addNested, enqueue, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
+import { addNested, enqueue, OWNER, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
 import { afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
 import { DAY, HOUR, MINUTE } from "./units.mjs";
 import { SCHEDULED_MARKER } from "./tick.mjs";
 import { finishIsolate, journalFacts, makeWorktree, prepareIsolate } from "./worktree.mjs";
 
 /** The exit codes of dotime-queue itself; a job that ran passes its own code on. */
-export const EXIT = { usage: USAGE_EXIT, refused: 3, gaveUp: 75, timedOut: 124, noStart: NO_START_EXIT, left: 130 };
+export const EXIT = {
+    usage: USAGE_EXIT, refused: 3, cancelled: CANCEL_EXIT, gaveUp: 75, timedOut: 124, noStart: NO_START_EXIT, left: 130,
+};
 const REPEAT_WAIT_LINE_MS = MINUTE;
 const WRAPPER = fileURLToPath(new URL("./job-wrapper.mjs", import.meta.url));
 // The queue's own jobs of the kinds whose failures never stop the next run: the scan of `dotime-queue security` and
@@ -295,7 +298,10 @@ export async function waitForPlace(job, deps) {
  *  timer, later(ms, fn) a short one, each returning a function that cancels it, kill(pid, signal) sends a signal,
  *  addNotice(key, entry, file) stores a notice, gitState(cwd) reads the commit, and signals is the process whose INT,
  *  TERM, HUP and exit events are watched. Every handler and timer it adds is removed at the end. A run limit whose last
- *  KILL is refused is reported, and journalled with stopFailed, as a stop that failed. job.extraEnv, when given, is
+ *  KILL is refused is reported, and journalled with stopFailed, as a stop that failed. A TERM that comes with a request
+ *  of `dotime-queue cancel` (job.cancelAsked() gives its time) is not passed on: the job is stopped the way the run limit
+ *  stops it, TERM, KILL after the grace and the same backstop, and journalled as cancelled with exit 8; whichever of
+ *  the two stops comes first decides. job.extraEnv, when given, is
  *  added to the job's environment, and job.endFields({ exit, outcome }), when given, gives fields for the journal line
  *  of a job that ran and ended, which win over the reason worked out here. */
 export function runJob(job, slot, deps) {
@@ -340,10 +346,19 @@ export function runJob(job, slot, deps) {
         try { child.kill(signal); } catch { /* already gone */ }
     };
 
+    // Why the queue stops the job: "timed-out" at the run limit, "cancelled" for dotime-queue cancel; null until then.
+    let stopping = null;
+    let cancelledAt = null;
     // INT, TERM and HUP go on to the job; the first one received is kept for the journal.
     let received = null;
     let receivedAt = null;
     const forwarders = FORWARD_SIGNALS.map((signal) => [signal, () => {
+        const cancelAt = signal === "SIGTERM" ? job.cancelAsked?.() ?? null : null;
+        if (cancelAt !== null) {
+            if (!stopping) cancelledAt = cancelAt;
+            stopJob("cancelled");
+            return;
+        }
         if (!received) {
             received = signal;
             receivedAt = deps.now();
@@ -355,7 +370,6 @@ export function runJob(job, slot, deps) {
     signals.on("exit", onExit);
     job.handOver?.();
 
-    let pastLimit = false;
     let longRunAt = null;
     let warnedAt = null;
     let ended = false;
@@ -393,14 +407,34 @@ export function runJob(job, slot, deps) {
             + `${job.kind} (--kind <name> overrides it), and --max-run <min> sets the limit directly`);
         end(EXIT.timedOut);
     };
-    after(limit.killMin, () => {
-        pastLimit = true;
-        say(`run limit: stopping "${label}", KILL follows TERM after ${killGraceMs / 1000} s; ran ${limit.killMin} min `
-            + `against a limit of ${limit.limitMin} min, set by ${limit.basis}`);
+    // A cancel ends the same way, with its own outcome and line, and no failure reason: it is no failure of the code.
+    const endCancelled = () => {
+        if (ended) return;
+        const refused = killJob("SIGKILL").refused;
+        const why = refused.length ? `KILL refused for ${refused.join(", ")}` : null;
+        journal.finish("cancelled", EXIT.cancelled, {
+            ...stamps(), cancelledAt: new Date(cancelledAt).toISOString(), ...(why ? { stopFailed: why } : {}),
+        });
+        const ran = `${minutesSince(startedAt, deps.now())} min run`;
+        say(`cancelled: exit ${EXIT.cancelled}, ${why ? `stop failed after ${ran}, ${why}` : `stopped after ${ran}`}, `
+            + "as dotime-queue cancel asked; journalled as cancelled and not as failed");
+        end(EXIT.cancelled);
+    };
+    const endStopped = () => (stopping === "cancelled" ? endCancelled() : endTimedOut());
+    // The one stop of the queue, for the run limit and for a cancel: TERM to the job, KILL after the grace, and a
+    // backstop for a wrapper that never exits. A second stop asked while one is under way changes nothing.
+    const stopJob = (why) => {
+        if (stopping || ended) return;
+        stopping = why;
         killJob("SIGTERM");
         later(killGraceMs, () => killJob("SIGKILL"));
-        // Backstop for a wrapper that never exits.
-        later(Math.min(killGraceMs + 5000, MAX_TIMER_MS), endTimedOut);
+        later(Math.min(killGraceMs + 5000, MAX_TIMER_MS), endStopped);
+    };
+    after(limit.killMin, () => {
+        if (stopping) return;
+        say(`run limit: stopping "${label}", KILL follows TERM after ${killGraceMs / 1000} s; ran ${limit.killMin} min `
+            + `against a limit of ${limit.limitMin} min, set by ${limit.basis}`);
+        stopJob("timed-out");
     });
     if (job.priority) {
         after(limit.limitMin, () => {
@@ -425,13 +459,13 @@ export function runJob(job, slot, deps) {
         });
     }
     wrapperEnd(child, child.stdio[3]).then(async ({ code, signal, report }) => {
-        if (pastLimit) return endTimedOut();
+        if (stopping) return endStopped();
         // A wrapper that ended by a signal, as one killed with KILL, can leave the job's command running in the group
         // with nothing to stop it: what is left there is stopped before the slot is freed, so it never runs on outside
         // the slots and the run limit. A job that exited by itself may leave a process on purpose, such as a dev
         // server, or nested runs that go on alone once their parent ended; those are left alone.
         const left = signal ? await stopLeftGroup(child.pid, { graceMs: killGraceMs, sleep: deps.sleep ?? sleepFor, kill: deps.kill }) : null;
-        if (pastLimit) return endTimedOut();
+        if (stopping) return endStopped();
         if (ended) return;
         if (left) say(leftText(left, label, killGraceMs));
         const leftInGroup = left ? { leftInGroup: left } : {};
@@ -701,6 +735,8 @@ export async function runCommand(args, ctx, deps) {
     const watch = watchLeave(signals, deps.sleep);
     const job = {
         pid, label, project, cwd, cmd, priority, kind, limit, settings, files, tz, journal, maxWait, handOver: watch.drop,
+        // A request of dotime-queue cancel is for this process only when it names its pid and start.
+        cancelAsked: () => cancelAsked({ ...OWNER, pid }, files),
         // Nothing nested in a job that could not be skipped itself, such as a build, is ever skipped: the job may
         // need what its steps make.
         noSkip: noSkip || !canSkip(skipCheck),
@@ -747,6 +783,7 @@ export async function runCommand(args, ctx, deps) {
         return exit;
     } finally {
         watch.drop();
+        dropCancel({ ...OWNER, pid }, files);
     }
 }
 
@@ -797,9 +834,19 @@ function watchLeave(signals, sleep) {
 }
 
 /** Journals a wait that ended without a slot or place, and gives its exit code: 130 for a signal, 75 for the wait
- *  limit. Gives null when the wait ended with a slot or place and no signal is pending. */
-function endOfWait(waited, journal, leaving) {
+ *  limit, 8 for a TERM that came with a request of `dotime-queue cancel`, which says so through say(). Gives null when
+ *  the wait ended with a slot or place and no signal is pending. job: { label, waitFrom?, cancelAsked }; where: what
+ *  the job left, for the line. */
+function endOfWait(waited, journal, leaving, { job, say, now, where, waitFrom }) {
     journal.note({ tally: waited.tally });
+    const signal = waited.left ?? leaving;
+    const cancelAt = signal === "SIGTERM" ? job.cancelAsked?.() ?? null : null;
+    if (cancelAt !== null) {
+        journal.finish("cancelled", EXIT.cancelled, { cancelledAt: new Date(cancelAt).toISOString() });
+        say(`cancelled: exit ${EXIT.cancelled}, "${job.label}" left ${where} after ${minutesSince(waitFrom, now())} min waited, `
+            + "as dotime-queue cancel asked; journalled as cancelled and not as failed");
+        return EXIT.cancelled;
+    }
     if (waited.left || leaving) {
         journal.finish("left", EXIT.left, { signal: waited.left ?? leaving });
         return EXIT.left;
@@ -816,6 +863,7 @@ function endOfWait(waited, journal, leaving) {
 async function runInLine(job, waitDeps, deps) {
     const { pid, label, priority, kind, limit, project, cwd, settings, files, journal, maxWait } = job;
     const { signals } = deps;
+    const queuedFrom = deps.now();
     const ticket = enqueue(pid, label, priority, files);
     let slot = null;
     const leaveLine = () => {
@@ -832,7 +880,9 @@ async function runInLine(job, waitDeps, deps) {
         const { capacity } = job;
         const waited = await waitForSlot({ pid, label, maxWait, slotMeta, settings, capacity, files, waitFrom, tally }, waitDeps);
         slot = waited.slot ?? null;
-        const ended = endOfWait(waited, journal, waitDeps.leaving());
+        const ended = endOfWait(waited, journal, waitDeps.leaving(), {
+            job, say: deps.say, now: deps.now, where: "the line", waitFrom: waitFrom ?? queuedFrom,
+        });
         if (ended !== null) return ended;
         rmSync(ticket, { force: true });
         if (waited.extra) {
@@ -858,6 +908,7 @@ async function runNested(job, waitDeps, deps) {
     const { signals, say } = deps;
     const intro = `nested: inside "${outer.label}", pid ${outer.pid}`;
     const parent = { marker: markerOf(outer.file), pid: outer.pid, born: outer.born, slot: slotMarkerOf(outer) };
+    const noteFrom = deps.now();
     const note = addNested(pid, label, parent, files, { waiting: true });
     let place = null;
     const leave = () => {
@@ -869,7 +920,9 @@ async function runNested(job, waitDeps, deps) {
         const waited = await waitForPlace({ pid, label, parent: outer, maxWait, settings, files }, waitDeps);
         place = waited.place ?? null;
         if (waited.parentGone && !waitDeps.leaving()) return waited;
-        const ended = endOfWait(waited, journal, waitDeps.leaving());
+        const ended = endOfWait(waited, journal, waitDeps.leaving(), {
+            job, say, now: deps.now, where: "the wait for a nested place", waitFrom: noteFrom,
+        });
         if (ended !== null) return { exit: ended };
         say(waited.atOnce ? `${intro}; starts at once: no slot, no place in line, no health gate`
             : `${intro}; starts now that a nested place is free: no slot, no place in line, no health gate`);

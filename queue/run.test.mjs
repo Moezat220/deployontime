@@ -533,7 +533,7 @@ function startJob(box, cmd, fields = {}) {
     const limit = { limitMin: 30, killMin: 30, longRunMin: 20, notifyLongRun: false, basis: "the default" };
     const job = {
         pid: process.pid, label: "docs-site: build", project: "docs-site", cwd: box.work, cmd, priority: false, kind: "build",
-        limit, waitFrom: Date.now(), ...box.ctx, journal: writer,
+        limit, waitFrom: Date.now(), ...box.ctx, journal: writer, ...(fields.cancelAsked ? { cancelAsked: fields.cancelAsked } : {}),
     };
     return { ...d, slot, run: settle(runJob(job, slot, d.deps)) };
 }
@@ -555,6 +555,33 @@ test("runJob: a signal on the watched process goes on to the job, and the run is
     const [line] = journal(box);
     assert.deepEqual([line.outcome, line.signal, typeof line.stoppedAt], ["stopped", "SIGTERM", "string"]);
     assert.deepEqual(job.said, ["stopped: signal SIGTERM, 0 min run, journalled as stopped and not as failed"]);
+});
+
+test("runJob: a TERM with a cancel request takes the run-limit stop: TERM, KILL after the grace, the backstop, exit 8", async () => {
+    const box = sandbox(), pidFile = join(box.work, "job.pid"), timers = [];
+    const later = (ms, fn) => { timers.push(ms); return afterMs(ms, fn); };
+    const job = startJob(box, [NODE, "-e", savePid(pidFile)], { deps: { later }, cancelAsked: () => NOW });
+    await until(() => existsSync(pidFile));
+    job.signals.emit("SIGTERM");
+    assert.equal(await job.run.result, EXIT.cancelled);
+    await until(() => !alive(pidIn(pidFile)), 3000);
+    assert.deepEqual(timers, [250, 5250], "the same KILL after the grace and backstop as at the run limit");
+    assert.deepEqual(job.clock.advanceTo(30), [], "the run limit is cancelled with the rest");
+    const [line] = journal(box);
+    assert.deepEqual([line.outcome, line.exit, line.cancelledAt], ["cancelled", 8, new Date(NOW).toISOString()]);
+    assert.deepEqual([line.reason, line.signal], [undefined, undefined], "no failure reason and no stop signal");
+    assert.deepEqual(job.said, ["cancelled: exit 8, stopped after 0 min run, as dotime-queue cancel asked; journalled as cancelled and not as failed"]);
+    assert.deepEqual([slots(box), job.signals.eventNames()], [[], []]);
+});
+
+test("runJob: a cancel that comes after the run limit has begun its stop leaves it a run-limit stop", async () => {
+    const box = sandbox(), pidFile = join(box.work, "job.pid");
+    const job = startJob(box, [NODE, "-e", savePid(pidFile)], { cancelAsked: () => NOW });
+    await until(() => existsSync(pidFile));
+    assert.deepEqual(job.clock.advanceTo(30), [30]);
+    job.signals.emit("SIGTERM");
+    assert.equal(await job.run.result, EXIT.timedOut);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["timed-out", 124]]);
 });
 
 test("runJob: a command that cannot start ends with 127 and is journalled as could-not-start", async () => {

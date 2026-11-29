@@ -18,6 +18,7 @@ export const USAGE = [
     "  dotime-queue discard <id> [--force]",
     "  dotime-queue worktrees",
     "  dotime-queue status",
+    "  dotime-queue cancel <pid>          take a waiting or running job out of the queue, by the pid status shows",
     "  dotime-queue passed [--match <text>] [--cwd <dir>]",
     "  dotime-queue history [--days <n> | --day <YYYY-MM-DD>]",
     "  dotime-queue flaky [--days <n>]",

@@ -20,6 +20,7 @@ const { DEFAULTS } = await import("./settings.mjs");
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
 const J = JSON.stringify;
+const ASKED = "as dotime-queue cancel asked; journalled as cancelled and not as failed";
 
 function sandbox(config = {}) {
     const home = tempDir("cancel-home"), work = tempDir("cancel-work");
@@ -60,7 +61,7 @@ test("cancel: a waiting job leaves the line at once with exit 8, a cancelled: li
     assert.equal(cancelled.stdout, `cancelled: "shop-api: lint", pid ${waiter.child.pid}, was waiting in line; it has left the line\n`);
     const result = await waiter.done;
     assert.deepEqual([result.code, result.stdout], [8, ""]);
-    assert.match(result.stderr, /\ndotime-queue: cancelled: exit 8, "shop-api: lint" left the line after 0 min waited, as dotime-queue cancel asked; journalled as cancelled and not as failed\n$/);
+    assert.equal(result.stderr.endsWith(`\ndotime-queue: cancelled: exit 8, "shop-api: lint" left the line after 0 min waited, ${ASKED}\n`), true);
     assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, typeof line.cancelledAt]), [["cancelled", 8, "string"]]);
     assert.deepEqual([files(box, "line"), files(box, "cancel")], [[], []]);
 });
@@ -77,7 +78,7 @@ test("cancel: a running job is stopped, journalled as cancelled, and its slot go
     assert.equal(cancelled.stdout, `cancelled: "shop-api: e2e", pid ${first.child.pid}, was running; its slot is free\n`);
     const ran = await first.done;
     assert.equal(ran.code, 8);
-    assert.match(ran.stderr, /^dotime-queue: cancelled: exit 8, stopped after 0 min run, as dotime-queue cancel asked; journalled as cancelled and not as failed\n$/);
+    assert.equal(ran.stderr, `dotime-queue: cancelled: exit 8, stopped after 0 min run, ${ASKED}\n`);
     await until(() => ended(job), 10_000);
     assert.equal((await second.done).code, 0);
     const rows = journal(box).map((line) => [line.label, line.outcome, line.exit, line.reason ?? null]);
@@ -187,6 +188,7 @@ test("cancel: a job that already ended is said so, with how it ended, and exits 
     const [line] = journal(box);
     const result = await cli(box, ["cancel", String(line.pid)]);
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, new RegExp(`^cancel: "docs-site: build", pid ${line.pid}, already ended: ran, exit 4, at \\d{2}:\\d{2} UTC; nothing to cancel\\n$`));
+    const said = `^cancel: "docs-site: build", pid ${line.pid}, already ended: ran, exit 4, at \\d{2}:\\d{2} UTC; nothing to cancel\\n$`;
+    assert.match(result.stdout, new RegExp(said));
     assert.equal(journal(box).length, 1);
 });

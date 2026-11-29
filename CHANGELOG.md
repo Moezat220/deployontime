@@ -3,6 +3,12 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+- **`dotime-queue cancel <pid>`** takes a waiting or running job out of the queue at once, by the pid `status` shows:
+  a waiting job leaves the line, a running one is stopped as at the run limit, nested runs inside it with it, and
+  its `run` exits 8 with a `cancelled:` line. The journal line is `cancelled`, which never counts as a failure.
+
 ## 0.4.2
 
 A hardening pass on input, output and the state folder.

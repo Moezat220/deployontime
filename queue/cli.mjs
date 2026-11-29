@@ -5,7 +5,8 @@
 // scanners as one job; `release` ships one commit after its checks pass, and `releases` lists the releases of a
 // repository; `setup` puts the queue instruction into a
 // project's agent files; `integrate`, `discard` and `worktrees` handle the worktrees of isolated runs; `schedule`
-// adds, lists and changes scheduled jobs, starts the ones that are due on each tick, and installs that tick. queue/README.md describes each in full.
+// adds, lists and changes scheduled jobs, starts the ones that are due on each tick, and installs that tick; `cancel`
+// takes a waiting or running job out of the queue by its pid. queue/README.md describes each in full.
 import { capacityOf, isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
 import { privateState } from "./statedir.mjs";
 import { commandHash, oneLine, printable } from "./redact.mjs";
@@ -35,6 +36,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { localWall, localZone } from "./cron.mjs";
 import { cmdSchedule, newId } from "./schedule.mjs";
+import { cmdCancel } from "./cancel.mjs";
 import { OWNER, processGone, snapshot } from "./slots.mjs";
 import { makeLog, runProgram, stableNode, tickEnv, tickInstalled } from "./tick-install.mjs";
 
@@ -106,15 +108,17 @@ function nestedLines(parent, nested, now, depth, lines, shown = new Set()) {
 }
 
 /** One line of `history` for a project's totals; lost counts the runs cut off by a restart or a dead queue process.
+ *  Cancelled jobs (dotime-queue cancel) are named only when there are any.
  *  Skipped jobs are named only when there are any, with the run time of the passing runs they relied on as the time
  *  saved. flaky: the number of flaky checks in the range. scheduled:
  *  the jobs the schedule tick started; the tick's missed and busy lines are named only when there are any. */
 export function historyRow(name, t, flaky = 0) {
     const gates = Object.entries(t.waitBy).map(([gate, min]) => `${gate} ${min} min`).join(", ") || "nothing";
+    const cancelled = t.cancelled ? `, cancelled ${t.cancelled}` : "";
     const skipped = t.skipped ? `, skipped ${t.skipped} (saved ${t.savedMin} min)` : "";
     const tick = `${t.missed ? `, missed ${t.missed}` : ""}${t.busy ? `, busy ${t.busy}` : ""}`;
     return `${name}: jobs ${t.jobs}, failed ${t.failed}, stopped ${t.stopped}, timed out ${t.timedOut}, `
-        + `refused ${t.refused}, gave up ${t.gaveUp}, lost ${t.lost ?? 0}${skipped}, flaky ${flaky}, scheduled ${t.scheduled ?? 0}${tick}; `
+        + `refused ${t.refused}, gave up ${t.gaveUp}, lost ${t.lost ?? 0}${cancelled}${skipped}, flaky ${flaky}, scheduled ${t.scheduled ?? 0}${tick}; `
         + `waited: jobs ${t.waited}, sum ${t.waitMinTotal} min, clock ${t.waitWallMin} min, `
         + `clock with no job running ${t.blockedOnlyMin} min, `
         + `median ${t.waitMedian} min, p90 ${t.waitP90} min; held by: ${gates}`;
@@ -286,8 +290,8 @@ export async function main(args = process.argv.slice(2)) {
     }
     const command = args.length ? args[0] : "status";
     // integrate and discard take a job id first, and read their own flags.
-    // schedule reads the flags of its own sub-commands.
-    const ownFlags = ["run", "integrate", "discard", "schedule"].includes(command);
+    // schedule reads the flags of its own sub-commands, and cancel takes a pid and no flags.
+    const ownFlags = ["run", "integrate", "discard", "schedule", "cancel"].includes(command);
     const badFlag = ownFlags ? null : flagError([command, ...args.slice(1)]);
     if (badFlag) {
         say(badFlag);
@@ -310,6 +314,7 @@ export async function main(args = process.argv.slice(2)) {
     if (command === "worktrees") return cmdWorktrees(ctx, { print: out });
     if (command === "schedule") return cmdSchedule(args.slice(1), ctx.files, scheduleDeps(ctx, localZone()));
     if (command === "discard") return cmdDiscard(args, ctx, { say });
+    if (command === "cancel") return cmdCancel(args, ctx, { say, print: out });
     if (command === "security") {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
         return cmdSecurity(args, ctx, { say, cwd: () => process.cwd(), run });

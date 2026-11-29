@@ -77,6 +77,7 @@ export function paths(env = process.env) {
         places: join(home, "places"),
         journal: join(home, "journal.jsonl"),
         lost: join(home, "lost"),
+        cancels: join(home, "cancel"),
         releases: join(home, "releases.jsonl"),
         releaseLocks: join(home, "release-locks"),
         notices: join(home, "notices"),

@@ -359,6 +359,48 @@ that stop, so it is finished by the next queue command that looks at the slots: 
 tool, the schedule tick or the reaper. `queue_status` gives the same as `stopping: { group, termAt, killDue }` (or
 `killAt`) on the job's entry in `running`.
 
+### `cancel`
+
+```
+dotime-queue cancel <pid>
+```
+
+Takes one job out of the queue at once, so its slot or place in line is free for the next job. The pid is the one
+`status` shows on the job's `running`, `waiting` or `nested` line: the pid of its `run` process, which is the job's id
+while it is in the queue. `cancel` writes a request for that process into `cancel/` and sends it TERM, then waits
+until the process has ended and prints one line on stdout, for example
+`cancelled: "shop-api: e2e", pid 4120, was running; its slot is free`.
+
+- A **waiting** job leaves the line, or the wait for a nested place. Its `run` exits 8 and prints
+  `dotime-queue: cancelled: exit 8, "shop-api: lint" left the line after 3 min waited, as dotime-queue cancel asked;
+  journalled as cancelled and not as failed`.
+- A **running** job is stopped the way the [run limit](#run-limits) stops it: TERM to its whole process group, KILL
+  `limits.killGraceMs` later, and the same backstop. Its `run` exits 8 with `dotime-queue: cancelled: exit 8, stopped
+  after 12 min run, ...`; when the last KILL is refused, the line says `stop failed after ...` and the journal line gets
+  `stopFailed`, as for the run limit. The [nested runs](#run) inside it are stopped with it, as at the run limit, and
+  are journalled as stopped. A cancelled [isolated run](#isolated-runs) leaves its worktree as a run stopped at its
+  limit leaves it.
+- A **nested** run can be cancelled by its own pid as well. Its parent's command then sees exit 8 from it, and the
+  parent goes on or ends as that command decides.
+
+The journal line has the outcome `cancelled`, exit 8 and `cancelledAt`. It is no failure of the code: it never counts
+toward the [repeated-failure stop](#repeated-failures), a [flaky check](#flaky-checks) or a
+[failure reason](#failure-reasons), gives no pass stamp and no run-limit sample, and `history` counts it as
+`cancelled N`.
+
+Only a job of this user's state folder can be cancelled: the pid must name a running or waiting job there. Any
+other pid, such as a process the queue did not start or a job of another `DOTIME_HOME`, is refused with
+`dotime-queue: refused: cancel: pid 4120 is no running or waiting job in the state folder <dir>; ...` and exit 2, and
+nothing is signalled. A missing pid, more than one word, a word that is not a whole number above 1, and any option
+exit 2 as well. A job that has already ended, with a journal line of its `run` process from the last day or a slot
+whose leftover processes are being stopped, is said so, for example `cancel: "docs-site: build", pid 4120, already
+ended: ran, exit 4, at 14:02 UTC; nothing to cancel`, and exits 0, so a cancel that loses the race with the job's own
+end is no error. `cancel` exits 1 when the process could not be signalled, or still runs `limits.killGraceMs` plus 10
+seconds later.
+
+A `run` of an older release of the queue that shares the state folder does not read the request: it takes the TERM as
+any TERM, leaves the line with exit 130 or stops its job as `stopped`.
+
 ### `passed`
 
 ```
@@ -405,7 +447,8 @@ dotime-queue history [--days <n> | --day <YYYY-MM-DD>]
 ```
 
 Sums up the journal: one row for all projects and one per project, with outcome counts, waiting time and the gates
-that caused the waiting. `lost N` counts the [cut-off runs](#cut-off-runs). Once a row has skipped jobs, its outcome
+that caused the waiting. `lost N` counts the [cut-off runs](#cut-off-runs). Once a row has jobs taken out with
+[`cancel`](#cancel), `cancelled N` follows; they count in nothing else. Once a row has skipped jobs, its outcome
 counts end with `skipped N (saved M min)`, where M is the run time of the passing runs those jobs relied on. Then
 come `flaky N`, the [flaky checks](#flaky-checks) of that row whose runs ended in the range, and `scheduled N`, the
 jobs of the row that the [schedule tick](#scheduled-jobs) started. Once there are any, `missed N` and `busy N`
@@ -1281,20 +1324,21 @@ options. Exit codes do not change.
 | the job's own | The job ran and ended by itself. A job ended by a signal gives 1; see [`run`](#run). |
 | 0 | Also a `test` or `lint` job that was skipped because it already passed on this commit; see [`run`](#run). |
 | 1 | Also, for every command, a state folder that belongs to another user: nothing is used or changed. The stderr line `dotime-queue: the state folder <dir> belongs to another user` tells it apart from a job's own exit 1. |
-| 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. |
+| 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. Also `cancel` with a pid that names no job of this state folder, with a `refused:` line. |
 | 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
 | 4 | `security` only: it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed). Not a pass; see [`security`](#security). |
 | 5 | `release` only: refused before the deploy, nothing was deployed; see [`release`](#release). |
 | 6 | `release` only: the deploy or verify failed and the rollback put the previous release back. |
 | 7 | `release` only: the deploy or verify failed and the previous release could not be put back, or the outcome is unknown. The live state may be broken. |
+| 8 | The job was taken out with [`cancel`](#cancel), waiting or running. Journalled as `cancelled`, not as a failure. |
 | 75 | Gave up waiting after `--max-wait`. Not a test failure. |
 | 124 | Stopped at the run limit. |
 | 127 | The job's command could not be started. Journalled as `could-not-start`, not as a failure. |
 | 130 | Left the line because of a signal. |
 
-A job's own command may exit 3, 75 or 124 too, and `run` passes that code on unchanged. The queue's line on stderr
-decides: the code is the queue's only when `run` also printed `dotime-queue: refused:`, `dotime-queue: gave up:` or
-`dotime-queue: timed out:`; without that line it is the job's own code.
+A job's own command may exit 3, 8, 75 or 124 too, and `run` passes that code on unchanged. The queue's line on stderr
+decides: the code is the queue's only when `run` also printed `dotime-queue: refused:`, `dotime-queue: cancelled:`,
+`dotime-queue: gave up:` or `dotime-queue: timed out:`; without that line it is the job's own code.
 
 `schedule add`, `remove`, `enable` and `disable` exit 2 for words they do not understand and for an unknown id, and 1
 when `schedule.json` cannot be read or written, or its lock stays taken for 5 seconds; `schedule tick` exits 0 also when
@@ -1716,6 +1760,7 @@ modes, and only the private state folder around them keeps other users out.
 | `places/` | One small file per place a running nested run holds under its parent job, named after that job's marker and start time and the place number. Claimed and freed the same way as a slot, and the file of a run that died goes the same way as one in `slots/`. |
 | `slots/`, `line/` | One small file per running and per waiting job. The files of ended processes are removed by a `run` that waits in line and by the reaper (not with `--dry`); `status` leaves them, except the slot of a [cut-off run](#cut-off-runs), which any of them journals as `lost` and removes. |
 | `journal.jsonl` | One line per job. |
+| `cancel/` | One small file per job that [`cancel`](#cancel) asked to stop, `<pid>.json`, naming the `run` process by its pid and start, so a later process given the same pid never takes it for its own. Removed by that run when it ends and by `cancel` once the run has ended; `cancel` also removes the files of processes that are gone. |
 | `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. While what a cut-off run left in its group is stopped, a `.group` note under the run's claim name keeps when TERM and KILL were sent. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
 | `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`. Only ever added to. |
@@ -1813,8 +1858,9 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 
 | Module | Purpose | Kind | Side effects it owns |
 | --- | --- | --- | --- |
-| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `release`, `releases`, `setup`, `run`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
-| `run.mjs` | The `run` command in steps: plan the limit, wait for a slot (or a nested run's place), run the job. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices. |
+| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `release`, `releases`, `setup`, `run`, `cancel`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
+| `run.mjs` | The `run` command in steps: plan the limit, wait for a slot (or a nested run's place), run the job; one stop for the run limit and a cancel. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices; reads and removes its own `cancel/` request. |
+| `cancel.mjs` | The `cancel` command: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |
 | `integrate.mjs` | The `integrate`, `discard` and `worktrees` commands. | library | Runs `git` that merges in a temporary worktree, fast-forwards your branch, removes worktrees and branches; removes `worktrees/` files. |
 | `job-wrapper.mjs` | Starts the job in a process group of its own and ends the way the job ended; after a failure, sends its reason class. | entry point | Starts the job, signals its own process group, writes to file descriptor 3. |
