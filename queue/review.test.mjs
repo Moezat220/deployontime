@@ -183,6 +183,10 @@ test("review: verdict fail is exit 1, class review; a finding at or above fail-o
     assert.equal(atLimit.code, 1, atLimit.stderr);
     assert.match(atLimit.stdout, /^finding: high, unchecked input, api\/x\.js:9$/m);
     assert.match(atLimit.stdout, /^review: fail; findings: critical 0, high 1, medium 0, low 0; fail-on high;/m);
+    // The row says fail with its exit 1; the command's own word pass is kept as commandVerdict.
+    const [highRow] = journal(high);
+    assert.deepEqual([highRow.exit, highRow.review.verdict, highRow.review.commandVerdict], [1, "fail", "pass"]);
+    assert.equal(row.review.commandVerdict, undefined, "a verdict fail on exit 1 needs no other word");
 
     const medium = sandbox({ plan: { write: { findings: [{ severity: "medium", title: "long function" }] } } });
     const below = await review(medium);
@@ -824,6 +828,41 @@ test("journalFields: a result counts only with the job's own summary, for the co
     assert.deepEqual(journalFields(null, { exit: 2, outcome: "ran", head: sha }, facts), {}, "another code stays the job's own");
 });
 
+test("journalFields: a row that is not exit 0 of a job that ran never says verdict pass; the command's word is commandVerdict", async () => {
+    const { journalFields } = await import("./review.mjs");
+    const sha = "a".repeat(40);
+    const facts = { commit: sha, base: null, failOn: "high" };
+    const review = { verdict: "pass", critical: 0, high: 1, medium: 0, low: 0, commit: sha, base: null, failOn: "high" };
+    // A summary of an earlier version, whose exit 1 kept the command's pass.
+    const found = journalFields({ exit: 1, review }, { exit: 1, outcome: "ran", head: sha }, facts);
+    assert.deepEqual(found, { review: { ...review, verdict: "fail", commandVerdict: "pass" }, reason: { class: "review" } });
+    const ends = [
+        [{ exit: 0, outcome: "stopped", head: sha }, "not-checked"], [{ exit: 1, outcome: "stopped", head: sha }, "not-checked"],
+        [{ exit: 124, outcome: "timed-out", head: sha }, "not-checked"], [{ exit: 2, outcome: "ran", head: sha }, "not-checked"],
+    ];
+    for (const [end, word] of ends) {
+        const fields = journalFields({ exit: 0, review: { ...review, high: 0 } }, end, facts);
+        assert.deepEqual([fields.review.verdict, fields.review.commandVerdict], [word, "pass"], JSON.stringify(end));
+    }
+    const kept = journalFields({ exit: 0, review: { ...review, high: 0 } }, { exit: 0, outcome: "ran", head: sha }, facts);
+    assert.deepEqual([kept.review.verdict, kept.review.commandVerdict], ["pass", undefined], "a pass that ran with exit 0 stays");
+    const failed = journalFields({ exit: 1, review: { ...review, verdict: "fail" } }, { exit: 1, outcome: "stopped", head: sha }, facts);
+    assert.deepEqual([failed.review.verdict, failed.review.commandVerdict], ["fail", undefined], "only a pass is turned");
+});
+
+test("summaryOf: the verdict follows the exit; the command's own word is commandVerdict where it differs", () => {
+    const sha = "a".repeat(40), facts = { commit: sha, base: null, failOn: "high" };
+    const verdict = (word) => ({ verdict: word, reviewer: null, findings: [], counts: { critical: 0, high: 1, medium: 0, low: 0 } });
+    const atLimit = reviewRun.summaryOf({ exit: 1, verdict: verdict("pass"), reason: null }, facts);
+    assert.deepEqual([atLimit.review.verdict, atLimit.review.commandVerdict], ["fail", "pass"]);
+    const exited = reviewRun.summaryOf({ exit: 4, verdict: verdict("pass"), reason: "the review command exited 3 with verdict pass" }, facts);
+    assert.deepEqual([exited.review.verdict, exited.review.commandVerdict], ["not-checked", "pass"]);
+    const plain = reviewRun.summaryOf({ exit: 1, verdict: verdict("fail"), reason: null }, facts);
+    assert.deepEqual([plain.review.verdict, plain.review.commandVerdict], ["fail", undefined]);
+    const none = reviewRun.summaryOf({ exit: 4, verdict: null, reason: "no verdict file was written" }, facts);
+    assert.deepEqual([none.review.verdict, none.review.commandVerdict], ["not-checked", undefined]);
+});
+
 test("review: when the result of the job cannot be worked out at all, the review is not checked, exit 4, and gives no stamp", async () => {
     const { cmdReview } = await import("./review.mjs");
     const { runCommand } = await import("./run.mjs");
@@ -905,6 +944,10 @@ test("readSummary: takes a regular file of this user only, and cleans and cuts e
     assert.equal(read.review.reason.length, 300);
     write({ exit: 0, review: { verdict: "pass", commit: "not a commit" } });
     assert.equal(readSummary(dir).review.commit, null);
+    write({ exit: 1, review: { verdict: "fail", commandVerdict: "pass" } });
+    assert.equal(readSummary(dir).review.commandVerdict, "pass");
+    write({ exit: 1, review: { verdict: "fail", commandVerdict: "maybe" } });
+    assert.equal(Object.hasOwn(readSummary(dir).review, "commandVerdict"), false, "a word that is no verdict is dropped");
     write({ exit: 7, review: { verdict: "pass" } });
     assert.equal(readSummary(dir), null, "an exit code the job never gives");
     write({ exit: 0, review: { verdict: "maybe" } });

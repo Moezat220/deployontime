@@ -192,13 +192,19 @@ export function resultLines({ exit, verdict, reason }, { commit, base, failOn })
     return lines;
 }
 
-/** The summary for the journal line: counts and names only, never the text of a finding. */
+/** The word of a review's exit code: pass for 0, fail for 1, not-checked for any other. */
+export const exitVerdict = (exit) => (exit === REVIEW_EXIT.pass ? "pass" : exit === REVIEW_EXIT.fail ? "fail" : "not-checked");
+
+/** The summary for the journal line: counts and names only, never the text of a finding. Its verdict is the word of
+ *  the exit code, so a verdict pass with a finding at or above fail-on says fail; the command's own word is kept as
+ *  commandVerdict where it differs. */
 export function summaryOf({ exit, verdict, reason }, { commit, base, failOn }) {
     const counts = verdict?.counts ?? { critical: 0, high: 0, medium: 0, low: 0 };
+    const word = exitVerdict(exit);
     return {
         exit,
         review: {
-            verdict: exit === REVIEW_EXIT.notChecked ? "not-checked" : verdict.verdict,
+            verdict: word, ...(verdict && verdict.verdict !== word ? { commandVerdict: verdict.verdict } : {}),
             ...counts, commit, base: base ?? null, failOn,
             ...(verdict?.reviewer ? { reviewer: verdict.reviewer } : {}),
             ...(exit === REVIEW_EXIT.notChecked ? { reason } : {}),

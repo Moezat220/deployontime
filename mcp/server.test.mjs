@@ -234,6 +234,7 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     assert.match(jobTool.description, /A job of queue_review has the outcome of the review/);
     assert.match(jobTool.description, /timed-out \(124\), could-not-start \(127\)/);
     assert.match(jobTool.description, /a review skipped on its pass stamp has skipped: true and stamp, and no review/);
+    assert.match(jobTool.description, /commandVerdict: the review command's own word where it differs/);
     await server.close();
 });
 
@@ -1098,12 +1099,16 @@ test("queue_review: a failing review is findings, exit 1, an error for a task, a
     const stamp = await server.call("queue_passed", { match: "review", cwd: box.repo });
     assert.equal(stamp.structuredContent.stamp, false);
     assert.match(stamp.content[0].text, /^no stamp: newest clean run failed, "shop: review", exit 1/);
-    // The verdict is the command's word, the outcome the queue's: a pass verdict with a finding at failOn is findings.
+    // A pass verdict with a finding at failOn is findings, exit 1: the verdict says fail, and the command's pass is
+    // commandVerdict, so a review never says pass on a job that did not pass.
     setReviewPlan(box, { write: { findings: [{ severity: "medium", title: "a loose end" }] } });
     const strict = await reviewDone(server, box, { failOn: "medium", label: "shop: strict review", maxWait: 5 });
     assert.deepEqual(requestOf(box, strict.id).queueArgs, ["review", "--label=shop: strict review", "--fail-on=medium", "--max-wait=5"]);
     assert.deepEqual([strict.info.exitCode, strict.info.outcome, strict.info.ok, strict.info.label], [1, "findings", false, "shop: strict review"]);
-    assert.deepEqual([strict.info.review.verdict, strict.info.review.medium, strict.info.review.failOn], ["pass", 1, "medium"]);
+    assert.deepEqual([strict.info.review.verdict, strict.info.review.commandVerdict, strict.info.review.medium, strict.info.review.failOn],
+        ["fail", "pass", 1, "medium"]);
+    assert.match(strict.done.content[0].text, /, outcome findings; review: verdict fail \(the command said pass\), critical 0, high 0, medium 1, /);
+    assert.equal(info.review.commandVerdict, undefined, "a verdict fail needs no other word");
     await server.close();
 });
 
@@ -1447,6 +1452,19 @@ test("queue_review: each exit code of dotime-queue review has its outcome word, 
     // The list is closed: any other code has no word, whatever its journal line says.
     const others = [reviewOutcome(143, { outcome: "stopped" }), reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" })];
     assert.deepEqual(others, [null, null, null]);
+});
+
+test("reviewFields: commandVerdict is passed on only as a verdict word, and the text names it", async () => {
+    const { reviewFields, reviewText } = await import("./tools.mjs");
+    const sha = "a".repeat(40);
+    const row = { verdict: "fail", commandVerdict: "pass", critical: 0, high: 1, medium: 0, low: 0, commit: sha, base: null, failOn: "high" };
+    const fields = reviewFields(row);
+    assert.equal(fields.commandVerdict, "pass");
+    assert.match(reviewText(fields), /^review: verdict fail \(the command said pass\), critical 0, high 1, /);
+    for (const odd of ["maybe", 1, null, "not-checked"]) {
+        assert.equal(Object.hasOwn(reviewFields({ ...row, commandVerdict: odd }), "commandVerdict"), false, String(odd));
+    }
+    assert.match(reviewText(reviewFields({ ...row, commandVerdict: undefined })), /^review: verdict fail, critical 0/);
 });
 
 test("queue_review: its words are read back by dotime-queue review as the same label, base, fail-on, wait, skip and note", async () => {

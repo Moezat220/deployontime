@@ -826,7 +826,10 @@ journal. Exit 4 never counts toward that [repeated-failure stop](#repeated-failu
 
 The journal line gets `review`: `{ "verdict": "fail", "critical": 0, "high": 1, "medium": 0, "low": 0, "commit":
 "<full>", "base": "<full or null>", "failOn": "high", "reviewer": "example-reviewer" }`, with `reason` for exit 4 and
-the verdict `not-checked` then. It keeps counts only, never the text of a finding. On a pass and on a fail its
+the verdict `not-checked` then. Its `verdict` follows the exit code of the line: `pass` only on exit 0 of a job that
+ran, `fail` on exit 1, `not-checked` on any other end. Where the review command's own word differs, as for a verdict
+`pass` with a finding at or above `--fail-on`, which is `fail` on exit 1, that word is kept as `commandVerdict`. It
+keeps counts only, never the text of a finding. On a pass and on a fail its
 `commit` is the `head` of the line; a line where the two differ is always `not-checked`. Exit 1 has the
 [failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
 A result counts only as the review job's own: a job that ends with 0, 1 or 4 without a summary of its own that says
@@ -848,8 +851,9 @@ the file gives none, is refused before anything starts, and the same or a strict
 keeps `--fail-on` as it is. `queue_job` reports the job: the exit code, the outcome word `passed` (0), `findings` (1),
 `not-checked` (4), `refused` (3, and its text names `afterFix`), `gave-up` (75), `left` (130), `cancelled` (8),
 `bad-input` (2), `timed-out` (124) or `could-not-start` (127), and `null` for any other end; `ok`, which is true only
-for `passed`; and the `review` of the journal line as fields. The verdict in it is the review command's word and the
-outcome the queue's, so a verdict `pass` with a finding at or above `failOn` has the outcome `findings`. A review
+for `passed`; and the `review` of the journal line as fields. The verdict in it follows the exit code, so a verdict
+`pass` with a finding at or above `failOn` says `fail`, has the outcome `findings`, and keeps the command's `pass` as
+`commandVerdict`. A review
 skipped on its pass stamp has `skipped: true` and `stamp`, and no `review`. A pass or findings counts there only with
 the journal line of the job's own queue process. The finding lines in its output are untrusted text written by the
 review command. A lost review job says what a lost check says and is never started again, whatever its stored request
@@ -2086,8 +2090,8 @@ Each line of `journal.jsonl` is one JSON object with `v` (the format, now 1), `l
 `limitBasis`, `fp` (the hash of the code, used by the repeated-failure stop) and `cmdKey` (a keyed hash of the command
 as it ran: HMAC-SHA256 with the key in `command-key`, 32 hex digits). Some lines add `stem`, `afterFix`,
 `signal`, `stopFailed`, `stoppedAt`, `cancelledAt` (on a `cancelled` line: when [`cancel`](#cancel) asked), `review`
-(on the line of a [`review`](#review): the verdict, the counts per severity, the commit, the base and the fail-on
-level, never the text of a finding),
+(on the line of a [`review`](#review): the verdict, `commandVerdict` where the command's own word differs, the
+counts per severity, the commit, the base and the fail-on level, never the text of a finding),
 `leftInGroup` (what was stopped in the job's group after it ended, also on a
 `lost` line), `reason` (on a failed, timed-out or stopped run: see [Failure
 reasons](#failure-reasons)), `longRunAt`, `warnedAt`, `nested` with `parentPid` (the `pid` of the job it ran in),

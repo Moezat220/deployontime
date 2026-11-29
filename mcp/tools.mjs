@@ -256,9 +256,11 @@ export const TOOLS = Object.freeze([
             + "of the review instead: passed (exit 0), findings (1), not-checked (4, never a pass), refused (3: it "
             + "failed twice on unchanged code; call queue_review again with afterFix), gave-up (75), left (130), "
             + "cancelled (8), bad-input (2), timed-out (124), could-not-start (127), or null for any other end; ok is "
-            + "true only for passed. It carries review when the queue journal has it: the verdict, which is the "
-            + "review command's word (a verdict pass with a finding at or above failOn has the outcome findings), the "
-            + "counts of findings by severity, the commit, base, failOn and reviewer; a review skipped on its pass "
+            + "true only for passed. It carries review when the queue journal has it: the verdict, which follows "
+            + "the exit code (pass only for exit 0, fail for 1, not-checked otherwise, so a verdict pass with a "
+            + "finding at or above failOn says fail and has the outcome findings), commandVerdict: the review "
+            + "command's own word where it differs, the counts of findings by severity, the commit, base, failOn and "
+            + "reviewer; a review skipped on its pass "
             + "stamp has skipped: true and stamp, and no review. A job of "
             + "queue_release has the outcome "
             + "of the release instead: released (exit 0), refused (5), rolled-back (6), not-restored (7: a person must "
@@ -595,8 +597,9 @@ export function reviewOutcome(exit, row = null) {
 // The longest reason shown of a review that was not checked, as review.mjs keeps it in the journal.
 const REVIEW_REASON_MAX = 300;
 const REVIEW_VERDICTS = Object.freeze(["pass", "fail", "not-checked"]);
-/** The review of a journal line as fields, each picked by name: the verdict, which is the review command's word, the
- *  counts by severity, the commit, base and fail-on level, and the reviewer and the reason when there is one. The
+/** The review of a journal line as fields, each picked by name: the verdict, which follows the exit code of the line,
+ *  the review command's own word as commandVerdict where it differs, the counts by severity, the commit, base and
+ *  fail-on level, and the reviewer and the reason when there is one. The
  *  journal is a file any process of this user can write, so nothing is passed on as it stands: a verdict or level
  *  that is none of a review's, and a commit or base that is no full hash, is null, a count that is no whole number is
  *  0, and the two texts are cleaned to one line and cut again. */
@@ -606,8 +609,9 @@ export function reviewFields(r) {
     const hash = (sha) => (isCommit(sha) ? sha : null);
     const reviewer = typeof r.reviewer === "string" ? cleanText(r.reviewer, TEXT_MAX.reviewer) : "";
     const reason = typeof r.reason === "string" ? cleanText(r.reason, REVIEW_REASON_MAX) : "";
+    const given = oneOf(["pass", "fail"], r.commandVerdict);
     return {
-        verdict: oneOf(REVIEW_VERDICTS, r.verdict), critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
+        verdict: oneOf(REVIEW_VERDICTS, r.verdict), ...(given ? { commandVerdict: given } : {}), critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
         commit: hash(r.commit), base: hash(r.base), failOn: oneOf(REVIEW_LEVELS, r.failOn),
         ...(reviewer ? { reviewer } : {}), ...(reason ? { reason } : {}),
     };
@@ -617,7 +621,8 @@ const countsText = (r) => `critical ${r.critical}, high ${r.high}, medium ${r.me
 export function reviewText(r) {
     const who = r.reviewer ? `, reviewer ${r.reviewer}` : "";
     const why = r.reason ? `, not checked: ${r.reason}` : "";
-    return `review: verdict ${r.verdict ?? "unknown"}, ${countsText(r)}, fail-on ${r.failOn ?? "unknown"}, `
+    const said = r.commandVerdict ? ` (the command said ${r.commandVerdict})` : "";
+    return `review: verdict ${r.verdict ?? "unknown"}${said}, ${countsText(r)}, fail-on ${r.failOn ?? "unknown"}, `
         + `commit ${short(r.commit)}, base ${short(r.base)}${who}${why}`;
 }
 /** What a stamp of kind review says its review was of, from reviewFields(): the settings and the counts. */

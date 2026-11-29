@@ -5,6 +5,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0: the `verdict` of the
+  line's `review` follows its exit code, `fail` on exit 1 and `not-checked` on any other end. A verdict `pass` with a
+  finding at or above `--fail-on` is now `fail` there, and the command's own word is kept as `commandVerdict` where it
+  differs. The MCP tool `queue_job` gives `commandVerdict` too and names it in its text.
 - **`dotime-queue setup`** (not with `--mcp`) reads the health gate once and, only when it is shut now, says why,
   that jobs wait until it opens, and the hint a waiting `run` prints: which limit to lower in which `config.json`.
   It still never writes the state folder, and a reading that fails prints nothing. It reads `config.json` for the

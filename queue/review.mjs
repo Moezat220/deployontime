@@ -24,7 +24,7 @@ import { alive } from "./proctree.mjs";
 import { folderProject } from "./project.mjs";
 import { CONFIG_FILE, parseReleaseConfig } from "./release.mjs";
 import {
-    cleanText, DEFAULT_FAIL_ON, HEAD_ENV, isCommit, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV, SUMMARY_FILE, TEXT_MAX,
+    cleanText, DEFAULT_FAIL_ON, exitVerdict, HEAD_ENV, isCommit, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV, SUMMARY_FILE, TEXT_MAX,
 } from "./review-run.mjs";
 import { baseCommit } from "./security.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
@@ -35,6 +35,8 @@ export const REVIEW_DIR = "review";
 /** The most that is read of a summary, and the longest reason kept from it, in characters. */
 const SUMMARY_MAX_BYTES = 64 * 1024;
 const REASON_MAX = 300;
+/** The words a review command can give as its verdict, which a summary keeps as commandVerdict. */
+const COMMAND_VERDICTS = Object.freeze(["pass", "fail"]);
 
 /** The label of a review job that was given none: "<project>: review". */
 export const reviewLabel = (cwd) => `${folderProject(cwd)}: ${REVIEW_KIND}`;
@@ -83,7 +85,7 @@ export function readSummary(dir) {
     return {
         exit: raw.exit,
         review: {
-            verdict: r.verdict, critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
+            verdict: r.verdict, ...(COMMAND_VERDICTS.includes(r.commandVerdict) ? { commandVerdict: r.commandVerdict } : {}), critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
             commit: isCommit(r.commit) ? r.commit : null, base: isCommit(r.base) ? r.base : null, failOn: LEVELS.includes(r.failOn) ? r.failOn : null,
             ...(text(r.reviewer, TEXT_MAX.reviewer) ? { reviewer: text(r.reviewer, TEXT_MAX.reviewer) } : {}),
             ...(text(r.reason, REASON_MAX) ? { reason: text(r.reason, REASON_MAX) } : {}),
@@ -97,8 +99,23 @@ export function readSummary(dir) {
  *  and ended with 0, 1 or 4 is the review's own result only when its summary says the same code and, for 0 and 1,
  *  names the commit it was started for, which must be the commit of the line: then review is the summary's, with the
  *  reason class review for 1 and not-checked for 4. Anything else gives exit 4 (the code the line then gets, see
- *  runJob), the class not-checked and a review that says why, so it never stamps and never counts as a failure. */
-export function journalFields(summary, { exit, outcome, head }, facts) {
+ *  runJob), the class not-checked and a review that says why, so it never stamps and never counts as a failure. The
+ *  review never says verdict pass on a line that is not exit 0 of a job that ran (see consistent). */
+export function journalFields(summary, end, facts) {
+    const fields = ownJournalFields(summary, end, facts);
+    return fields.review ? { ...fields, review: consistent(fields.review, end.outcome === "ran" ? fields.exit ?? end.exit : null) } : fields;
+}
+
+/** The review of a journal line whose exit is lineExit (null for a job that did not run to its end): a verdict pass
+ *  on a line that is not exit 0 becomes fail for exit 1 and not-checked for any other, and the command's pass is
+ *  kept as commandVerdict. */
+function consistent(review, lineExit) {
+    if (review.verdict !== "pass" || lineExit === REVIEW_EXIT.pass) return review;
+    const { verdict, commandVerdict, ...rest } = review;
+    return { verdict: exitVerdict(lineExit), commandVerdict: commandVerdict ?? verdict, ...rest };
+}
+
+function ownJournalFields(summary, { exit, outcome, head }, facts) {
     if (outcome !== "ran" || !Object.values(REVIEW_EXIT).includes(exit)) return summary ? { review: summary.review } : {};
     const notChecked = { reason: { class: "not-checked" } };
     const turned = (reason) => untrustedFields(reason, facts);
