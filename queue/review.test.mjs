@@ -400,6 +400,10 @@ test("review: an identical review on a clean commit is skipped; another fail-on,
     assert.equal(calls(box).length, 2, "another fail-on runs");
     assert.equal((await review(box, ["--base", first])).code, 0);
     assert.equal(calls(box).length, 3, "another base runs");
+    const sameBase = await review(box, ["--base", first]);
+    assert.equal(sameBase.code, 0, sameBase.stderr);
+    assert.match(sameBase.stderr, /skipped: "shop: review" already passed on commit [0-9a-f]{8}/);
+    assert.equal(calls(box).length, 3, "the same review with the same base is skipped");
     assert.equal((await cli(box, ["review", "--", ...box.command, "other"]).done).code, 0);
     assert.equal(calls(box).length, 4, "another command runs");
     assert.equal((await review(box, ["--no-skip"])).code, 0);

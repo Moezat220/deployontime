@@ -793,8 +793,9 @@ journal. Exit 4 never counts toward that [repeated-failure stop](#repeated-failu
 
 The journal line gets `review`: `{ "verdict": "fail", "critical": 0, "high": 1, "medium": 0, "low": 0, "commit":
 "<full>", "base": "<full or null>", "failOn": "high", "reviewer": "example-reviewer" }`, with `reason` for exit 4 and
-the verdict `not-checked` then. It keeps counts only, never the text of a finding, and its `commit` is always the
-`head` of the line. Exit 1 has the [failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
+the verdict `not-checked` then. It keeps counts only, never the text of a finding. On a pass and on a fail its
+`commit` is the `head` of the line; a line where the two differ is always `not-checked`. Exit 1 has the
+[failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
 A result counts only as the review job's own: a job that ends with 0, 1 or 4 without a summary of its own that says
 the same, for that commit, is journalled as exit 4, `not-checked`, and `review` exits 4, so a job that crashed is
 neither a pass nor a failure of the code. The job makes the folder of that summary only once the command has ended,
