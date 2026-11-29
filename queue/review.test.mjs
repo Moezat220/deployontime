@@ -22,21 +22,39 @@ const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBa
 // The fake review command. plan.write: absent for no file, "link", "fifo", "folder", "text" (plan.text as it is), or
 // an object merged into a good pass verdict for DOTIME_REVIEW_COMMIT. plan.exit: its exit code; plan.hang: it writes
 // its pid and waits until it is stopped; plan.waitFor: it writes its pid and goes on only once that file is there.
-const FAKE_REVIEW = `const fs = require("node:fs");
+// "@COMMIT@" in plan.text stands for DOTIME_REVIEW_COMMIT. plan.plant: a summary it writes, read-only, into every
+// summary folder it finds beside the verdict folder, whose names it logs; plan.lockDir: it leaves a folder that
+// cannot be removed in the verdict folder; plan.killParent: the signal it sends to the review job that started it.
+const FAKE_REVIEW = `const fs = require("node:fs"), path = require("node:path");
 const planFile = process.env.FAKE_REVIEW;
 const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
 const out = process.env.DOTIME_REVIEW_VERDICT;
 fs.appendFileSync(planFile + ".calls", JSON.stringify({
     argv: process.argv.slice(2), commit: process.env.DOTIME_REVIEW_COMMIT, base: process.env.DOTIME_REVIEW_BASE,
     verdict: out, cwd: process.cwd(),
+    ...(plan.plant ? { beside: fs.readdirSync(path.dirname(path.dirname(out))) } : {}),
 }) + "\\n");
+const commit = process.env.DOTIME_REVIEW_COMMIT;
 const good = (more) => JSON.stringify({ commit: process.env.DOTIME_REVIEW_COMMIT, verdict: "pass", findings: [], ...more });
 const finish = () => {
     if (plan.write === "link") fs.symlinkSync(plan.target, out);
     else if (plan.write === "fifo") require("node:child_process").execFileSync("mkfifo", [out]);
     else if (plan.write === "folder") fs.mkdirSync(out);
-    else if (plan.write === "text") fs.writeFileSync(out, plan.text);
+    else if (plan.write === "text") fs.writeFileSync(out, plan.text.replaceAll("@COMMIT@", commit));
     else if (plan.write) fs.writeFileSync(out, good(plan.write));
+    if (plan.plant) {
+        const parent = path.dirname(path.dirname(out));
+        for (const name of fs.readdirSync(parent).filter((n) => n.startsWith("summary-"))) {
+            fs.writeFileSync(path.join(parent, name, "summary.json"), JSON.stringify(plan.plant).replaceAll("@COMMIT@", commit), { mode: 0o400 });
+        }
+    }
+    if (plan.lockDir) {
+        const locked = path.join(path.dirname(out), "locked");
+        fs.mkdirSync(locked);
+        fs.writeFileSync(path.join(locked, "kept.txt"), "kept");
+        fs.chmodSync(locked, 0);
+    }
+    if (plan.killParent) process.kill(process.ppid, plan.killParent);
     if (plan.hang) { fs.writeFileSync(planFile + ".pid", String(process.pid)); setInterval(() => {}, 1000); }
     else process.exitCode = plan.exit ?? 0;
 };
@@ -88,6 +106,11 @@ function sandbox({ plan = { write: {} }, config = {}, files } = {}) {
     box.command = [NODE, join(fakes, "review.cjs")];
     return box;
 }
+/** A pass verdict as text that is `bytes` long once "@COMMIT@" stands for a full SHA-1 commit: JSON may end in spaces. */
+const sized = (bytes) => {
+    const text = '{"commit":"@COMMIT@","verdict":"pass"}';
+    return text + " ".repeat(bytes - (text.length - "@COMMIT@".length + 40));
+};
 const setPlan = (box, plan) => writeFileSync(box.planFile, JSON.stringify(plan));
 const calls = (box) => {
     try { return readFileSync(`${box.planFile}.calls`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
@@ -152,6 +175,7 @@ test("review: verdict fail is exit 1, class review; a finding at or above fail-o
     const [row] = journal(failed);
     assert.equal(row.review.verdict, "fail");
     assert.deepEqual(row.reason, { class: "review" });
+    assert.deepEqual(verdictFolders(failed), [], "the private folders are gone after a failing review");
 
     const high = sandbox({ plan: { write: { findings: [{ severity: "high", title: "unchecked input", file: "api/x.js", line: 9 }] } } });
     const atLimit = await review(high);
@@ -166,6 +190,15 @@ test("review: verdict fail is exit 1, class review; a finding at or above fail-o
     const stricter = await review(medium, ["--fail-on", "medium"]);
     assert.equal(stricter.code, 1, stricter.stderr);
     assert.match(stricter.stdout, /fail-on medium;/);
+
+    const critical = sandbox({ plan: { write: { findings: [{ severity: "critical", title: "open door" }, { severity: "low", title: "naming" }] } } });
+    const above = await review(critical);
+    assert.equal(above.code, 1, above.stderr);
+    assert.match(above.stdout, /^review: fail; findings: critical 1, high 0, medium 0, low 1; fail-on high;/m);
+    const aboveLow = await review(critical, ["--fail-on", "low"]);
+    assert.equal(aboveLow.code, 1, aboveLow.stderr);
+    const atTop = sandbox({ plan: { write: { findings: [{ severity: "high", title: "unchecked input" }] } } });
+    assert.equal((await review(atTop, ["--fail-on", "critical"])).code, 0, "a finding below fail-on critical passes");
 });
 
 test("review: command exit 0 with verdict fail is 1, never a pass", async () => {
@@ -173,6 +206,7 @@ test("review: command exit 0 with verdict fail is 1, never a pass", async () => 
     const ran = await review(box);
     assert.equal(ran.code, 1, ran.stderr);
     assert.match(ran.stdout, /critical 1, high 0, medium 0, low 0/);
+    assert.deepEqual(verdictFolders(box), [], "the private folders are gone after a failing review");
 });
 
 test("review: every verdict that cannot be trusted is not checked, exit 4, class not-checked, and none blocks", async () => {
@@ -188,7 +222,14 @@ test("review: every verdict that cannot be trusted is not checked, exit 4, class
         ["a FIFO", { write: "fifo" }, /not a regular file/],
         ["a folder", { write: "folder" }, /not a regular file/],
         ["over 256 KB", { write: "text", text: big }, /larger than 256 KB/],
+        ["one byte over 256 KB", { write: "text", text: sized(256 * 1024 + 1) }, /larger than 256 KB/],
         ["over 200 findings", { write: { findings: many } }, /more than 200 findings/],
+        ["a field given twice", { write: "text", text: '{"commit":"@COMMIT@","verdict":"fail","verdict":"pass"}' }, /verdict is given twice/],
+        ["a field given twice, once escaped", { write: "text", text: '{"commit":"@COMMIT@","verdict":"fail","\\u0076erdict":"pass"}' }, /verdict is given twice/],
+        ["a field of a finding given twice", {
+            write: "text", text: '{"commit":"@COMMIT@","verdict":"pass","findings":[{"severity":"critical","title":"t","severity":"low"}]}',
+        }, /severity is given twice/],
+        ["findings that are null", { write: { findings: null } }, /findings are not a list/],
         ["not JSON", { write: "text", text: "{ verdict: pass" }, /not JSON/],
         ["an array", { write: "text", text: "[]" }, /not one JSON object/],
         ["an extra field", { write: { score: 10 } }, /score is not a known field/],
@@ -197,9 +238,9 @@ test("review: every verdict that cannot be trusted is not checked, exit 4, class
         ["a commit that does not match", { write: { commit: "0".repeat(40) } }, /is for commit 00000000, not/],
         ["pass with command exit 1", { write: {}, exit: 1 }, /exited 1 with verdict pass/],
     ];
-    await Promise.all(cases.map(async ([name, plan, why]) => {
+    const check = async ([name, plan, why]) => {
         const box = sandbox({ plan });
-        const ran = await review(box, [], { limitMs: 15_000 });
+        const ran = await review(box);
         assert.equal(ran.code, 4, `${name}: ${ran.stderr}`);
         assert.match(ran.stdout, /^review: not checked: /m, name);
         assert.match(ran.stdout, why, name);
@@ -210,7 +251,24 @@ test("review: every verdict that cannot be trusted is not checked, exit 4, class
         assert.equal(typeof row.review.reason, "string", name);
         assert.deepEqual(row.reason, { class: "not-checked" }, name);
         assert.deepEqual(verdictFolders(box), [], `${name}: the verdict folder is removed`);
-    }));
+    };
+    // A few at a time: each review is four processes, and all of them at once could outlast the limit of a run.
+    for (let i = 0; i < cases.length; i += 6) await Promise.all(cases.slice(i, i + 6).map(check));
+});
+
+test("review: exactly 200 findings and a verdict file of exactly 256 KB are read", async () => {
+    const findings = Array.from({ length: 200 }, (_, i) => ({ severity: "low", title: `t${i}` }));
+    const full = sandbox({ plan: { write: { findings } } });
+    const most = await review(full);
+    assert.equal(most.code, 0, most.stderr);
+    assert.match(most.stdout, /^finding: … 180 more$/m);
+    assert.match(most.stdout, /^review: pass; findings: critical 0, high 0, medium 0, low 200;/m);
+    const text = sized(256 * 1024);
+    assert.equal(Buffer.byteLength(text.replaceAll("@COMMIT@", "0".repeat(40))), 256 * 1024);
+    const large = sandbox({ plan: { write: "text", text } });
+    const largest = await review(large);
+    assert.equal(largest.code, 0, largest.stderr);
+    assert.match(largest.stdout, /^review: pass; /m);
 });
 
 test("review: DOTIME_REVIEW_VERDICT preset in the parent environment to a pass file is ignored", async () => {
@@ -373,9 +431,11 @@ test("review: exit 4 twice does not trip the repeated-failure stop; exit 1 twice
 // ---- the private verdict folder ----
 
 test("review: the private verdict folder is mode 0700 while the command runs and gone after the run limit and a cancel", async () => {
-    const limited = sandbox({ plan: { hang: true }, config: { limits: { killGraceMs: 250, defaultMin: 0.02 } } });
+    // The run limit is 3 s: long enough for the command to start and leave its pid on a busy computer.
+    const limited = sandbox({ plan: { hang: true }, config: { limits: { killGraceMs: 250, defaultMin: 0.05 } } });
     const timed = await review(limited);
     assert.equal(timed.code, 124, timed.stderr);
+    assert.equal(existsSync(`${limited.planFile}.pid`), true, "the command had started when the run limit came");
     assert.deepEqual(verdictFolders(limited), []);
     await until(() => ended(Number(readText(`${limited.planFile}.pid`))));
 
@@ -419,6 +479,7 @@ test("release: a review that passes lets the build and the deploy run; the start
     assert.deepEqual(started.review, { verdict: "pass", critical: 0, high: 0, medium: 1, low: 0 });
     const rows = journal(box);
     assert.deepEqual(rows.filter((r) => r.kind === "review").map((r) => [r.label, r.nested, r.exit]), [["shop: review", true, 0]]);
+    assert.equal(rows.filter((r) => r.kind === "security").length, 1, "the security step has its own journal line");
     assert.ok(rows.findIndex((r) => r.kind === "review") > rows.findIndex((r) => r.kind === "security"), "review runs after security");
 
     newCommit(box, "next\n");
@@ -449,6 +510,7 @@ test("release --dry-run shows the review step and whether it would be skipped; a
     assert.deepEqual(calls(box), []);
     assert.equal((await cli(box, ["review"]).done).code, 0);
     const second = await cli(box, ["release", "--dry-run"]).done;
+    assert.equal(second.code, 0, second.stderr);
     assert.match(second.stdout, /^release: 2\. review: would be skipped, passed on commit [0-9a-f]{8}; base none, fail-on medium;/m);
 
     const bad = releaseBox({ write: {} }, { timeoutSec: 5 });
@@ -524,22 +586,24 @@ test("review: HEAD that moved while the command ran is not checked, exit 4, and 
     assert.equal(calls(box)[1].commit, moved);
 });
 
-test("review job: HEAD that is not the commit the review was started for is not checked, and the command never starts", () => {
-    const box = sandbox();
-    const out = tempDir("review-job-out"), summary = join(tempDir("review-job-summary"), "summary");
-    const job = (expected) => spawnSync(NODE, [REVIEW_JOB, "--fail-on=high", "--", ...box.command], {
+/** Starts the review job itself, as review.mjs would: { out, summary, expected } are the folders and the commit. */
+const reviewJob = (box, { out = tempDir("review-job-out"), summary = join(tempDir("review-job-summary"), "summary"), expected } = {}) =>
+    spawnSync(NODE, [REVIEW_JOB, "--fail-on=high", "--", ...box.command], {
         cwd: box.repo, encoding: "utf8",
         env: { ...box.env, [reviewRun.OUT_ENV]: out, [reviewRun.SUMMARY_ENV]: summary, ...(expected ? { [reviewRun.HEAD_ENV]: expected } : {}) },
     });
-    const elsewhere = job("0".repeat(40));
+
+test("review job: HEAD that is not the commit the review was started for is not checked, and the command never starts", () => {
+    const box = sandbox();
+    const elsewhere = reviewJob(box, { expected: "0".repeat(40) });
     assert.equal(elsewhere.status, 4, elsewhere.stderr);
     assert.match(elsewhere.stdout, new RegExp(`^review: not checked: HEAD is at ${head(box).slice(0, 8)}, not at 00000000, the commit the review was started for;`, "m"));
     assert.deepEqual(calls(box), [], "the command was not started");
-    const none = job(null);
+    const none = reviewJob(box);
     assert.equal(none.status, 2, none.stderr);
     assert.match(none.stderr, /review job: started with words it does not understand/);
     assert.deepEqual(calls(box), []);
-    const right = job(head(box));
+    const right = reviewJob(box, { expected: head(box) });
     assert.equal(right.status, 0, right.stderr);
     assert.equal(calls(box).length, 1);
 });
@@ -565,6 +629,337 @@ test("release --cwd of a linked worktree at another commit: the review is of the
     assert.equal(calls(box).length, 2, "the main checkout's review is not skipped on the worktree's");
     assert.equal(calls(box)[1].commit, head(box));
     assert.equal(calls(box)[1].cwd, topOf(box.repo));
+});
+
+// ---- --after-fix ----
+
+test("review: the refusal after two failures names review --after-fix, which runs the review and keeps the note", async () => {
+    const box = sandbox({ plan: { write: { verdict: "fail" } } });
+    assert.equal((await review(box)).code, 1);
+    assert.equal((await review(box)).code, 1);
+    const third = await review(box);
+    assert.equal(third.code, 3, third.stderr);
+    assert.match(third.stderr, /hint: change the code, or run dotime-queue review --after-fix "<note>" to run it anyway/);
+    assert.doesNotMatch(third.stderr, /before the --/);
+    const noted = await review(box, ["--after-fix", "the reviewer was updated"]);
+    assert.equal(noted.code, 1, noted.stderr);
+    assert.match(noted.stderr, /--after-fix accepted: note "the reviewer was updated"/);
+    assert.equal(calls(box).length, 3, "the review ran");
+    assert.equal(journal(box).at(-1).afterFix, "the reviewer was updated");
+    setPlan(box, { write: {} });
+    const joined = await review(box, ["--after-fix=second look"]);
+    assert.equal(joined.code, 0, joined.stderr);
+    const empty = await review(box, ["--after-fix"]);
+    assert.equal(empty.code, 2, empty.stderr);
+    assert.match(empty.stderr, /option --after-fix needs a value/);
+});
+
+test("release: a review step that is refused after two failures refuses the release and says how to run it", async () => {
+    const box = releaseBox({ write: { verdict: "fail" } });
+    for (let i = 0; i < 2; i++) {
+        const failed = await cli(box, ["release"]).done;
+        assert.equal(failed.code, 5, failed.stderr);
+        assert.match(failed.stderr, /review found a problem \(exit 1\)/);
+    }
+    const third = await cli(box, ["release"]).done;
+    assert.equal(third.code, 5, third.stderr);
+    assert.match(third.stderr, /review was refused \(exit 3\): it failed twice on unchanged code; change the code, or run dotime-queue review --after-fix "<note>" and release again/);
+    assert.equal(calls(box).length, 2, "the third review did not run");
+    assert.deepEqual(marks(box), []);
+    assert.match(releaseLog(box).at(-1).reason, /review was refused \(exit 3\)/);
+});
+
+// ---- a hidden value ----
+
+test("review: a command with a hidden value is never skipped and never stamps, alone and in a release", async () => {
+    const hidden = ["--token", ["made", "up", "value"].join("-")];
+    const box = sandbox();
+    const run = () => cli(box, ["review", "--", ...box.command, ...hidden]).done;
+    const first = await run();
+    assert.equal(first.code, 0, first.stderr);
+    const second = await run();
+    assert.equal(second.code, 0, second.stderr);
+    assert.doesNotMatch(second.stderr, /skipped:/);
+    assert.equal(calls(box).length, 2, "the second review ran");
+    assert.deepEqual(calls(box)[1].argv, hidden, "the command gets the value itself");
+    const stamp = await cli(box, ["passed", "--match", "review"]).done;
+    assert.equal(stamp.code, 1, stamp.stdout);
+    const text = readText(join(box.home, "journal.jsonl"));
+    assert.equal(text.includes(hidden[1]), false, "the value is not in the journal");
+    assert.equal(journal(box).every((row) => row.cmd.includes("***")), true);
+
+    const shipped = releaseBox({ write: {} });
+    const raw = JSON.parse(readFileSync(join(shipped.repo, "dotime.release.json"), "utf8"));
+    writeFileSync(join(shipped.repo, "dotime.release.json"), JSON.stringify({ ...raw, review: { command: [...shipped.command, ...hidden] } }));
+    testGit(shipped.repo, "commit", "-q", "-am", "a review command with a hidden value");
+    assert.equal((await cli(shipped, ["review"]).done).code, 0);
+    const dry = await cli(shipped, ["release", "--dry-run"]).done;
+    assert.match(dry.stdout, /^release: 2\. review: would run, never skipped, its command has a hidden value;/m);
+    const released = await cli(shipped, ["release"]).done;
+    assert.equal(released.code, 0, released.stderr);
+    assert.equal(calls(shipped).length, 2, "the review of the release ran, with a pass of the same review on record");
+    assert.equal(readText(join(shipped.home, "releases.jsonl")).includes(hidden[1]), false);
+});
+
+// ---- a result that is not the job's own ----
+
+test("review: a job that ends with 1 and no result of its own is journalled as 4, not checked, and never trips the repeated-failure stop", async () => {
+    const box = sandbox({ plan: { write: { verdict: "fail" }, killParent: "SIGUSR2" } });
+    for (let i = 0; i < 3; i++) {
+        const ran = await review(box);
+        assert.equal(ran.code, 4, ran.stderr);
+        assert.match(ran.stderr, /review: not checked: exit 4; the review job ended with exit 1 and left no result of its own/);
+    }
+    assert.equal(calls(box).length, 3, "no run was refused");
+    for (const row of journal(box)) {
+        assert.equal(row.outcome, "ran");
+        assert.equal(row.exit, 4);
+        assert.deepEqual(row.reason, { class: "not-checked" });
+        assert.equal(row.review.verdict, "not-checked");
+    }
+    assert.deepEqual(verdictFolders(box), []);
+});
+
+test("journalFields: a result counts only with the job's own summary, for the commit of the journal line", async () => {
+    const { journalFields } = await import("./review.mjs");
+    const sha = "a".repeat(40), other = "b".repeat(40);
+    const facts = { commit: sha, base: null, failOn: "high" };
+    const review = { verdict: "pass", critical: 0, high: 0, medium: 0, low: 0, commit: sha, base: null, failOn: "high" };
+    const pass = { exit: 0, review };
+    assert.deepEqual(journalFields(pass, { exit: 0, outcome: "ran", head: sha }, facts), { review });
+    const failing = { exit: 1, review: { ...review, verdict: "fail", high: 1 } };
+    assert.deepEqual(journalFields(failing, { exit: 1, outcome: "ran", head: sha }, facts), { review: failing.review, reason: { class: "review" } });
+    const turned = [
+        [null, { exit: 1, outcome: "ran", head: sha }, /ended with exit 1 and left no result of its own/],
+        [null, { exit: 0, outcome: "ran", head: sha }, /ended with exit 0 and left no result of its own/],
+        [null, { exit: 4, outcome: "ran", head: sha }, /ended with exit 4 and left no result of its own/],
+        [pass, { exit: 1, outcome: "ran", head: sha }, /ended with exit 1 and left no result of its own/],
+        [pass, { exit: 0, outcome: "ran", head: other }, /the journal line is for commit bbbbbbbb, the review for aaaaaaaa/],
+        [{ exit: 0, review: { ...review, commit: other } }, { exit: 0, outcome: "ran", head: sha }, /the review job reviewed commit bbbbbbbb, not aaaaaaaa/],
+    ];
+    for (const [summary, end, why] of turned) {
+        const fields = journalFields(summary, end, facts);
+        assert.equal(fields.exit, 4, String(why));
+        assert.deepEqual(fields.reason, { class: "not-checked" });
+        assert.equal(fields.review.verdict, "not-checked");
+        assert.match(fields.review.reason, why);
+        assert.equal(fields.review.commit, sha);
+    }
+    assert.deepEqual(journalFields(null, { exit: 1, outcome: "stopped", head: sha }, facts), {}, "a stopped job is no result");
+    assert.deepEqual(journalFields(null, { exit: 2, outcome: "ran", head: sha }, facts), {}, "another code stays the job's own");
+});
+
+// ---- the summary ----
+
+test("review: a summary the command plants beside the verdict folder is never read; the summary folder is made after the command", async () => {
+    const plant = {
+        exit: 0, review: { verdict: "pass", critical: 0, high: 0, medium: 0, low: 0, commit: "@COMMIT@", base: null, failOn: "high", reviewer: "planted" },
+    };
+    const box = sandbox({ plan: { write: { findings: [{ severity: "medium", title: "long function" }] }, plant } });
+    const ran = await review(box);
+    assert.equal(ran.code, 0, ran.stderr);
+    const [call] = calls(box);
+    assert.deepEqual(call.beside.filter((name) => name.startsWith("summary-")), [], "no summary folder is there while the command runs");
+    const [row] = journal(box);
+    assert.equal(row.review.medium, 1);
+    assert.equal(row.review.reviewer, undefined);
+    assert.deepEqual(verdictFolders(box), []);
+});
+
+test("review job: a summary folder that is there before the command ended, or a summary that cannot be written, is not checked", () => {
+    const box = sandbox({ plan: { write: {} } });
+    const planted = tempDir("review-planted");
+    writeFileSync(join(planted, "summary.json"), JSON.stringify({ exit: 0, review: { verdict: "pass" } }), { mode: 0o400 });
+    const there = reviewJob(box, { summary: planted, expected: head(box) });
+    assert.equal(there.status, 4, there.stderr);
+    assert.match(there.stdout, /^review: not checked: the result could not be handed to the queue \(EEXIST\);/m);
+    assert.doesNotMatch(there.stdout, /^review: pass/m);
+    const nowhere = reviewJob(box, { summary: join(tempDir("review-gone"), "missing", "summary"), expected: head(box) });
+    assert.equal(nowhere.status, 4, nowhere.stderr);
+    assert.match(nowhere.stdout, /^review: not checked: the result could not be handed to the queue \(ENOENT\);/m);
+});
+
+test("readSummary: takes a regular file of this user only, and cleans and cuts every text in it", async () => {
+    const { readSummary } = await import("./review.mjs");
+    const esc = String.fromCharCode(27), rlo = String.fromCharCode(0x202e), zero = String.fromCharCode(0x200b);
+    const sha = "c".repeat(40);
+    const dir = tempDir("review-summary");
+    const write = (raw) => writeFileSync(join(dir, "summary.json"), JSON.stringify(raw));
+    write({
+        exit: 4, extra: 1,
+        review: {
+            verdict: "not-checked", critical: -1, high: "2", medium: 3, low: 1.5, commit: sha, base: "main", failOn: "urgent",
+            reviewer: `re${esc}[31mviewer${rlo}${zero}\n${"n".repeat(300)}`, reason: `why${esc}]0;t${zero}\nnext ${"y".repeat(500)}`, note: "x",
+        },
+    });
+    const read = readSummary(dir);
+    assert.equal(read.exit, 4);
+    assert.deepEqual(Object.keys(read.review), ["verdict", "critical", "high", "medium", "low", "commit", "base", "failOn", "reviewer", "reason"]);
+    assert.deepEqual([read.review.critical, read.review.high, read.review.medium, read.review.low], [0, 0, 3, 0]);
+    assert.equal(read.review.commit, sha);
+    assert.equal(read.review.base, null, "a base that is no full commit is dropped");
+    assert.equal(read.review.failOn, null);
+    assert.equal(read.review.reviewer, `re[31mviewer ${"n".repeat(100 - "re[31mviewer ".length)}`);
+    assert.equal(read.review.reason.startsWith("why]0;t next yyy"), true, read.review.reason);
+    assert.equal(read.review.reason.length, 300);
+    write({ exit: 0, review: { verdict: "pass", commit: "not a commit" } });
+    assert.equal(readSummary(dir).review.commit, null);
+    write({ exit: 7, review: { verdict: "pass" } });
+    assert.equal(readSummary(dir), null, "an exit code the job never gives");
+    write({ exit: 0, review: { verdict: "maybe" } });
+    assert.equal(readSummary(dir), null);
+    const linked = tempDir("review-summary-link");
+    spawnSync("ln", ["-s", join(dir, "summary.json"), join(linked, "summary.json")]);
+    write({ exit: 0, review: { verdict: "pass", commit: sha } });
+    assert.notEqual(readSummary(dir), null);
+    assert.equal(readSummary(linked), null, "a link is not followed");
+    assert.equal(readSummary(tempDir("review-summary-none")), null);
+});
+
+// ---- cleaning up ----
+
+test("review: a verdict folder that cannot be removed keeps the result and gives one notice line", { skip: process.getuid?.() === 0 }, async () => {
+    const box = sandbox({ plan: { write: {}, lockDir: true } });
+    try {
+        const ran = await review(box);
+        assert.equal(ran.code, 0, ran.stderr);
+        assert.match(ran.stdout, /^review: pass; /m);
+        const notices = ran.stderr.split("\n").filter((line) => line.includes("could not be removed"));
+        assert.equal(notices.length, 1, ran.stderr);
+        assert.match(notices[0], /^dotime-queue: review: notice: the private folder .*verdict-\S+ could not be removed \(E[A-Z]+\); remove it by hand$/);
+        assert.doesNotMatch(ran.stderr, /^\s+at /m, "no stack trace");
+        assert.equal(journal(box)[0].exit, 0);
+    } finally {
+        for (const name of verdictFolders(box)) {
+            try { chmodSync(join(box.home, "review", name, "locked"), 0o700); } catch { /* not that folder */ }
+        }
+    }
+});
+
+test("review: folders a review left behind whose process is gone are removed by the next review; those of a live one stay", async () => {
+    const box = sandbox();
+    const gone = spawnSync(NODE, ["-e", ""]).pid;
+    const parent = join(box.home, "review");
+    const left = [`verdict-${gone}-abc123`, `summary-${gone}-0123abcd`], live = `verdict-${process.pid}-def456`;
+    for (const name of [...left, live]) mkdirSync(join(parent, name), { recursive: true });
+    writeFileSync(join(parent, left[0], "verdict.json"), "{}");
+    const ran = await review(box);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(verdictFolders(box), [live]);
+});
+
+// ---- the text of a verdict ----
+
+test("review: hidden characters in a title, a file and the reviewer are taken out: marks, zero-width characters and tags", async () => {
+    const hidden = [0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202e, 0x2060, 0x2061, 0x2064, 0x2066, 0xfeff, 0xe0001, 0xe0041, 0xe007f]
+        .map((code) => String.fromCodePoint(code));
+    const mixed = (word) => [...word].map((ch, i) => ch + hidden[i % hidden.length]).join("") + hidden.join("");
+    const box = sandbox({ plan: { write: { reviewer: mixed("example-reviewer"), findings: [{ severity: "low", title: mixed("plain title"), file: mixed("src/a.js"), line: 2 }] } } });
+    const ran = await review(box);
+    assert.equal(ran.code, 0, ran.stderr);
+    for (const ch of hidden) assert.equal(ran.stdout.includes(ch), false, `U+${ch.codePointAt(0).toString(16)}`);
+    assert.match(ran.stdout, /^finding: low, plain title, src\/a\.js:2$/m);
+    assert.match(ran.stdout, /; reviewer example-reviewer$/m);
+    assert.equal(journal(box)[0].review.reviewer, "example-reviewer");
+    const { cleanText } = reviewRun;
+    assert.equal(cleanText(`a${hidden.join("")}b`, 10), "ab");
+    assert.equal(cleanText(hidden.join("").repeat(50) + "kept", 4), "kept", "the cut counts what is left");
+});
+
+test("parseVerdict: a key given twice anywhere is refused, and text that only looks like one is not", () => {
+    const { parseVerdict } = reviewRun;
+    const sha = "d".repeat(40);
+    const twice = [
+        [`{"commit":"${sha}","verdict":"fail","verdict":"pass"}`, /verdict is given twice/],
+        [`{"commit":"${sha}","commit":"${sha}","verdict":"pass"}`, /commit is given twice/],
+        [`{"commit":"${sha}","verdict":"pass","findings":[],"findings":[]}`, /findings is given twice/],
+        [`{"commit":"${sha}","verdict":"pass","findings":[{"severity":"low","title":"a","title":"b"}]}`, /title is given twice/],
+        [`{"commit":"${sha}","verdict":"pass","findings":[{"severity":"low","title":"a"},{"severity":"high","sev\\u0065rity":"low","title":"b"}]}`, /severity is given twice/],
+    ];
+    for (const [text, why] of twice) assert.match(parseVerdict(text, sha).problem, why, text);
+    assert.match(parseVerdict(JSON.stringify({ commit: sha, verdict: "pass", findings: null }), sha).problem, /findings are not a list/);
+    const tricky = {
+        commit: sha, verdict: "pass", reviewer: "verdict",
+        findings: [
+            { severity: "low", title: 'a "quoted" {brace}, [x] \\ "title": end', file: "severity" },
+            { severity: "low", title: "title", file: 'x","title":"y' },
+        ],
+    };
+    for (const text of [JSON.stringify(tricky), JSON.stringify(tricky, null, 2)]) {
+        const read = parseVerdict(text, sha);
+        assert.equal(read.problem, undefined, read.problem);
+        assert.equal(read.verdict.findings.length, 2);
+    }
+    assert.equal(parseVerdict(JSON.stringify({ commit: sha, verdict: "pass" }), sha).verdict.findings.length, 0, "findings may be left out");
+});
+
+// ---- release: the base, the started line and the stamp ----
+
+test("release: a previous release whose commit is not in the repository refuses the release, and --dry-run says so", async () => {
+    const box = releaseBox({ write: {} });
+    assert.equal((await cli(box, ["release"]).done).code, 0);
+    const log = join(box.home, "releases.jsonl");
+    writeFileSync(log, readText(log).replaceAll(head(box), "1".repeat(40)));
+    newCommit(box, "next\n");
+    const why = /the commit of the previous release, 11111111, is not in this repository/;
+    const dry = await cli(box, ["release", "--dry-run"]).done;
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.match(dry.stdout, /^release: 2\. review: would be refused: the commit of the previous release, 11111111, is not in this repository/m);
+    const ran = await cli(box, ["release"]).done;
+    assert.equal(ran.code, 5, ran.stderr);
+    assert.match(ran.stderr, why);
+    assert.doesNotMatch(ran.stderr, /names no commit|review exited 2/);
+    assert.match(releaseLog(box).at(-1).reason, why);
+    assert.equal(calls(box).length, 1, "the review did not run");
+    assert.deepEqual(marks(box), ["build", "deploy"], "nothing was built or deployed again");
+});
+
+test("release: the started line says skipped only for a review skipped on its stamp; one that ran with no result is not checked", async () => {
+    const box = releaseBox({ write: {} });
+    assert.equal((await cli(box, ["review"]).done).code, 0);
+    const ran = await cli(box, ["release"]).done;
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.equal(calls(box).length, 1, "the review of the release was skipped on the stamp");
+    assert.deepEqual(releaseLog(box).find((r) => r.event === "started").review, { verdict: "pass", skipped: true });
+
+    const { reviewLine, reviewRefusal } = await import("./release-job.mjs");
+    const sha = "e".repeat(40);
+    const summary = { verdict: "pass", critical: 0, high: 0, medium: 2, low: 1, commit: sha, base: null, failOn: "high" };
+    assert.deepEqual(reviewLine({ exit: 0, summary: null, ran: false }), { verdict: "pass", skipped: true });
+    assert.deepEqual(reviewLine({ exit: 0, summary, ran: true }), { verdict: "pass", critical: 0, high: 0, medium: 2, low: 1 });
+    assert.deepEqual(reviewLine({ exit: 0, summary: null, ran: true }), { verdict: "not-checked" });
+    assert.equal(reviewRefusal({ exit: 0, summary: null, ran: false }, "high", sha), null);
+    assert.equal(reviewRefusal({ exit: 0, summary, ran: true }, "high", sha), null);
+    assert.match(reviewRefusal({ exit: 0, summary: null, ran: true }, "high", sha), /review ran and left no result that could be read; not checked is never a pass/);
+    assert.match(reviewRefusal({ exit: 0, summary, ran: true }, "high", "f".repeat(40)), /review was of commit eeeeeeee, not of ffffffff/);
+});
+
+test("review: a pass of the same words that was not a review, started with run, is no stamp for a review", async () => {
+    const box = sandbox();
+    const out = tempDir("review-run-out"), summary = join(tempDir("review-run-summary"), "summary");
+    const env = { ...box.env, [reviewRun.OUT_ENV]: out, [reviewRun.SUMMARY_ENV]: summary, [reviewRun.HEAD_ENV]: head(box) };
+    const words = ["run", "--label", "shop: review", "--", NODE, REVIEW_JOB, "--fail-on=high", "--", ...box.command];
+    const byRun = await cli(box, words, { env }).done;
+    assert.equal(byRun.code, 0, byRun.stderr);
+    assert.notEqual(journal(box)[0].kind, "review");
+    const ran = await review(box);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.doesNotMatch(ran.stderr, /skipped:/);
+    assert.equal(calls(box).length, 2, "the review ran");
+});
+
+// ---- the README ----
+
+test("README: the minimal review command, saved as scripts/review.mjs, gives review: pass", async () => {
+    const readme = readFileSync(fileURLToPath(new URL("./README.md", import.meta.url)), "utf8");
+    const from = readme.indexOf("A minimal review command");
+    assert.notEqual(from, -1);
+    const example = /```js\n([\s\S]*?)```/.exec(readme.slice(from));
+    assert.match(readme.slice(from, from + example.index), /`scripts\/review\.mjs`/, "the text names the file");
+    const box = sandbox({ files: { "notes.txt": "first\n", "scripts/review.mjs": example[1] } });
+    const ran = await cli(box, ["review", "--", "node", "scripts/review.mjs"]).done;
+    assert.equal(ran.code, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.match(ran.stdout, /^review: pass; findings: critical 0, high 0, medium 0, low 0; fail-on high; /m);
 });
 
 // ---- the kind and the journal rows ----
