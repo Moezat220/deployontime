@@ -236,7 +236,7 @@ test("README settings table: every number setting has a row, and each row's mark
         // [value, refused?] pairs that tell the three markings apart
         // "at least the base slots" is judged against the base on 8 cores, 2; the base of 1 under a CPU budget below
         // 2 CPUs is pinned by its own test
-        const probes = /A whole number, at least the base slots: `slots`, or 1 where/.test(meaning) ? [[0, true], [1, true], [2, false], [2.5, true], [3, false]]
+        const probes = /A whole number, at least the base slots: `slots`, or 1 /.test(meaning) ? [[0, true], [1, true], [2, false], [2.5, true], [3, false]]
             : /A whole number, at least 1\./.test(meaning) ? [[0, true], [0.5, true], [1, false], [1.5, true], [2, false]]
             : /At least 1[.;]/.test(meaning) ? [[0, true], [0.5, true], [1.5, false]]
             : /Above 0\./.test(meaning) ? [[0, true], [0.5, false], [-1, true]]
