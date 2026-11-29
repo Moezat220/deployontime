@@ -535,7 +535,7 @@ async function main(args = process.argv.slice(2)) {
     dropVerifyVars(process.env);
     dropRepoVars(process.env);
     try {
-        const plan ={ top, key, commit, id, project, config: read.config, deployLimitMs, deadline };
+        const plan = { top, key, commit, id, project, config: read.config, deployLimitMs, deadline };
         return await runRelease(plan, realReleaseDeps({ settings, files, tz, top, key, maxWait, outer }, watch));
     } finally {
         watch.drop();
