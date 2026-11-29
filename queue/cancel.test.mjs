@@ -16,7 +16,7 @@ const { flakyChecks } = await import("./flaky.mjs");
 const { reasonsReport } = await import("./reasons.mjs");
 const { summarize } = await import("./journal.mjs");
 const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
-const { cancelJob } = await import("./cancel.mjs");
+const { cancelJob, lookAt } = await import("./cancel.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -315,4 +315,58 @@ test("cancel: a TERM that cannot be sent exits 1, and its request is removed, so
     assert.equal(done.line, `cancel: could not signal "shop-api: lint", pid ${pid} (EPERM)`);
     assert.deepEqual(files(box, "cancel"), []);
     await plainStop(box, waiter);
+});
+
+test("cancel: a run still there after the grace plus 10 s exits 1, and its request is removed, so a later TERM is a plain stop", async () => {
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    let clock = Date.now();
+    const sent = [];
+    const done = await cancelJob(pid, ctxOf(box), {
+        kill: (to, signal) => { sent.push([to, signal]); }, now: () => clock, sleep: async (ms) => { clock += ms * 20; },
+    });
+    assert.deepEqual([done.exit, done.end, done.out], [1, "failed", false]);
+    assert.equal(done.line, `cancel: asked "shop-api: lint", pid ${pid}, to stop, but it still runs 10 s later`);
+    assert.deepEqual(sent, [[pid, "SIGTERM"]]);
+    assert.deepEqual(files(box, "cancel"), []);
+    await plainStop(box, waiter);
+});
+
+test("cancel: one failed reading of the process listing is not known yet, never the end of the run", async () => {
+    const entry = { pid: 4120, born: 1_000_000 }, now = 1_000_000 + 90_000;
+    const looks = { isAlive: () => true, readTicks: () => null, readBoot: () => "", now };
+    assert.equal(lookAt(entry, { ...looks, ages: () => new Map() }), null, "an empty or failed ps");
+    assert.equal(lookAt(entry, { ...looks, ages: () => new Map([[4120, 90]]) }), "same");
+    assert.equal(lookAt(entry, { ...looks, ages: () => new Map([[4120, 3]]) }), "other", "another process under that pid");
+    assert.equal(lookAt(entry, { ...looks, isAlive: () => false, ages: () => new Map() }), "gone");
+    const ticked = { ...entry, ticks: 812, boot: "b-1" }, noPs = () => { throw new Error("ps is not read when ticks decide"); };
+    assert.equal(lookAt(ticked, { ...looks, readBoot: () => "b-1", readTicks: () => 812, ages: noPs }), "same");
+    assert.equal(lookAt(ticked, { ...looks, readBoot: () => "b-1", readTicks: () => 977, ages: noPs }), "other");
+
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    // The run itself is never signalled here: only the readings say how it goes.
+    const readings = ["same", null, "same", "gone"];
+    let slept = 0;
+    const done = await cancelJob(pid, ctxOf(box), {
+        kill: () => {}, look: () => readings.shift() ?? "same", sleep: async () => { slept += 1; },
+    });
+    assert.deepEqual([done.exit, done.end, slept, readings], [0, "cancelled", 3, []]);
+    await plainStop(box, waiter);
+});
+
+test("cancel: only requests named for a pid that no longer runs are dropped, unread; any other file is left alone", async () => {
+    const box = sandbox(), folder = join(box.home, "cancel");
+    const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    const dead = spawn(NODE, ["-e", "0"], { stdio: "ignore" });
+    await new Promise((done) => dead.on("close", done));
+    mkdirSync(folder, { recursive: true });
+    // Named for a pid that has ended: dropped, even though what it holds names a live process.
+    writeFileSync(join(folder, `${dead.pid}.json`), J({ pid: stranger.pid, born: Date.now(), at: Date.now() }));
+    // Named for a live pid: never read, so even a file that cannot be read stays, as does a write still in progress.
+    writeFileSync(join(folder, `${stranger.pid}.json`), "{ not json");
+    writeFileSync(join(folder, `${dead.pid}.json.tmp-${dead.pid}`), "{");
+    const waiter = await waiterIn(box);
+    assert.equal((await cli(box, ["cancel", String(waiter.child.pid)])).code, 0);
+    assert.equal((await waiter.done).code, 8);
+    assert.deepEqual(readdirSync(folder).sort(), [`${dead.pid}.json.tmp-${dead.pid}`, `${stranger.pid}.json`].sort());
+    stranger.kill("SIGKILL");
 });

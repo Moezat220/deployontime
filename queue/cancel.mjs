@@ -8,9 +8,12 @@ import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
 import { readJson, writeJsonAtomic } from "./files.mjs";
 import { readWindow } from "./journal-window.mjs";
-import { sameProcess } from "./proctree.mjs";
+import { bootId, startTicks } from "./linux.mjs";
+import { alive, sameProcess, sameTicks } from "./proctree.mjs";
+import { parseElapsed } from "./ps.mjs";
+import { probeProcessAges } from "./probes.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
-import { processGone, snapshot } from "./slots.mjs";
+import { snapshot } from "./slots.mjs";
 import { DAY } from "./units.mjs";
 
 /** The exit code of a `run` whose job was cancelled, waiting or running. */
@@ -47,14 +50,16 @@ export function dropCancel(owner, dirs) {
     if (cancelAsked(owner, dirs) !== null) rmSync(requestFile(dirs, owner.pid), { force: true });
 }
 
-// Removes the requests of processes that are gone, so the folder holds no more than the runs being cancelled.
-function dropStale(dirs, isGone) {
+// Removes the requests named for a pid that no process has any more, without reading them, so the folder holds no
+// more than the runs being cancelled. A request named for a live pid is left: it is either that run's own, or one for
+// an earlier process with the same pid, which cancelAsked() never matches and the next cancel of that pid replaces.
+// Any other name, such as the temporary file of a write still in progress, is left as well.
+function dropStale(dirs, isAlive) {
     let names = [];
     try { names = readdirSync(dirs.cancels); } catch { return; }
     for (const name of names) {
-        const file = join(dirs.cancels, name);
-        const asked = readJson(file);
-        if (!asked || isGone(asked)) rmSync(file, { force: true });
+        const pid = /^([1-9]\d*)\.json$/.exec(name)?.[1];
+        if (pid && !isAlive(Number(pid))) rmSync(join(dirs.cancels, name), { force: true });
     }
 }
 
@@ -64,6 +69,24 @@ function dropStale(dirs, isGone) {
  *  leave its job's group behind while its pid goes to an unrelated process. */
 export const strictlySame = (entry) => Number.isFinite(entry?.born)
     && sameProcess(entry.pid, entry.born, { strict: true, ticks: entry.ticks, boot: entry.boot });
+
+/** What one look at the process of an entry ({ pid, born, ticks?, boot? }) tells while a cancel waits for it to end:
+ *  "gone" when no process has its pid, "other" when its pid names a process with another start, "same" while it is
+ *  the entry's own process, judged as strictly as strictlySame(), and null when that is not known yet: a reading of ps
+ *  that failed or came back empty is never taken for the end of the run. deps: { isAlive, ages, readTicks, readBoot,
+ *  now }, ages(pids) giving a Map of pid to seconds run. */
+export function lookAt(entry, {
+    isAlive = alive, ages = (pids) => parseElapsed(probeProcessAges(pids)), readTicks = startTicks, readBoot = bootId,
+    now = Date.now(),
+} = {}) {
+    if (!isAlive(entry.pid)) return "gone";
+    const ticks = sameTicks(entry.pid, entry, { readTicks, readBoot });
+    if (ticks !== null) return ticks ? "same" : "other";
+    const read = ages([entry.pid]);
+    if (!read.has(entry.pid)) return null;
+    const same = sameProcess(entry.pid, entry.born, { strict: true, isAlive: () => true, ages: () => read, readTicks: () => null, now });
+    return same ? "same" : "other";
+}
 
 /** The pid in the words after `cancel`, as { pid }, or { error }. */
 export function cancelPid(words) {
@@ -96,15 +119,17 @@ export const endedHow = (row, tz) => `${row.outcome}${row.exit == null ? "" : `,
  *  { exit, line, out, end, label?, state?, freed? }: line is the one line to show, on stdout when out is true, else on
  *  stderr; end is "cancelled", "ended" (the job had already ended: exit 0), "refused" (exit 2, the line starts with
  *  `refused:`) or "failed" (exit 1: the run could not be signalled or still runs after the grace and the run's own
- *  backstop). Before the TERM, and while it waits, the pid must still be the entry's own process by strictlySame(): an
- *  entry with no start is refused, and a pid that belongs to another process now is reported as ended, with nothing
- *  signalled. ctx: { settings, files, tz }. deps: { now, sleep, kill, isGone, isSame, owns, lister }: owns(entry), when
+ *  backstop; its request is removed then, so a later TERM to the run is a plain stop). Before the TERM the pid must
+ *  still be the entry's own process by isSame(): an entry with no start is refused, and a pid that belongs to another
+ *  process now is reported as ended, with nothing signalled. While it waits, the run has ended once look(entry) says
+ *  "gone" or "other"; a look that gives null is not known yet. ctx: { settings, files, tz }. deps: { now, sleep, kill,
+ *  isAlive, isSame, look, owns, lister }: isAlive(pid) says which requests of ended runs to drop; owns(entry), when
  *  given, must be true of the entry the pid names before anything is signalled, else the answer is end "other" with
  *  no line; lister is the command a refusal points to for the list of jobs. Both `dotime-queue cancel` and the MCP
  *  tool queue_cancel cancel through this. */
 export async function cancelJob(pid, { settings, files, tz }, {
     now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
-    kill = (pid, signal) => process.kill(pid, signal), isGone = (entry) => processGone(entry), isSame = strictlySame,
+    kill = (pid, signal) => process.kill(pid, signal), isAlive = alive, isSame = strictlySame, look = (entry) => lookAt(entry),
     owns = null, lister = "dotime-queue status",
 } = {}) {
     const graceMs = settings.limits.killGraceMs;
@@ -132,7 +157,7 @@ export async function cancelJob(pid, { settings, files, tz }, {
         return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
             + "another process now; nothing was signalled, and its entry in the queue is freed once what it left in its process group has ended");
     }
-    dropStale(files, isGone);
+    dropStale(files, isAlive);
     askCancel(entry, files, now());
     try {
         kill(pid, "SIGTERM");
@@ -141,10 +166,15 @@ export async function cancelJob(pid, { settings, files, tz }, {
         if (e.code === "ESRCH") return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended; nothing to cancel`);
         return failed(entry.label, `cancel: could not signal "${entry.label}", pid ${pid} (${e.code ?? e.message})`);
     }
-    const gone = () => isGone(entry) || !isSame(entry);
+    const over = () => ["gone", "other"].includes(look(entry));
     const until = now() + graceMs + END_WAIT_MS;
-    while (!gone() && now() < until) await sleep(STEP_MS);
-    if (!gone()) {
+    let done = over();
+    while (!done && now() < until) {
+        await sleep(STEP_MS);
+        done = over();
+    }
+    if (!done) {
+        dropCancel(startOf(entry), files);
         return failed(entry.label, `cancel: asked "${entry.label}", pid ${pid}, to stop, but it still runs `
             + `${Math.round((graceMs + END_WAIT_MS) / 1000)} s later`);
     }
