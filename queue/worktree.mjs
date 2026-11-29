@@ -365,9 +365,9 @@ export function outcomeOf(row) {
 /** The last step of `run --isolate`, once the job has ended. After exit 0 the changes the command left uncommitted
  *  are committed on the job's branch as "dotime: <label>" (not when git holds no name and e-mail, or a hook refuses;
  *  they stay uncommitted then, and a line says so; without the name and e-mail a second line gives the steps to
- *  integrate them, in order, with the folder quoted for a POSIX shell where it needs it), and otherwise a line names the folder, the branch and the integrate command. After
- *  anything else the worktree is kept as it is, and a line says how to remove it. The state file gets the outcome.
- *  Returns the lines to print. */
+ *  integrate them, in order, with the folder quoted for a POSIX shell where it needs it), and otherwise a line names
+ *  the folder, the branch and the integrate command. After anything else the worktree is kept as it is, and a line
+ *  says how to remove it. The state file gets the outcome. Returns the lines to print. */
 export function finishIsolate(state, row, exit, { home, env, now }) {
     const lines = [];
     const outcome = exit === 0 ? "passed" : outcomeOf(row);
