@@ -130,7 +130,9 @@ test("every entry point stops with exit 1 and one line in a state folder of anot
     ]) {
         const ran = await entry(b.env, file, args, b.repo, preload);
         assert.equal(ran.code, 1, `${name}: ${ran.stderr}`);
-        assert.match(ran.stderr, line, name);
+        // Off macOS, schedule-check stops before it reads anything (it reads launchd jobs), so its one line says that.
+        const expected = name === "schedule check" && process.platform !== "darwin" ? /works on macOS only for now/ : line;
+        assert.match(ran.stderr, expected, name);
         assert.equal(ran.stderr.trim().split("\n").length, 1, `${name} says one line: ${ran.stderr}`);
         assert.equal(ran.stdout, "", name);
         assert.deepEqual(readdirSync(b.home).sort(), before, `${name} wrote nothing in the folder`);
