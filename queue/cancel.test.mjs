@@ -3,7 +3,7 @@
 // is not a job of this state folder is refused. Each test has a state folder of its own with a short kill grace.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,8 @@ const { failStop } = await import("./failstop.mjs");
 const { flakyChecks } = await import("./flaky.mjs");
 const { reasonsReport } = await import("./reasons.mjs");
 const { summarize } = await import("./journal.mjs");
-const { DEFAULTS } = await import("./settings.mjs");
+const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
+const { cancelJob } = await import("./cancel.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -49,6 +50,29 @@ const statusOf = async (box) => (await cli(box, ["status"])).stdout;
 /** A job script that writes its pid to file and runs until the file named by release exists, then exits 0. */
 const untilReleased = (pidFile, release) => `require("node:fs").writeFileSync(${J(pidFile)}, String(process.pid)); `
     + `const t = setInterval(() => { if (require("node:fs").existsSync(${J(release)})) { clearInterval(t); process.exit(0); } }, 20);`;
+/** What cli.mjs hands cancelJob() for the state folder of a sandbox. */
+const ctxOf = (box) => ({ settings: loadSettings(box.env), files: paths(box.env), tz: "UTC" });
+/** A run that waits in line behind a slot this test process holds, once it says so. */
+async function waiterIn(box, label = "shop-api: lint") {
+    takeSlot(process.pid, "docs-site: build", 1, {}, dirs(box));
+    const waiter = start(box, ["run", "--label", label, "--", NODE, "-e", "console.log('started')"]);
+    await until(() => waiter.seen.stderr.includes("in line"));
+    return waiter;
+}
+/** A TERM that comes with no request of a cancel is a plain stop: the waiting run leaves with 130, as `left`. */
+async function plainStop(box, waiter) {
+    waiter.child.kill("SIGTERM");
+    const result = await waiter.done;
+    assert.deepEqual([result.code, result.stderr.includes("cancelled:")], [130, false], result.stderr);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["left", 130]]);
+}
+/** The pid of the nested run with this label, from a status line that also matches more, once status shows one. */
+async function nestedPid(box, label, more = "") {
+    const line = new RegExp(`\\n {2}nested "${label}": pid (\\d+), ${more}`);
+    let pid = null;
+    await until(async () => { pid = line.exec(await statusOf(box))?.[1] ?? null; return pid !== null; });
+    return Number(pid);
+}
 
 test("cancel: a waiting job leaves the line at once with exit 8, a cancelled: line and a cancelled journal line", async () => {
     const box = sandbox();
@@ -222,4 +246,73 @@ test("cancel: a job that already ended is said so, with how it ended, and exits 
     const said = `^cancel: "docs-site: build", pid ${line.pid}, already ended: ran, exit 4, at \\d{2}:\\d{2} UTC; nothing to cancel\\n$`;
     assert.match(result.stdout, new RegExp(said));
     assert.equal(journal(box).length, 1);
+});
+
+test("cancel: a nested run cancelled by its own pid while it runs exits 8, and its parent's command decides the rest", async () => {
+    const box = sandbox(), pidFile = join(box.work, "inner.pid");
+    const inner = [NODE, CLI, "run", "--label", "docs-site: unit tests", "--", NODE, "-e", savePid(pidFile)];
+    const outer = start(box, ["run", "--label", "docs-site: test suite", "--", ...inner]);
+    await until(() => existsSync(pidFile));
+    const innerJob = pidIn(pidFile);
+    const innerRun = await nestedPid(box, "docs-site: unit tests");
+    const cancelled = await cli(box, ["cancel", String(innerRun)]);
+    assert.equal(cancelled.code, 0, cancelled.stderr);
+    assert.equal(cancelled.stdout, `cancelled: "docs-site: unit tests", pid ${innerRun}, was running nested; its nested place is free\n`);
+    await until(() => ended(innerJob), 10_000);
+    // The parent's command is the nested run itself, so the parent ends with its exit, as a run whose command failed.
+    const result = await outer.done;
+    assert.equal(result.code, 8);
+    assert.match(result.stderr, new RegExp(`dotime-queue: cancelled: exit 8, stopped after 0 min run, ${ASKED}\\n`));
+    const rows = journal(box).map((line) => [line.label, line.outcome, line.exit, line.nested ?? false]);
+    assert.deepEqual(rows[0], ["docs-site: unit tests", "cancelled", 8, true]);
+    assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1] === "cancelled", r[2], r[3]]), [["docs-site: test suite", false, 8, false]]);
+    assert.deepEqual(files(box, "cancel"), []);
+});
+
+test("cancel: a nested run cancelled while it waits for a nested place leaves the wait with exit 8; the other runs on", async () => {
+    const box = sandbox({ nestedPerJob: 1 }), first = join(box.work, "first.pid"), second = join(box.work, "second.exit");
+    const run = (label, code) => J([CLI, "run", "--label", label, "--", NODE, "-e", code]);
+    const parent = `const { spawn } = require("node:child_process"), fs = require("node:fs"); `
+        + `spawn(${J(NODE)}, ${run("docs-site: unit tests", savePid(first))}, { stdio: "inherit" }); `
+        + `const t = setInterval(() => { if (!fs.existsSync(${J(first)})) return; clearInterval(t); `
+        + `spawn(${J(NODE)}, ${run("docs-site: lint", "process.exit(0)")}, { stdio: "inherit" }) `
+        + `.on("close", (code) => fs.writeFileSync(${J(second)}, String(code))); }, 20); ${FOREVER}`;
+    const outer = start(box, ["run", "--label", "docs-site: test suite", "--", NODE, "-e", parent]);
+    await until(() => existsSync(first));
+    const firstJob = pidIn(first);
+    const waiting = await nestedPid(box, "docs-site: lint", ".*waiting for a nested place");
+    const cancelled = await cli(box, ["cancel", String(waiting)]);
+    assert.equal(cancelled.code, 0, cancelled.stderr);
+    assert.equal(cancelled.stdout, `cancelled: "docs-site: lint", pid ${waiting}, was waiting for a nested place; it has left the wait\n`);
+    await until(() => existsSync(second));
+    assert.equal(readFileSync(second, "utf8"), "8");
+    assert.match(outer.seen.stderr, /dotime-queue: cancelled: exit 8, "docs-site: lint" left the wait for a nested place after 0 min waited, /);
+    assert.equal(ended(firstJob), false, "the nested run that holds the place runs on");
+    assert.deepEqual(journal(box).map((line) => [line.label, line.outcome, line.exit, line.nested ?? false]),
+        [["docs-site: lint", "cancelled", 8, true]]);
+    assert.equal((await cli(box, ["cancel", String(outer.child.pid)])).code, 0);
+    assert.equal((await outer.done).code, 8);
+    await until(() => ended(firstJob), 10_000);
+});
+
+test("cancel: a run that vanishes between the look-up and the TERM already ended: exit 0, and its request is removed", async () => {
+    // Already so before this test: a TERM answered with ESRCH is taken as the job's own end.
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    const gone = Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    const done = await cancelJob(pid, ctxOf(box), { kill: () => { throw gone; } });
+    assert.deepEqual([done.exit, done.end, done.out], [0, "ended", true]);
+    assert.equal(done.line, `cancel: "shop-api: lint", pid ${pid}, already ended; nothing to cancel`);
+    assert.deepEqual(files(box, "cancel"), []);
+    await plainStop(box, waiter);
+});
+
+test("cancel: a TERM that cannot be sent exits 1, and its request is removed, so a later TERM is a plain stop", async () => {
+    // Already so before this test: the request is removed when the TERM is refused.
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    const refused = Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    const done = await cancelJob(pid, ctxOf(box), { kill: () => { throw refused; } });
+    assert.deepEqual([done.exit, done.end, done.out], [1, "failed", false]);
+    assert.equal(done.line, `cancel: could not signal "shop-api: lint", pid ${pid} (EPERM)`);
+    assert.deepEqual(files(box, "cancel"), []);
+    await plainStop(box, waiter);
 });
