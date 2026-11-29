@@ -4,7 +4,7 @@
 // verdict file itself, a good one, a bad one, a link, a FIFO or a folder, as the plan says.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -990,6 +990,33 @@ test("review: folders a review left behind whose process is gone are removed by 
     const ran = await review(box);
     assert.equal(ran.code, 0, ran.stderr);
     assert.deepEqual(verdictFolders(box), [live]);
+});
+
+test("review: folders without a pid, as an earlier version named them, are removed once older than a day; newer ones stay", async () => {
+    const box = sandbox();
+    const parent = join(box.home, "review");
+    const old = ["verdict-a1B2c3", "summary-Z9y8x7", "verdict-123456"], fresh = ["verdict-q1w2e3", "summary-r4t5y6"];
+    for (const name of [...old, ...fresh, "other-folder"]) mkdirSync(join(parent, name), { recursive: true });
+    writeFileSync(join(parent, old[0], "verdict.json"), "{}");
+    const twoDays = (Date.now() - 2 * 24 * 3600 * 1000) / 1000;
+    for (const name of [...old, "other-folder"]) utimesSync(join(parent, name), twoDays, twoDays);
+    const ran = await review(box);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(verdictFolders(box).sort(), [...fresh, "other-folder"].sort());
+});
+
+test("dropStale: a folder without a pid goes after a day by its own time; a link is removed, never followed", async () => {
+    const { dropStale } = await import("./review.mjs");
+    const parent = tempDir("review-stale"), outside = tempDir("review-stale-outside");
+    writeFileSync(join(outside, "kept.txt"), "kept");
+    mkdirSync(join(parent, "verdict-abc123"));
+    symlinkSync(outside, join(parent, "summary-def456"));
+    const now = Date.now(), day = 24 * 3600 * 1000;
+    dropStale(parent, () => false, now + day - 60_000);
+    assert.deepEqual(readdirSync(parent).sort(), ["summary-def456", "verdict-abc123"], "not a day old yet");
+    dropStale(parent, () => false, now + day + 60_000);
+    assert.deepEqual(readdirSync(parent), []);
+    assert.deepEqual(readdirSync(outside), ["kept.txt"], "what a link pointed at stays");
 });
 
 // ---- the text of a verdict ----

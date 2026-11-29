@@ -5,6 +5,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **`dotime-queue review`** also removes the private folders an earlier version left in the state folder's
+  `review/` without a pid in their names (`verdict-<random>`, `summary-<random>`), once they are more than a day old.
 - **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0: the `verdict` of the
   line's `review` follows its exit code, `fail` on exit 1 and `not-checked` on any other end. A verdict `pass` with a
   finding at or above `--fail-on` is now `fail` there, and the command's own word is kept as `commandVerdict` where it

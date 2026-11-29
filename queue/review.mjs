@@ -9,12 +9,13 @@
 // folder that is not there yet, under a name the command is never given. Once the job has ended, the summary's
 // counts go into the journal line as `review`, with the reason class review for a failing review and not-checked for
 // one that could not be trusted, and both folders are removed, also after a run limit, a cancel or a signal; folders
-// that a `review` process left behind when it was killed are removed by the next review. A result counts only with
+// that a `review` process left behind when it was killed are removed by the next review, and so are those an earlier
+// version named without a pid once they are more than a day old. A result counts only with
 // the job's own summary: a job that ended with 0, 1 or 4 without one that says the same, for the same commit as the
 // journal line, is journalled and given as 4, not checked, so it is no pass, no stamp and no failure of the code. A
 // command with a hidden value (see redact.mjs) is never skipped, and its pass is no stamp.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { flagError, labelProblem, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
 import { readOwnFile } from "./files.mjs";
@@ -146,15 +147,28 @@ export function reviewExit(exit, summary, say = () => {}) {
     return REVIEW_EXIT.notChecked;
 }
 
+/** How old a folder without a pid in its name must be, in ms, before a review removes it. */
+const UNNAMED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 /** Removes the folders in `parent` that a review left behind: those named for a `review` process that is gone, as
- *  after a KILL. A folder of a process that lives is left, and so is one whose pid another process has by now, until
- *  that one ends; a folder that cannot be removed is left for the next review. */
-export function dropStale(parent, isAlive = alive) {
+ *  after a KILL, and those an earlier version named without a pid (verdict-<random>, summary-<random>) once their own
+ *  time, of the entry itself and never of what a link names, is more than a day before now (ms). A folder of a
+ *  process that lives is left, and so is one whose pid another process has by now, until that one ends; a folder
+ *  that cannot be removed is left for the next review. */
+export function dropStale(parent, isAlive = alive, now = Date.now()) {
     let names = [];
     try { names = readdirSync(parent); } catch { return; }
     for (const name of names) {
-        const pid = Number(/^(?:verdict|summary)-(\d+)-/.exec(name)?.[1]);
-        if (!Number.isInteger(pid) || pid < 2 || isAlive(pid)) continue;
+        const named = /^(?:verdict|summary)-(\d+)-/.exec(name);
+        if (named) {
+            const pid = Number(named[1]);
+            if (!Number.isInteger(pid) || pid < 2 || isAlive(pid)) continue;
+        } else {
+            if (!/^(?:verdict|summary)-[^-]+$/.test(name)) continue;
+            let time;
+            try { time = lstatSync(join(parent, name)).mtimeMs; } catch { continue; }
+            if (!(now - time > UNNAMED_MAX_AGE_MS)) continue;
+        }
         try { rmSync(join(parent, name), { recursive: true, force: true }); } catch { /* left for the next review */ }
     }
 }
