@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { cleanEnv, ended, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
 
@@ -717,6 +718,24 @@ test("review: a command with a hidden value is never skipped and never stamps, a
     assert.equal(readText(join(shipped.home, "releases.jsonl")).includes(hidden[1]), false);
 });
 
+test("passed: a failing review with a hidden value still shows; only its pass is no stamp", async () => {
+    const hidden = ["--token", ["made", "up", "value"].join("-")];
+    const box = sandbox();
+    assert.equal((await review(box)).code, 0);
+    assert.equal((await cli(box, ["passed", "--match", "review"]).done).code, 0, "the review without a hidden value stamps");
+    setPlan(box, { write: { verdict: "fail" } });
+    const failed = await cli(box, ["review", "--", ...box.command, ...hidden]).done;
+    assert.equal(failed.code, 1, failed.stderr);
+    const after = await cli(box, ["passed", "--match", "review"]).done;
+    assert.equal(after.code, 1, after.stdout);
+    assert.match(after.stdout, /newest clean run failed, "shop: review", exit 1/);
+    setPlan(box, { write: {} });
+    assert.equal((await cli(box, ["review", "--", ...box.command, ...hidden, "--no-skip"]).done).code, 0);
+    const still = await cli(box, ["passed", "--match", "review"]).done;
+    assert.equal(still.code, 1, "a pass with a hidden value does not hide the failure before it");
+    assert.match(still.stdout, /newest clean run failed, "shop: review", exit 1/);
+});
+
 // ---- a result that is not the job's own ----
 
 test("review: a job that ends with 1 and no result of its own is journalled as 4, not checked, and never trips the repeated-failure stop", async () => {
@@ -763,6 +782,32 @@ test("journalFields: a result counts only with the job's own summary, for the co
     }
     assert.deepEqual(journalFields(null, { exit: 1, outcome: "stopped", head: sha }, facts), {}, "a stopped job is no result");
     assert.deepEqual(journalFields(null, { exit: 2, outcome: "ran", head: sha }, facts), {}, "another code stays the job's own");
+});
+
+test("review: when the result of the job cannot be worked out at all, the review is not checked, exit 4, and gives no stamp", async () => {
+    const { cmdReview } = await import("./review.mjs");
+    const { runCommand } = await import("./run.mjs");
+    const { runDeps } = await import("./cli.mjs");
+    const { loadSettings, paths } = await import("./settings.mjs");
+    const box = sandbox();
+    const home = { DOTIME_HOME: box.home }, said = [], say = (text) => said.push(text);
+    const ctx = { settings: loadSettings(home), files: paths(home), tz: "UTC", cwd: box.repo };
+    const quiet = (program, args, options) => track(spawn(program, args, { ...options, stdio: ["ignore", "ignore", "ignore", "pipe"] }), { group: true });
+    const deps = { ...runDeps(ctx), spawn: quiet, say, signals: new EventEmitter() };
+    const run = (args, more) => runCommand(args, more, deps);
+    const words = ["review", "--", ...box.command];
+    process.env.FAKE_REVIEW = box.planFile;
+    try {
+        const broken = await cmdReview(words, ctx, { say, cwd: () => box.repo, run, readSummary: () => { throw new Error("unreadable"); } });
+        assert.equal(broken, 4, said.join("\n"));
+        assert.equal(said.includes("review: not checked: exit 4; the result of the review job could not be worked out"), true, said.join("\n"));
+        const [row] = journal(box);
+        assert.deepEqual([row.outcome, row.exit, row.reason, row.review.verdict], ["ran", 4, { class: "not-checked" }, "not-checked"]);
+        const next = await cmdReview(words, ctx, { say, cwd: () => box.repo, run });
+        assert.equal(next, 0, said.join("\n"));
+        assert.equal(calls(box).length, 2, "the next review ran: the one before left no stamp");
+    } finally { delete process.env.FAKE_REVIEW; }
+    assert.deepEqual(verdictFolders(box), []);
 });
 
 // ---- the summary ----
@@ -881,6 +926,19 @@ test("review: hidden characters in a title, a file and the reviewer are taken ou
     const { cleanText } = reviewRun;
     assert.equal(cleanText(`a${hidden.join("")}b`, 10), "ab");
     assert.equal(cleanText(hidden.join("").repeat(50) + "kept", 4), "kept", "the cut counts what is left");
+});
+
+test("cleanText: variation selectors, the soft hyphen and the other format characters are taken out as well", () => {
+    const { cleanText } = reviewRun;
+    const gone = [0x00ad, 0x180e, 0x2065, 0x206a, 0x206c, 0x206f, 0xfe00, 0xfe0f, 0xfff9, 0xfffa, 0xfffb, 0xe0100, 0xe0123, 0xe01ef];
+    for (const code of gone) assert.equal(cleanText(`a${String.fromCodePoint(code)}b`, 10), "ab", `U+${code.toString(16)}`);
+    const kept = [0x00ac, 0x00ae, 0x00e9, 0x180d, 0x180f, 0xfe10, 0xfffc, 0xe01f0, 0x1f600];
+    for (const code of kept) {
+        const ch = String.fromCodePoint(code);
+        assert.equal(cleanText(`a${ch}b`, 10), `a${ch}b`, `U+${code.toString(16)} stays`);
+    }
+    const all = gone.map((code) => String.fromCodePoint(code)).join("");
+    assert.equal(cleanText(`${all.repeat(30)}kept`, 4), "kept", "the cut counts what is left");
 });
 
 test("parseVerdict: a key given twice anywhere is refused, and text that only looks like one is not", () => {

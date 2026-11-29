@@ -330,6 +330,21 @@ test("run: a folder handed to it that is gone when the job starts: could-not-sta
     assert.deepEqual([slots(box), d.clock.pending, d.signals.eventNames()], [[], [], []]);
 });
 
+test("run: a job whose end fields cannot be worked out ends as exit 4, not checked, and never as a pass", async () => {
+    const box = sandbox({ slots: 1, maxSlots: 2 }), d = makeDeps(box, { readHealth: () => ({ ...CALM, busyCpuPct: 5 }) });
+    const ctx = { ...box.ctx, endFields: () => { throw new Error("no fields"); } };
+    for (const code of [0, 1]) {
+        const words = ["run", "--label", `shop-api: own job ${code}`, "--", NODE, "-e", `process.exit(${code})`];
+        assert.equal(await runCommand(words, ctx, d.deps), 4, `a job that exited ${code}`);
+    }
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.reason]), [
+        ["ran", 4, { class: "not-checked" }], ["ran", 4, { class: "not-checked" }],
+    ]);
+    const plain = ["run", "--label", "shop-api: lint", "--", NODE, "-e", "process.exit(0)"];
+    assert.equal(await runCommand(plain, { ...box.ctx, endFields: () => ({ note: "kept" }) }, d.deps), 0, "end fields that are given change no code");
+    assert.deepEqual([journal(box).at(-1).exit, journal(box).at(-1).note], [0, "kept"]);
+});
+
 test("status: with extra slots on and a job in line, an open gate says why an extra slot is free", () => {
     const box = sandbox({ slots: 1, maxSlots: 3 }), printed = [];
     takeSlot(process.pid, "docs-site: build", 1, { startedAt: Date.now() - MINUTE }, box.ctx.files);
