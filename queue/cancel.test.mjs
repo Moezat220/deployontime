@@ -353,6 +353,73 @@ test("cancel: one failed reading of the process listing is not known yet, never 
     await plainStop(box, waiter);
 });
 
+test("cancel: a look during the wait that finds another start under the pid ends the wait as cancelled", async () => {
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    const readings = ["same", "same", "other", "same"];
+    let slept = 0;
+    const done = await cancelJob(pid, ctxOf(box), {
+        kill: () => {}, look: () => readings.shift() ?? "same", sleep: async () => { slept += 1; },
+    });
+    assert.deepEqual([done.exit, done.end, slept, readings], [0, "cancelled", 2, ["same"]]);
+    await plainStop(box, waiter);
+});
+
+test("cancel: a failed reading of the process list before the TERM is not known yet, and is looked at again", async () => {
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    const before = [null, null, "same"], sent = [];
+    const done = await cancelJob(pid, ctxOf(box), {
+        kill: (to, signal) => { sent.push([to, signal]); }, sleep: async () => {},
+        lookBefore: () => (before.length ? before.shift() : "gone"), look: () => "gone",
+    });
+    assert.deepEqual([done.exit, done.end, before, sent], [0, "cancelled", [], [[pid, "SIGTERM"]]], done.line);
+    await plainStop(box, waiter);
+});
+
+test("cancel: a process list that cannot be read before the TERM exits 1, with nothing signalled and no request left", async () => {
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    let clock = Date.now();
+    const sent = [];
+    // No ticks to go by and a ps that comes back empty, as on macOS when ps fails.
+    const blind = (entry) => lookAt(entry, { readTicks: () => null, ages: () => new Map() });
+    const done = await cancelJob(pid, ctxOf(box), {
+        kill: (to, signal) => { sent.push([to, signal]); }, now: () => clock, sleep: async (ms) => { clock += ms; },
+        lookBefore: blind,
+    });
+    assert.deepEqual([done.exit, done.end, done.out, sent], [1, "failed", false, []]);
+    assert.equal(done.line, `cancel: could not tell whether pid ${pid} is still the run of "shop-api: lint", `
+        + "as the process list could not be read; nothing was signalled");
+    assert.deepEqual(files(box, "cancel"), []);
+    await plainStop(box, waiter);
+});
+
+test("cancel: a pid found gone right before the TERM already ended: exit 0, nothing signalled", async () => {
+    const box = sandbox(), waiter = await waiterIn(box), pid = waiter.child.pid;
+    const sent = [];
+    const done = await cancelJob(pid, ctxOf(box), { kill: (to, signal) => { sent.push([to, signal]); }, lookBefore: () => "gone" });
+    assert.deepEqual([done.exit, done.end, done.line, sent], [0, "ended", `cancel: "shop-api: lint", pid ${pid}, already ended; nothing to cancel`, []]);
+    assert.deepEqual(files(box, "cancel"), []);
+    await plainStop(box, waiter);
+});
+
+test("cancel: a running job that took the TERM as a cancel stays cancelled after cancel exits 1 and a later TERM", async () => {
+    const box = sandbox({ limits: { killGraceMs: 1500 } }), pidFile = join(box.work, "job.pid");
+    const script = `process.on("SIGTERM", () => {}); ${savePid(pidFile)}`;
+    const run = start(box, ["run", "--label", "shop-api: e2e", "--", NODE, "-e", script]);
+    await until(() => existsSync(pidFile));
+    const job = pidIn(pidFile);
+    let clock = Date.now();
+    const done = await cancelJob(run.child.pid, ctxOf(box), {
+        now: () => clock, sleep: async (ms) => { await new Promise((wake) => setTimeout(wake, 5)); clock += ms * 20; },
+    });
+    assert.deepEqual([done.exit, done.end], [1, "failed"], done.line);
+    assert.deepEqual(files(box, "cancel"), []);
+    run.child.kill("SIGTERM");
+    const result = await run.done;
+    assert.equal(result.code, 8, result.stderr);
+    await until(() => ended(job), 10_000);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["cancelled", 8]]);
+});
+
 test("cancel: only requests named for a pid that no longer runs are dropped, unread; any other file is left alone", async () => {
     const box = sandbox(), folder = join(box.home, "cancel");
     const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
