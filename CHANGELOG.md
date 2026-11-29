@@ -54,7 +54,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   committed `dotime.release.json`, and a `failOn` weaker than the committed `review.failOn` (`high` when the file gives
   none) is refused. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`, `refused`,
   `gave-up`, `left`, `cancelled`, `bad-input`, `timed-out` or `could-not-start`, or the journal's word, such as
-  `stopped` or `lost`, for a job that did not run to its end) and the verdict and counts as `review`. A lost review job is never started again.
+  `stopped` or `lost`, for a job that did not run to its end) and the verdict and counts as `review`. A lost review
+  job is never started again.
 - **The MCP tool `queue_passed`** names the `kind` of a stamp's job and takes `kind` as an input that keeps only the
   runs of that kind. With `match` `review` and `kind` `review` it finds the stamp of a review that passed, which a
   later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and
