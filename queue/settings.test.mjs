@@ -278,25 +278,25 @@ test("loadSettings: userSet names slots and maxSlots only when the file sets the
     assert.deepEqual(Object.keys(loadSettings({ DOTIME_HOME: tempDir("settings") }, { warn: () => {} })).includes("userSet"), false);
 });
 
-test("loadSettings: maxSlots needs a whole number of at least slots, else the most is slots, with no extra slots", () => {
+test("loadSettings: maxSlots needs a whole number of at least slots, else the most is the base slots, with no extra slots", () => {
     assert.deepEqual(load({ slots: 3, maxSlots: 3 }), { settings: { ...DEFAULTS, slots: 3, maxSlots: 3 }, warnings: [] });
     assert.equal(load({ slots: 2, maxSlots: 7 }).settings.maxSlots, 7);
     assert.deepEqual(load({ slots: 12 }), { settings: { ...DEFAULTS, slots: 12 }, warnings: [] });
     const below = load({ slots: 4, maxSlots: 3 });
     assert.deepEqual([below.settings.maxSlots, below.settings.userSet.maxSlots], [4, true]);
     assert.deepEqual(below.warnings, [
-        "setting ignored: maxSlots is 3, needs a whole number of at least slots (4), so the most is slots: no extra slots until it is fixed",
+        "setting ignored: maxSlots is 3, needs a whole number of at least slots (4), so the most is the base slots: no extra slots until it is fixed",
     ]);
     // Without slots in the file, a maxSlots below the default slots is below slots too.
     assert.deepEqual(load({ maxSlots: 1 }).warnings, [
-        "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is slots: no extra slots until it is fixed",
+        "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is the base slots: no extra slots until it is fixed",
     ]);
     for (const bad of [1, 0, 2.5, -1, "3", "4", null]) {
         const { settings, warnings } = load({ maxSlots: bad });
         assert.deepEqual([settings.maxSlots, settings.userSet.maxSlots], [2, true], String(bad));
         assert.equal(warnings.length, 1, String(bad));
         assert.match(warnings[0], new RegExp(`^setting ignored: maxSlots is ${JSON.stringify(bad)}, needs a whole number `
-            + "(of 1 or more|of at least slots \\(2\\)), so the most is slots: no extra slots until it is fixed$"), String(bad));
+            + "(of 1 or more|of at least slots \\(2\\)), so the most is the base slots: no extra slots until it is fixed$"), String(bad));
     }
 });
 
@@ -351,6 +351,9 @@ test("loadSettings: with a CPU budget under 2 the base is 1, so maxSlots 1 fits 
         for (const bad of [0, "3", 2.5]) {
             const ignored = load({ maxSlots: bad }, {}, small);
             assert.equal(ignored.warnings.length, 1, String(bad));
+            // The most is then the base, 1 here: the warning names the base slots, not slots, which is 2.
+            assert.match(ignored.warnings[0], new RegExp(`^setting ignored: maxSlots is ${JSON.stringify(bad)}, needs a whole number of 1 `
+                + "or more, so the most is the base slots: no extra slots until it is fixed$"), String(bad));
             assert.deepEqual(planOf(ignored.settings), [{ base: 1, max: 1, source: "maxSlots" },
                 `1, the CPU budget is ${budget}, under 2; set slots in config.json for more`], String(bad));
         }
@@ -362,7 +365,7 @@ test("loadSettings: the base maxSlots is judged against is slots when the file s
     const small = () => { asked.push("cpus"); return { cores: 8, cpuLimit: 1.5 }; };
     // A slots the user set is never lowered, so maxSlots 1 is below it also with a CPU budget under 2.
     assert.deepEqual(load({ slots: 2, maxSlots: 1 }, {}, small).warnings, [
-        "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is slots: no extra slots until it is fixed",
+        "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is the base slots: no extra slots until it is fixed",
     ]);
     assert.deepEqual(load({ slots: 1, maxSlots: 1 }, {}, small).warnings, []);
     assert.deepEqual(load({ maxSlots: 2 }, {}, small).warnings, []);
@@ -372,7 +375,7 @@ test("loadSettings: the base maxSlots is judged against is slots when the file s
     for (const cpus of [ROOMY, () => ({ cores: 2, cpuLimit: null }), () => ({ cores: 8, cpuLimit: 2 }), () => ({ cores: NaN, cpuLimit: null })]) {
         const { settings, warnings } = load({ maxSlots: 1 }, {}, cpus);
         assert.deepEqual(warnings, [
-            "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is slots: no extra slots until it is fixed",
+            "setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is the base slots: no extra slots until it is fixed",
         ]);
         assert.deepEqual([settings.maxSlots, settings.userSet.maxSlotsIgnored], [2, true]);
     }

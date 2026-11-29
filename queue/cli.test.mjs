@@ -1180,7 +1180,7 @@ test("status: with no slots in config.json the count follows the CPU budget of t
     assert.deepEqual(status({ maxSlots: 1 }, 1), lines("0 of 1 taken, 0 waiting; 1, set in settings"));
     assert.deepEqual(status({ maxSlots: 3 }, 1), lines("0 of 1 taken, 0 waiting; up to 3 while the CPU has room (maxSlots set in settings)"));
     assert.deepEqual(status({ maxSlots: 1 }, 8), [`slots: 0 of 2 taken, 0 waiting; 2, set in settings\ngate: open\n`,
-        "dotime-queue: setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is slots: "
+        "dotime-queue: setting ignored: maxSlots is 1, needs a whole number of at least slots (2), so the most is the base slots: "
             + "no extra slots until it is fixed\n"]);
 });
 

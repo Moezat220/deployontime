@@ -134,7 +134,7 @@ function misfit(name, fallback, value) {
 }
 // What a maxSlots in the file that does not fit gives instead: never the automatic number, which may be higher than the
 // user wanted.
-const NO_EXTRA = "so the most is slots: no extra slots until it is fixed";
+const NO_EXTRA = "so the most is the base slots: no extra slots until it is fixed";
 
 /** The settings of defaults, each replaced by the one in given when it fits. accepted gets the name of each one. */
 function overlay(defaults, given, prefix, warn, accepted = new Set()) {
