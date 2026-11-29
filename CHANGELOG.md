@@ -5,9 +5,11 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
-- **`dotime-queue cancel`** removes its request when it exits 1, so a later TERM to that run is a plain stop again. A
-  failed or empty reading of the process list while it waits no longer reads as the end of the run, so it can no
-  longer say `cancelled` too early. A cancel that signals a run removes only the requests named for pids that no
+- **`dotime-queue cancel`** removes its request when it exits 1, so a run that has not taken its TERM as a cancel
+  takes a later TERM as a plain stop again; a running job that did goes on stopping as cancelled. A failed or empty
+  reading of the process list no longer reads as the end of the run while it waits, so it can no longer say
+  `cancelled` too early, nor as another process before the TERM, where `cancel` looks again for up to 2 s and then
+  exits 1 with nothing signalled. A cancel that signals a run removes only the requests named for pids that no
   longer run, unread.
 - **The MCP tool `queue_review`** starts `dotime-queue review` in a folder as a job, with `base`, `failOn`, `label`,
   `maxWait`, `noSkip` and `afterFix` and no way to pass a command: the review command is `review.command` of the

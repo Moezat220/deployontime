@@ -408,15 +408,18 @@ exit 2 as well. A job that has already ended, with a journal line of its `run` p
 whose leftover processes are being stopped, is said so, for example `cancel: "docs-site: build", pid 4120, already
 ended: ran, exit 4, at 14:02 UTC; nothing to cancel`, and exits 0, so a cancel that loses the race with the job's own
 end is no error. A process that ends between the look-up and the TERM, so that the TERM finds no such process, has
-ended by itself and is said so the same way. `cancel` exits 1 when the process could not be signalled, or still runs
-`limits.killGraceMs` plus 10 seconds later. It then removes its request, so a later TERM from anywhere else is a plain
-stop of that `run` again and not a cancel.
+ended by itself and is said so the same way. `cancel` exits 1 when the process list could not be read before the TERM,
+when the process could not be signalled, or when it still runs `limits.killGraceMs` plus 10 seconds later. It then
+removes its request, so a `run` that has not taken a TERM as this cancel takes a later TERM from anywhere else as a
+plain stop. A running job whose `run` did take the TERM as a cancel goes on stopping as cancelled, and its journal line
+still says `cancelled`.
 
 Right before the TERM, and while it waits, `cancel` checks that the pid still belongs to the process that wrote the
 entry, strictly: its start in clock ticks on Linux, else its start time within a few seconds. A live process group of
-the job does not make up for a start that does not match, as it does for the readers of the slots. While it waits, only
-a look that finds the pid gone, or finds another start under it, ends the wait; a reading of the process list that
-fails or comes back empty counts as not known yet, and `cancel` looks again. When a `run` was
+the job does not make up for a start that does not match, as it does for the readers of the slots. A reading of the
+process list that fails or comes back empty counts as not known yet, never as gone or as another process, and `cancel`
+looks again: before the TERM for up to 2 seconds, after which it exits 1 with nothing signalled. While it waits, only
+a look that finds the pid gone, or finds another start under it, ends the wait. When a `run` was
 killed and its pid now belongs to another process, nothing is signalled: `cancel` prints `cancel: "<label>", pid 4120,
 already ended: its run process is gone and pid 4120 belongs to another process now; nothing was signalled, ...` and
 exits 0, and the entry is freed once what the job left in its process group has ended. An entry that keeps no start
