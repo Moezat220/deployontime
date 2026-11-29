@@ -1306,13 +1306,13 @@ test("queue_review: the README, the manual and the changelog say what a move of 
             "When HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`",
             "Its `verdict` is `pass` only on exit 0 of a job that ran: on any other line a `pass` is written as `fail` when the job ran and ended with "
                 + "exit 1, and as `not-checked` for any other end",
-            "A `fail` or `not-checked` is kept as it is",
+            "This rule turns only a `pass`: it leaves a `fail` or `not-checked` as it finds it",
         ],
         "CHANGELOG.md": [
             "A review whose command was running when HEAD moved is not checked (exit 4), as before, and has no `headMoved`",
             "HEAD that moves after the job has ended changes nothing in `queue_job`.",
             "such a `pass` is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end",
-            "A verdict `fail` or `not-checked` is kept as it is.",
+            "This rule turns only a `pass`: it leaves a verdict `fail` or `not-checked` as it finds it.",
         ],
     };
     for (const [name, parts] of Object.entries(docs)) {

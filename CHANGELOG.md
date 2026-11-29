@@ -23,9 +23,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   `review/` without a pid in their names (`verdict-<random>`, `summary-<random>`), once they are more than a day old.
 - **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0 of a job that ran: such a
   `pass` is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end, with the
-  `pass` kept as `commandVerdict`. So a verdict `pass` with a finding at or above `--fail-on` is now `fail` there. A
-  verdict `fail` or `not-checked` is kept as it is. The MCP tool `queue_job` gives `commandVerdict` too, names it in
-  its text, and reads a line written before this change by the same rule, so it never shows `pass` for such a line.
+  `pass` kept as `commandVerdict`. So a verdict `pass` with a finding at or above `--fail-on` is now `fail` there.
+  This rule turns only a `pass`: it leaves a verdict `fail` or `not-checked` as it finds it. The MCP tool `queue_job`
+  gives `commandVerdict` too, names it in its text, and reads a line written before this change by the same rule, so
+  it never shows `pass` for such a line.
 - **`dotime-queue setup`** (not with `--mcp`) reads the health gate once and, only when it is shut now, says why,
   that jobs wait until it opens, and the hint a waiting `run` prints: which limit to lower in which `config.json`.
   It still never writes the state folder, and a reading that fails prints nothing. It reads `config.json` for the

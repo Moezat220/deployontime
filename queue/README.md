@@ -829,8 +829,8 @@ The journal line gets `review`: `{ "verdict": "fail", "critical": 0, "high": 1, 
 the verdict `not-checked` then. Its `verdict` is `pass` only on exit 0 of a job that ran: on any other line a `pass`
 is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end, and the `pass` is
 kept as `commandVerdict`. So a verdict `pass` with a finding at or above `--fail-on`, which is exit 1, says `fail`
-with the command's own word as `commandVerdict`. A `fail` or `not-checked` is kept as it is: a job that was stopped
-after its review said `fail` keeps `fail` on a line that is not exit 1. It
+with the command's own word as `commandVerdict`. This rule turns only a `pass`: it leaves a `fail` or `not-checked`
+as it finds it, so a job that was stopped after its review said `fail` keeps `fail` on a line that is not exit 1. It
 keeps counts only, never the text of a finding. On a pass and on a fail its
 `commit` is the `head` of the line; a line where the two differ is always `not-checked`. Exit 1 has the
 [failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
