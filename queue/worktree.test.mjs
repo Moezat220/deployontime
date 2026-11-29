@@ -2,14 +2,14 @@
 // the parts a command line cannot steer, such as the id that is picked.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cleanEnv, feedCpuReading, git, isolateProcess, makeRepo, tempDir, track } from "./testkit.mjs";
 
 isolateProcess("worktree");
-const { dropLeftovers, labelSlug, makeWorktree, MARKS, prepareIsolate, readState } = await import("./worktree.mjs");
+const { checkState, dropLeftovers, labelSlug, listStates, makeWorktree, MARKS, prepareIsolate, readState, worktreesDir } = await import("./worktree.mjs");
 const { sameProcess } = await import("./proctree.mjs");
 const { startMarks } = await import("./linux.mjs");
 const { takeSlot } = await import("./slots.mjs");
@@ -153,8 +153,11 @@ test("run --isolate: a job that gives up waiting leaves no worktree, no branch a
 test("run --isolate: fail-stop and the flaky flag count isolated runs as runs of the checkout's own check", async () => {
     const box = sandbox();
     const args = ["run", "--isolate", "--label", "shop-api: price check", "--"];
-    const fail = [NODE, "-e", "process.exit(4)"];
-    assert.equal((await start(box, [...args, NODE, "-e", "process.exit(0)"])).code, 0);
+    // One command that passes, then fails once a flag file exists: the flaky flag counts runs of the same command.
+    const flag = join(tempDir("dotime-iso-flag-"), "fail-now");
+    const fail = [NODE, "-e", `process.exit(require("node:fs").existsSync(${JSON.stringify(flag)}) ? 4 : 0)`];
+    assert.equal((await start(box, [...args, ...fail])).code, 0);
+    writeFileSync(flag, "");
     const first = await start(box, [...args, ...fail]);
     assert.equal(first.code, 4);
     assert.match(first.stderr, /^dotime-queue: flaky: this check passed and failed on the same commit/m);
@@ -262,4 +265,40 @@ test("makeWorktree: the state of this process's job keeps its start in clock tic
     assert.deepEqual({ ticks: own.ticks, boot: own.boot }, { ticks: MARKS.ticks, boot: MARKS.boot });
     const other = makeWorktree({ ...job, pid: 4101 }, { id: () => "bbbbbbbb" }).state;
     assert.deepEqual([other.ticks, other.boot], [undefined, undefined]);
+});
+
+test("checkState: only a state whose folder, branch, base and links the queue would make; readState and listStates skip the rest", () => {
+    const home = tempDir("iso-state");
+    mkdirSync(worktreesDir(home), { recursive: true });
+    const id = "0a1b2c3d";
+    const good = {
+        v: 1, id, branch: `dotime/shop-api-edit-${id}`, worktree: join(worktreesDir(home), `shop-api-${id}`), base: "a".repeat(40),
+        baseBranch: "main", links: ["node_modules"], linkPaths: ["node_modules", "vendor/cache"], createdAt: 1,
+    };
+    assert.equal(checkState(home, good), null);
+    assert.equal(checkState(home, { ...good, base: "b".repeat(64), baseBranch: null }), null);
+    for (const change of [
+        { worktree: join(`${worktreesDir(home)}-x`, `shop-api-${id}`) }, { worktree: join(worktreesDir(home), `shop-api-ffffffff`) },
+        { worktree: `shop-api-${id}` }, { worktree: join(worktreesDir(home), "deeper", `shop-api-${id}`) },
+        { branch: "main" }, { branch: `dotime/x-ffffffff` }, { base: "HEAD" }, { baseBranch: "--force" },
+        { links: ["../x"] }, { links: ["/etc"] }, { linkPaths: ["a/../../b"] }, { links: "node_modules" },
+    ]) assert.notEqual(checkState(home, { ...good, ...change }), null, JSON.stringify(change));
+    // A state folder reached through a link still finds its jobs: paths are compared by their real path.
+    const linked = join(tempDir("iso-state-link"), "home");
+    symlinkSync(home, linked);
+    assert.equal(checkState(linked, good), null);
+    // A job folder that is a link, also to a folder in the worktrees folder, is refused.
+    const other = join(tempDir("iso-state-other"), "work");
+    mkdirSync(other);
+    symlinkSync(other, good.worktree);
+    assert.match(checkState(home, good), /is a link/);
+    rmSync(good.worktree);
+    mkdirSync(join(worktreesDir(home), `real-${id}`));
+    symlinkSync(join(worktreesDir(home), `real-${id}`), good.worktree);
+    assert.match(checkState(home, good), /is a link/);
+    rmSync(good.worktree);
+    writeFileSync(join(worktreesDir(home), `${id}.json`), JSON.stringify({ ...good, branch: "main" }));
+    assert.deepEqual([readState(home, id), listStates(home)], [null, []]);
+    writeFileSync(join(worktreesDir(home), `${id}.json`), JSON.stringify(good));
+    assert.deepEqual([readState(home, id), listStates(home).length], [good, 1]);
 });

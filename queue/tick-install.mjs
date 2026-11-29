@@ -3,20 +3,23 @@
 // add to the crontab by hand, which is never edited here. The texts are pure functions; files and commands go through
 // deps, so tests use a made-up home folder and stand-ins for launchctl and systemctl.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { shellWord } from "./args.mjs";
 import { OWNER_ONLY } from "./timetable.mjs";
+import { absolutePath } from "./git.mjs";
 
 export const AGENT_LABEL = "com.deployontime.schedule-tick";
 export const UNIT = "dotime-schedule-tick";
 // The variables the tick and the runs it starts need from the shell that installs it.
 const PASSED_ON = ["PATH", "DOTIME_TZ", "DOTIME_NOTIFY", "DOTIME_NOTIFY_CMD"];
 
-/** Runs a program with a time limit and gives { status, stdout, stderr }; status is null when it could not run. */
+/** Runs a program with a time limit, with only the absolute entries of PATH (absolutePath), and gives
+ *  { status, stdout, stderr }; status is null when it could not run. */
 export function runProgram(program, args) {
-    const ran = spawnSync(program, args, { encoding: "utf8", timeout: 10_000 });
+    const ran = spawnSync(program, args, { encoding: "utf8", timeout: 10_000, env: absolutePath(process.env) });
     return { status: ran.error ? null : ran.status, stdout: ran.stdout ?? "", stderr: ran.stderr ?? ran.error?.message ?? "" };
 }
 
@@ -35,10 +38,19 @@ export function stableNode(execPath, pathVar = "", { real = realpathSync } = {})
     return execPath;
 }
 
-/** The environment the tick gets: PATH and the DOTIME_ variables that are set, and always the state folder. */
+/** The entries of a PATH value that are empty or not absolute, such as "." or "node_modules/.bin": in a system entry
+ *  they would be read against whatever folder the tick starts in. */
+export const relativePathEntries = (pathVar) => String(pathVar ?? "").split(delimiter).filter((dir) => !isAbsolute(dir));
+
+/** The environment the tick gets: PATH with only its absolute entries, the DOTIME_ variables that are set, and always
+ *  the state folder. */
 export function tickEnv(env, home) {
     const out = {};
     for (const name of PASSED_ON) if (env[name]) out[name] = env[name];
+    if (out.PATH !== undefined) {
+        const kept = out.PATH.split(delimiter).filter((dir) => dir && isAbsolute(dir)).join(delimiter);
+        if (kept) out.PATH = kept; else delete out.PATH;
+    }
     out.DOTIME_HOME = home;
     return out;
 }
@@ -168,6 +180,20 @@ export function tickInstalled(where, deps) {
     return plan.files.every((f) => existsSync(f.path));
 }
 
+/** Writes text to a new owner-only file next to path and renames it over path, so path is never open under another
+ *  mode and a link or second name of the old file is left as it was. The new file is removed when that fails. */
+function writeOwnerOnly(path, text) {
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+        writeFileSync(temp, text, { mode: OWNER_ONLY, flag: "wx" });
+        chmodSync(temp, OWNER_ONLY);
+        renameSync(temp, path);
+    } catch (e) {
+        rmSync(temp, { force: true });
+        throw e;
+    }
+}
+
 const commandText = (words) => words.map(shellWord).join(" ");
 
 /** Makes the tick's log for its owner alone, before the system entry writes to it: it names commands and folders. */
@@ -204,9 +230,13 @@ export function cmdInstall(dry, where, deps) {
     }
     for (const words of plan.before) deps.run(words[0], words.slice(1));
     deps.makeLog?.(where.log);
+    const dropped = relativePathEntries((deps.env ?? process.env).PATH).filter((dir) => dir !== "");
+    if (dropped.length) say(`schedule install: the tick's PATH leaves out the entries that are not absolute: ${dropped.join(", ")}`);
     for (const file of plan.files) {
         mkdirSync(dirname(file.path), { recursive: true });
-        writeFileSync(file.path, file.text);
+        // Owner only: the files can hold DOTIME_NOTIFY_CMD. A file that was there before is replaced, never written
+        // through, so its text is never readable under its old mode.
+        writeOwnerOnly(file.path, file.text);
         print(`schedule install: wrote ${file.path}`);
     }
     for (const words of plan.commands) {

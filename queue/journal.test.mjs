@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isolateProcess, tempDir } from "./testkit.mjs";
 
@@ -19,7 +20,8 @@ const run = (fields = {}) => JSON.stringify({
 });
 
 test("parseLines: keeps JSON lines and objects, skips anything else", () => {
-    assert.deepEqual(parseLines(['{"exit":0}', "", "{half", { exit: 5 }, null, "[]"]), [{ exit: 0 }, { exit: 5 }, []]);
+    assert.deepEqual(parseLines(['{"exit":0}', "", "{half", { exit: 5 }, null, "[]"]), [{ exit: 0 }, { exit: 5 }]);
+    assert.deepEqual(parseLines(["null", "7", "[1]", '"s"', "true", '{"exit":1}', [2], 3]), [{ exit: 1 }], "only object rows");
 });
 
 test("addWait: adds the time to every gate in the blocks", () => {
@@ -324,4 +326,30 @@ test("record and skipStamp: the command is stored with its secrets hidden, and o
     const found = findStamp([line(raw)], folder, "k1", opts);
     assert.equal(found.stamp, null, "the hidden value is not found by --match");
     assert.equal(findStamp([line(raw)], folder, "unit", opts).text.includes("k1"), false, "nor printed");
+});
+
+/** Runs code (an ES module body) in a child node with a time limit, so a read that waits forever fails the test
+ *  instead of stopping it; gives what the code printed. */
+function inChild(code) {
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(ran.signal, null, "the read did not wait on the FIFO");
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+}
+/** A FIFO at a new path in a new folder. */
+function fifo(name) {
+    const path = join(tempDir(name), "fifo");
+    const made = spawnSync("mkfifo", [path]);
+    assert.equal(made.status, 0, "mkfifo is there");
+    return path;
+}
+
+test("readLines: a FIFO or a link in place of the journal gives no lines, and is never waited on", () => {
+    const pipe = fifo("journal-fifo");
+    const mod = JSON.stringify(new URL("./journal.mjs", import.meta.url).href);
+    assert.equal(inChild(`import { readLines } from ${mod}; console.log(readLines(${JSON.stringify(pipe)}).length);`), "0");
+    const dir = tempDir("journal-link"), real = join(dir, "elsewhere.jsonl"), link = join(dir, "journal.jsonl");
+    writeFileSync(real, "{}\n");
+    symlinkSync(real, link);
+    assert.deepEqual([readLines(real).length, readLines(link)], [1, []]);
 });

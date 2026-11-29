@@ -1,12 +1,14 @@
 // The flaky flag: a check that both passed and failed on one commit, each time with a clean tree, got different
 // results from the same code, so a failure of it may not come from the change at hand. It is advice only: nothing in
 // here changes how a run ends, whether it is skipped or refused, or its exit code. Checks are told apart by the rule
-// the repeated-failure stop uses (sameCheck in failstop.mjs).
+// the repeated-failure stop uses (sameCheck in failstop.mjs), and runs count together only when they also ran the
+// same command (sameRunCommand in redact.mjs, the rule of the pass stamp): a pass of `true` under a check's label
+// never makes a real failure of that check look flaky.
 import { ageText } from "./clock.mjs";
 import { sameCheck } from "./failstop.mjs";
 import { isFailedRun, isStopped, lineProject, parseLines } from "./journal.mjs";
 import { UNLABELLED, UNSTAMPED_KINDS } from "./kinds.mjs";
-import { commandKey } from "./redact.mjs";
+import { commandKey, sameRunCommand } from "./redact.mjs";
 import { DAY } from "./units.mjs";
 
 export const FLAKY_WINDOW_DAYS = 14;
@@ -48,16 +50,19 @@ function mixedOf(runs) {
     return mixedCommits ? { mixedCommits, passes, fails, lastEndedAt: new Date(last).toISOString() } : null;
 }
 
+/** Is a row a run of job's check with job's command? job: { label, cmd, cmdKey, project, cwd }. */
+const sameRun = (job, row) => sameCheck(job, row) && sameRunCommand(row, job);
+
 const checkOf = (row) => ({ label: row.label, cmd: commandKey(row.cmd) ?? null, project: lineProject(row), cwd: row.cwd ?? null });
 
 /** The flaky checks in the window, newest mixed run first. lines: journal lines or rows. opts: { now, windowDays,
  *  from }. Each: { label, project, cwd, cmd, mixedCommits, passes, fails, lastEndedAt }. The newest run of a check
- *  stands for it: an older run joins the first check whose newest run sameCheck takes it for. */
+ *  stands for it: an older run joins the first check whose newest run has its check and its command. */
 export function flakyChecks(lines, opts = {}) {
     const checks = [];
     const newestFirst = countedRows(lines, opts).sort((a, b) => endOf(b) - endOf(a));
     for (const row of newestFirst) {
-        const check = checks.find((c) => sameCheck(c.job, row));
+        const check = checks.find((c) => sameRun({ ...c.job, cmd: c.runs[0].cmd, cmdKey: c.runs[0].cmdKey }, row));
         if (check) check.runs.push(row);
         else checks.push({ job: checkOf(row), runs: [row] });
     }
@@ -67,10 +72,11 @@ export function flakyChecks(lines, opts = {}) {
     }).sort((a, b) => Date.parse(b.lastEndedAt) - Date.parse(a.lastEndedAt));
 }
 
-/** The flaky facts of one check, or null when it is not flaky. job: { label, cmd, project, cwd }, as for failStop.
- *  opts: { now, windowDays }. Returns { mixedCommits, passes, fails, lastEndedAt, note }. */
+/** The flaky facts of one check, or null when it is not flaky. job: { label, cmd, cmdKey, project, cwd }, as for
+ *  failStop; only runs of the same command count. opts: { now, windowDays }. Returns { mixedCommits, passes, fails,
+ *  lastEndedAt, note }. */
 export function flakyFor(lines, job, opts = {}) {
-    const mixed = mixedOf(countedRows(lines, opts).filter((row) => sameCheck(job, row)));
+    const mixed = mixedOf(countedRows(lines, opts).filter((row) => sameRun(job, row)));
     if (!mixed) return null;
     const days = opts.windowDays ?? FLAKY_WINDOW_DAYS;
     const times = mixed.mixedCommits === 1 ? "once" : `${mixed.mixedCommits} times`;

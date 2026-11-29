@@ -3,6 +3,50 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+A hardening pass on input, output and the state folder.
+
+Upgrading changes what you may notice in these ways:
+
+- A state folder that belongs to another user is no longer used: every command, the reaper, the schedule tick and
+  the MCP server print one line and exit 1 instead of going on with a warning.
+- `run --label` and `schedule add --label` refuse a label with control characters or over 200 characters (exit 2).
+  A job already in `schedule.json` with such a label is still started by each tick, but the run it starts exits 2
+  before it writes a journal line, so `last:` in `schedule list` does not show it; only `schedule-runs/<id>.log` does.
+  `schedule remove <id>` and a new `add` fix it. `release --label` and the MCP `queue_run` label follow the same rule.
+- `schedule add` and `schedule list` print what a job runs and where: the line now has
+  `; command <command>, in <folder>[, isolated];` before `next:`. A script that reads these lines may need a change.
+- `run --kind` takes only `test`, `lint`, `build`, `deploy`, `security`, `release`, `debug` and `other`, in any
+  case; any other kind exits 2. `--kind release` is kept for the release job, and `--kind security` lifts the
+  repeated-failure stop only for the queue's own scan.
+- The text `setup --write` puts in agent files has one more sentence: a code of 3, 75 or 124 is the queue's only with
+  its `refused:`, `gave up:` or `timed out:` line on stderr. Run `dotime-queue setup --write` again to update it.
+
+What else changed:
+
+- **Printed text is cleaned**: every line the queue writes itself and every MCP tool result, the output tail of
+  `queue_job` included, has its control characters and direction marks removed; tabs and line feeds stay. The output
+  of a job under `run` still passes through as the job wrote it. A stored label, from an old journal row, a slot file
+  or `schedule.json`, is shown on one line: a line feed, carriage return, tab, line separator (U+2028) or paragraph
+  separator (U+2029) in it becomes a space.
+  The `queue_job` description says the tail is the command's own, untrusted output.
+- **State files**: a FIFO or device in place of a settings file or the command key is reported at once instead of
+  blocking; a line is never appended through a link, and an MCP job log that is a link or not a regular file is
+  refused; a cut-off last line of the journal gets its line feed before the next line.
+- **Flaky checks** count runs together only when they ran the same command, so a pass of `true` under a check's label
+  never makes a real failure look flaky.
+- **Lost MCP jobs** start again only at `queue_run`, `queue_security` or `tasks/get`, never at a read-only tool, with
+  their words built again from the stored fields.
+- **`schedule add` and `list`** show what a job runs and in which folder, with secret values hidden.
+- **The reaper** judges one-shot test commands in linear time, lists only your own processes, and sends KILL only to
+  a process that still has the start time it noted.
+- **Host tools and git**: system tools are started from absolute `PATH` entries only; git variables such as
+  `GIT_DIR` set by a hook do not reach the queue's own git calls; `discard` and `integrate` refuse a state file that
+  points outside its job; `schedule install` writes its files 600 and keeps only absolute `PATH` entries.
+- **Docs**: a trust boundary section in SECURITY.md (same-user tool, cooperative limits, one MCP view per user,
+  untrusted job output, repository hooks, worktrees are not a sandbox, not as root).
+
 ## 0.4.1
 
 A documentation release: no code changed since 0.4.0.

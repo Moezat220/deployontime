@@ -3,7 +3,7 @@
 // lost on the way.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -200,6 +200,46 @@ test("discard: refuses unmerged commits and uncommitted changes without --force,
     }
     assert.deepEqual([branches(box.repo), worktreeCount(box.repo), status(box.repo)], [["master"], 1, ""]);
     assert.equal((await cli(box, ["discard", "--force"])).code, 2);
+});
+
+test("discard and integrate refuse a state file whose folder, branch, base or links the queue would not have made", async () => {
+    const box = sandbox();
+    const job = await isolated(box, "shop-api: edit", editLine(1, "ONE"));
+    const other = await isolated(box, "shop-api: other", editLine(2, "TWO"));
+    const file = join(worktreesDir(box.home), `${job.id}.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    const sibling = join(dirname(worktreesDir(box.home)), `worktrees-x`, `victim-${job.id}`);
+    mkdirSync(sibling, { recursive: true });
+    writeFileSync(join(sibling, "keep.txt"), "mine\n");
+    git(box.repo, "branch", "keep-me");
+    const tampered = [
+        { worktree: sibling },
+        { worktree: join(worktreesDir(box.home), "..", "worktrees-x", `victim-${job.id}`) },
+        { worktree: other.worktree },
+        { branch: "keep-me" },
+        { branch: other.branch },
+        { base: "--all" },
+        { baseBranch: "--orphan" },
+        { links: ["../../keep.txt"] },
+        { linkPaths: [sibling] },
+    ];
+    for (const change of tampered) {
+        const text = JSON.stringify({ ...kept, ...change });
+        writeFileSync(file, text);
+        for (const words of [["discard", job.id, "--force"], ["integrate", job.id, "--", ...PASS]]) {
+            const out = await cli(box, words);
+            assert.equal(out.code, 2, `${JSON.stringify(change)} ${words[0]}: ${out.stderr}`);
+            assert.match(out.stderr, new RegExp(`the state file of job ${job.id} is not one the queue wrote: .*; nothing was removed`));
+            assert.equal(readFileSync(file, "utf8"), text, "the state file is kept as it was");
+        }
+    }
+    assert.equal(readFileSync(join(sibling, "keep.txt"), "utf8"), "mine\n");
+    assert.deepEqual([existsSync(job.worktree), existsSync(other.worktree)], [true, true]);
+    assert.ok(branches(box.repo).includes("keep-me") && branches(box.repo).includes(other.branch) && branches(box.repo).includes(job.branch));
+    assert.equal((await cli(box, ["worktrees"])).stdout.includes(other.id), true, "the other job is still listed");
+    writeFileSync(file, JSON.stringify(kept));
+    const out = await cli(box, ["discard", job.id, "--force"]);
+    assert.deepEqual([out.code, out.stderr], [0, `dotime-queue: discarded: job ${job.id}; removed ${job.worktree} and branch ${job.branch}\n`]);
 });
 
 test("discard: a worktree folder that was deleted by hand is forgotten by git, and its branch removed", async () => {
@@ -436,4 +476,52 @@ test("two integrates started at the same time: one lands, the other lands after 
     }
     assert.equal(readFileSync(join(box.repo, "notes.txt"), "utf8"), "ONE\ntwo\nthree\nfour\nFIVE\n");
     assert.deepEqual([branches(box.repo), status(box.repo), worktreeCount(box.repo)], [["master"], "", 1]);
+});
+
+test("discard and integrate refuse a job folder that is a link to another worktree, and remove nothing", async () => {
+    const box = sandbox();
+    const job = await isolated(box, "shop-api: edit", editLine(1, "ONE"));
+    const victim = join(realpathSync(dirname(box.repo)), "victim");
+    git(box.repo, "worktree", "add", "-q", "-b", "victim", victim);
+    writeFileSync(join(victim, "work.txt"), "not committed\n");
+    rmSync(job.worktree, { recursive: true, force: true });
+    symlinkSync(victim, job.worktree);
+    for (const words of [["discard", job.id, "--force"], ["integrate", job.id, "--", ...PASS]]) {
+        const out = await cli(box, words);
+        assert.equal(out.code, 2, `${words[0]}: ${out.stderr}`);
+        assert.match(out.stderr, /is a link, not a folder the queue made; nothing was removed/);
+    }
+    assert.equal(readFileSync(join(victim, "work.txt"), "utf8"), "not committed\n");
+    assert.ok(branches(box.repo).includes("victim") && branches(box.repo).includes(job.branch));
+});
+
+test("a link named like a temporary integrate worktree, with an owner file, never gets the worktree it points to removed", async () => {
+    const box = sandbox();
+    const dir = join(box.home, "worktrees");
+    mkdirSync(dir, { recursive: true });
+    const victim = join(realpathSync(dirname(box.repo)), "victim");
+    git(box.repo, "worktree", "add", "-q", "-b", "victim", victim);
+    writeFileSync(join(victim, "work.txt"), "not committed\n");
+    const dead = await deadPid();
+    const name = `0a1b2c3d-integrate-${dead}-11111111`;
+    symlinkSync(victim, join(dir, name));
+    writeFileSync(join(dir, `${name}.owner.json`), JSON.stringify({ pid: dead, born: MY_BORN - 1000, top: box.repo, job: "0a1b2c3d" }));
+    const job = await isolated(box, "shop-api: look", PASS);
+    assert.equal((await cli(box, ["worktrees"])).code, 0);
+    assert.equal((await cli(box, ["discard", job.id])).code, 0);
+    assert.equal(readFileSync(join(victim, "work.txt"), "utf8"), "not committed\n");
+    assert.match(git(box.repo, "worktree", "list", "--porcelain"), new RegExp(`^worktree ${victim}$`, "m"));
+});
+
+test("integrate: a link put in place of the job's folder while the check runs is not followed when the job is removed", async () => {
+    const box = sandbox();
+    const job = await isolated(box, "shop-api: edit", editLine(1, "ONE"));
+    const victim = join(realpathSync(dirname(box.repo)), "victim");
+    git(box.repo, "worktree", "add", "-q", "-b", "victim", victim);
+    const swap = [NODE, "-e", `const fs = require("node:fs"); fs.rmSync(${JSON.stringify(job.worktree)}, { recursive: true, force: true }); `
+        + `fs.symlinkSync(${JSON.stringify(victim)}, ${JSON.stringify(job.worktree)});`];
+    const out = await cli(box, ["integrate", job.id, "--", ...swap]);
+    assert.match(out.stderr, /the job was kept: .*is a link/);
+    assert.equal(existsSync(join(victim, "notes.txt")), true, "the other worktree is still there");
+    assert.match(git(box.repo, "worktree", "list", "--porcelain"), new RegExp(`^worktree ${victim}$`, "m"));
 });

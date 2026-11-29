@@ -162,6 +162,24 @@ export function parseMaxWait(args, fallback) {
     return raw !== "" && Number.isFinite(minutes) && minutes >= 0 ? minutes : null;
 }
 
+/** The longest label the queue takes, the limit the MCP tools have as well. */
+export const LABEL_MAX = 200;
+// Control characters and the marks that turn text direction around, which a label printed to another agent's
+// terminal must not hold.
+const LABEL_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+/** Why a --label cannot be used, or null when it can: it holds a control character, or it is longer than
+ *  LABEL_MAX characters. A label without a colon stays valid. */
+export function labelProblem(label) {
+    if (LABEL_CONTROL_RE.test(label)) return "--label must not contain line breaks, other control characters or direction marks";
+    if (label.length > LABEL_MAX) return `--label is ${label.length} characters long; at most ${LABEL_MAX} are taken`;
+    return null;
+}
+
+/** The kinds --kind takes, in any case. security and release keep their own rules only for the queue's own scan and
+ *  release job (see run.mjs). */
+export const RUN_KINDS = Object.freeze(["test", "lint", "build", "deploy", "security", "release", "debug", "other"]);
+
 /** Reads the words of `run`. Returns { label, cmd, priority, noSkip, maxWait, maxRun, kind, afterFix }, with
  *  isolate: true added for --isolate, or { error } with the text to print. settings.maxWaitMin is the wait limit
  *  without --max-wait. */
@@ -174,14 +192,19 @@ export function parseRunArgs(args, settings) {
     if (maxWait === null) return { error: "--max-wait wants a number of minutes, 0 or more; 0 means no limit" };
     const maxRun = parseMaxRun(args);
     if (Number.isNaN(maxRun)) return { error: "--max-run wants a positive number of minutes" };
+    const label = opt(args, "--label")?.trim() || UNLABELLED;
+    const badLabel = labelProblem(label);
+    if (badLabel) return { error: badLabel };
+    const kind = opt(args, "--kind")?.toLowerCase();
+    if (kind !== undefined && !RUN_KINDS.includes(kind)) return { error: `--kind must be one of ${RUN_KINDS.join(", ")}` };
     return {
-        label: opt(args, "--label")?.trim() || UNLABELLED,
+        label,
         cmd: args.slice(cut + 1),
         priority: flagWords(args).includes("--priority"),
         noSkip: flagWords(args).includes("--no-skip"),
         maxWait,
         maxRun,
-        kind: opt(args, "--kind"),
+        kind,
         afterFix: opt(args, "--after-fix")?.trim() || null,
         ...(flagWords(args).includes("--isolate") ? { isolate: true } : {}),
     };

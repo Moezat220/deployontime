@@ -8,9 +8,13 @@
 // and sends on file descriptor 3 the class that output points to: never the output itself.
 import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { constants as osConstants } from "node:os";
 import { isMainModule, loadSettings } from "./settings.mjs";
-import { alive, signalGroup } from "./proctree.mjs";
+import { alive, sameProcess, signalGroup, treePids } from "./proctree.mjs";
+import { probeProcessAges } from "./probes.mjs";
+import { parseElapsed } from "./ps.mjs";
+import { startMarks } from "./linux.mjs";
 import { textReason } from "./failreason.mjs";
 import { outputSinks, readOutput, sourceOf } from "./outputfile.mjs";
 
@@ -28,8 +32,34 @@ export function exitPlan({ code = null, signal = null }) {
     return { reraise: signal, orExit: shellCode };
 }
 
+const RELEASE_JOB = fileURLToPath(new URL("./release-job.mjs", import.meta.url));
+
+/** True when the command is the queue's own release job. Its steps run in a session of their own on purpose: once the
+ *  release process is gone, a running deploy is relayed and finishes on its own, never stopped halfway. So for it the
+ *  stop after the queue is gone reaches only the wrapper's own group, never the processes below it by parent pid. */
+export const groupOnlyStop = (program, args) => program === process.execPath && args[0] === RELEASE_JOB;
+
 /** True when the queue process that started the wrapper is gone: it is no longer the parent, or it has died. */
 export const queueGone = ({ ppid, queuePid, isAlive = alive }) => ppid !== queuePid || !isAlive(queuePid);
+
+/** The processes of a job below the wrapper, each with its start time in ms and, on Linux, its start marks: a Map of
+ *  pid to { startedAt, ticks, boot }. A pid whose age cannot be read is left out, so it never gets a later KILL. */
+export function rememberPids(pids, { ages = (list) => parseElapsed(probeProcessAges(list)), marks = startMarks, now = Date.now } = {}) {
+    const read = pids.length ? ages(pids) : new Map();
+    const at = now();
+    return new Map(pids.filter((pid) => read.has(pid)).map((pid) => [pid, { startedAt: at - read.get(pid) * 1000, ...marks(pid) }]));
+}
+
+/** Sends KILL to each remembered pid that still names the process that had it then (sameProcess, strict): a pid given
+ *  to another process in the meantime is left alone. Returns the pids it signalled. */
+export function killRemembered(remembered, { same = sameProcess, kill = (pid, signal) => process.kill(pid, signal) } = {}) {
+    const sent = [];
+    for (const [pid, { startedAt, ticks, boot }] of remembered) {
+        if (!same(pid, startedAt, { strict: true, ticks, boot })) continue;
+        try { kill(pid, "SIGKILL"); sent.push(pid); } catch { /* gone already, or not ours */ }
+    }
+    return sent;
+}
 
 /** The line the wrapper sends on file descriptor 3 when the command cannot be started. */
 export const startFailureLine = (message) => `${JSON.stringify({ startFailed: message })}\n`;
@@ -109,6 +139,19 @@ function main() {
     const ignore = () => {};
     // A group that is already gone needs no signal.
     const signalOwnGroup = (signal) => signalGroup(process.pid, signal);
+    // The job's processes below the wrapper by parent pid first, which also catches one that started a session or
+    // group of its own, then the group, which holds the wrapper itself. A process that left by forking twice has
+    // another parent by now and is not found.
+    const groupOnly = groupOnlyStop(program, args);
+    const below = () => (groupOnly ? [] : treePids(process.pid).filter((pid) => pid !== process.pid));
+    const signalJob = (signal) => {
+        const pids = below();
+        for (const pid of pids) {
+            try { process.kill(pid, signal); } catch { /* gone already, or not ours */ }
+        }
+        signalOwnGroup(signal);
+        return pids;
+    };
 
     // With default handlers the wrapper would die before the job and lose its exit status.
     for (const signal of FORWARDED) process.on(signal, ignore);
@@ -116,13 +159,20 @@ function main() {
     const sinks = outputSinks();
     const job = spawn(program, args, { stdio: "inherit" });
 
-    let orphaned = false;
+    // Once the queue is gone: TERM to the job, and after the grace KILL to what is left. The pids met by the TERM walk
+    // are remembered with their start times: a process in a session of its own that ignores TERM is no longer found
+    // below the wrapper once the job has ended, so it gets its KILL by the remembered pid, after the start-time check.
+    let orphaned = null;
     const watch = setInterval(() => {
         if (!queueGone({ ppid: process.ppid, queuePid })) return;
         clearInterval(watch);
-        orphaned = true;
-        signalOwnGroup("SIGTERM");
-        setTimeout(() => signalOwnGroup("SIGKILL"), killGraceMs);
+        const remembered = rememberPids(below());
+        signalJob("SIGTERM");
+        orphaned = new Promise((done) => setTimeout(() => {
+            killRemembered(remembered);
+            signalJob("SIGKILL");
+            done();
+        }, killGraceMs));
     }, orphanCheckMs);
     watch.unref();
 
@@ -134,8 +184,7 @@ function main() {
         }
         process.exit(NO_START_EXIT);
     });
-    job.on("exit", (code, signal) => {
-        if (orphaned) signalOwnGroup("SIGKILL");
+    const end = (code, signal) => {
         const sent = failureReport({ code, signal }, sinks);
         if (sent) try { writeSync(3, reasonLine(sent)); } catch { /* no report pipe: the queue records unknown */ }
         const plan = exitPlan({ code, signal });
@@ -143,6 +192,11 @@ function main() {
         for (const name of FORWARDED) process.off(name, ignore);
         process.kill(process.pid, plan.reraise);
         setTimeout(() => process.exit(plan.orExit), 1000);
+    };
+    // An orphaned job ends only once the KILL step after the grace has run, which also ends the wrapper's own group.
+    job.on("exit", (code, signal) => {
+        if (orphaned) orphaned.then(() => { signalOwnGroup("SIGKILL"); end(code, signal); });
+        else end(code, signal);
     });
 }
 

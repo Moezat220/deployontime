@@ -4,7 +4,7 @@
 import { cleanEnv, feedCpuReading, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -434,6 +434,23 @@ test("tick: a second tick while one holds the lock returns 0 at once and does no
     assert.equal(b.stored()[0].lastDue, undefined);
 });
 
+test("tick: a lock held for over ten minutes by a live tick gives exactly one notice and is not taken over", () => {
+    const b = bench([job()]);
+    writeFileSync(b.files.scheduleLock, JSON.stringify({ pid: process.pid, born: BORN }));
+    const other = { ...b.deps, owner: { pid: 5999, born: T0 } };
+    // The lock's age is read against the wall clock, as file times are.
+    const aged = (ms) => utimesSync(b.files.scheduleLock, (Date.now() - ms) / 1000, (Date.now() - ms) / 1000);
+    aged(5 * MINUTE);
+    assert.equal(runTick(b.files, { ...other, now: () => T0 }), 0);
+    assert.deepEqual(b.seen.notices, [], "not yet at five minutes");
+    aged(15 * MINUTE);
+    for (const at of [T0, T0 + MINUTE, T0 + 2 * MINUTE]) assert.equal(runTick(b.files, { ...other, now: () => at }), 0);
+    assert.equal(b.seen.notices.length, 1);
+    assert.match(b.seen.notices[0][1], new RegExp(`process ${process.pid} holds`));
+    assert.deepEqual(JSON.parse(readFileSync(b.files.scheduleLock, "utf8")), { pid: process.pid, born: BORN }, "still the holder's");
+    assert.deepEqual(b.seen.starts, []);
+});
+
 test("tick: a job whose folder is gone is journalled as could-not-start, and its due time is used up", () => {
     const b = bench([job({ cwd: "/nonexistent/shop-api" })]);
     b.tick(T0 + MINUTE);
@@ -507,7 +524,7 @@ test("acceptance: a job every minute runs through the real run path, history cou
         "docs-site: jobs 2, failed 0, stopped 0, timed out 0, refused 0, gave up 0, lost 0, flaky 0, scheduled 2",
     ]);
     const list = r.cli(["schedule", "list"]);
-    assert.match(list.stdout, new RegExp(`^schedule ${j.id}: "docs-site: link check", every 1m, enabled; next: .*; last: ran, exit 0\\n$`));
+    assert.match(list.stdout, new RegExp(`^schedule ${j.id}: "docs-site: link check", every 1m, enabled; command .*, in .*; next: .*; last: ran, exit 0\\n$`));
     assert.equal(cmdSchedule(["disable", j.id], r.files, r.deps), 0);
     r.clock.now = created + 5 * MINUTE;
     r.printed.length = 0;
@@ -632,4 +649,24 @@ test("tick: a journal read cut off by its cap never makes the last run lost, and
     assert.deepEqual(b.journal().filter((r) => r.outcome === "lost"), [], "no lost line while the run's own line was not read");
     assert.equal(b.seen.printed[0], 'schedule tick: not judged lost 0a1b2c3d "shop-api: lint", the last run, pid 5000, is gone, but the '
         + "journal could not be read back to its start (over the read cap); it counts as free");
+});
+
+test("startRun: a link or a FIFO in place of the run's log is refused; what the link points to is never written", () => {
+    const files = paths({ DOTIME_HOME: tempDir("tick-log-home") });
+    mkdirSync(files.scheduleRuns, { recursive: true });
+    const target = join(tempDir("tick-log-target"), "keep.txt");
+    writeFileSync(target, "mine\n");
+    const one = job({ cwd: tempDir("tick-log-cwd") });
+    symlinkSync(target, join(files.scheduleRuns, `${one.id}.log`));
+    const linked = startRun(one, files, { spawn: () => assert.fail("no start") });
+    assert.match(linked.error, /cannot be opened|not a regular file/);
+    assert.equal(readFileSync(target, "utf8"), "mine\n");
+    const pipe = join(files.scheduleRuns, "fifo-run.log");
+    assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+    const code = `import { startRun } from ${JSON.stringify(new URL("./tick.mjs", import.meta.url).href)}; `
+        + `const r = startRun({ id: "fifo-run", cwd: ${JSON.stringify(one.cwd)}, label: "x", command: ["true"] }, `
+        + `{ scheduleRuns: ${JSON.stringify(files.scheduleRuns)} }, { spawn: () => { throw new Error("no start"); } }); console.log(r.error);`;
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(ran.signal, null, "the open did not wait on the FIFO");
+    assert.match(ran.stdout, /cannot be opened|not a regular file/, ran.stderr);
 });

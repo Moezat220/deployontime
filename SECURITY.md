@@ -47,14 +47,36 @@ In scope: problems in DeployOnTime's own code, for example:
 - The time limit or the reaper stopping processes it was not meant to stop
 - Reading or writing files outside `~/.dotime`, or unsafe handling of files inside it (such as symlink tricks)
 - Secrets from commands or environment variables leaking into the journal, history or other saved state
-- Another user on the same computer being able to read or change the queue's state
+- Another user on the same computer being able to read or change the queue's state, or to feed it settings, schedules
+  or jobs
 
 Out of scope:
 
 - Problems in the commands you run through the queue
 - Problems in Node.js, git, macOS or Linux themselves (please report those to their own projects)
-- Attacks that need someone to already control your user account
+- Attacks that need someone to already control your user account, including one of your own agents changing the
+  queue's files to get around its limits (see [Trust boundary](#trust-boundary))
 - The queue working as designed, such as jobs waiting, time limits or the retry block (open a normal issue if the behavior seems wrong)
+
+## Trust boundary
+
+DeployOnTime is a tool of one user on one computer. What it protects, and what it does not:
+
+- **Your user against other users.** The state folder is private to you (mode 700, files 600), and the queue refuses
+  to use one that belongs to another account. The reaper looks only at your own processes.
+- **Not your agents against each other.** The queue is cooperative. Any process that runs as you can edit
+  `config.json`, the journal, the slots, `schedule.json` and `mcp-jobs/`, or run its commands without the queue. Its
+  limits keep well-behaved agents from crowding the computer by mistake; they are not an enforcement boundary
+  between processes of one user.
+- **One MCP view per user.** Every `dotime-mcp` server of one user shares the state folder: every agent of that user,
+  in any project, can see the state and output of every job and stop it. Job ids are not secrets.
+- **The output of a job is untrusted.** `queue_job` hands back the command's own output with control characters
+  removed; it may still claim anything. The `exitCode`, `outcome` and `ok` fields come from the queue.
+- **Repositories are trusted as your own git trusts them.** The queue runs git in your repositories, so their hooks
+  and filters run as you, as with any git command. Use it only in repositories you would run git in.
+- **A worktree is not a sandbox.** An isolated run works in a separate folder, with your files, network and keys.
+- **Do not run it as root.** It is made for a normal user account.
+- **Versions.** Node 22 and git 2.31 or newer are required; they are not checked at the start.
 
 ## Good-faith research
 

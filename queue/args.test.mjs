@@ -1,8 +1,33 @@
 import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FLAGS, flagError, SCHEDULE_FLAGS, SCRIPT_FLAGS, opt, parseMaxRun, parseMaxWait, parseRunArgs, shellWord, USAGE } from "./args.mjs";
+import {
+    FLAGS, flagError, LABEL_MAX, labelProblem, RUN_KINDS, SCHEDULE_FLAGS, SCRIPT_FLAGS, opt, parseMaxRun, parseMaxWait, parseRunArgs, shellWord,
+    USAGE,
+} from "./args.mjs";
 import { DEFAULTS } from "./settings.mjs";
+
+test("parseRunArgs: --kind takes the listed kinds in any case, stored lower case, and refuses any other", () => {
+    const kindOf = (kind) => parseRunArgs(["run", "--label", "shop: x", "--kind", kind, "--", "true"], DEFAULTS);
+    assert.deepEqual(RUN_KINDS, ["test", "lint", "build", "deploy", "security", "release", "debug", "other"]);
+    assert.deepEqual(["Security", "LINT", "other"].map((kind) => kindOf(kind).kind), ["security", "lint", "other"]);
+    const refusal = "--kind must be one of test, lint, build, deploy, security, release, debug, other";
+    for (const kind of ["bogus", "e2e", "tests"]) assert.equal(kindOf(kind).error, refusal);
+    assert.equal(parseRunArgs(["run", "--", "true"], DEFAULTS).kind, undefined);
+});
+
+test("labelProblem and parseRunArgs: a label with a control character or over 200 characters is refused", () => {
+    const run = (label) => parseRunArgs(["run", "--label", label, "--", "true"], DEFAULTS);
+    for (const label of ["shop: \u001b[31mtests", "shop: tests\nsecond", "shop: \u0007bell", "shop: \u009btests", "shop: \u202etests"]) {
+        assert.match(labelProblem(label), /must not contain/, JSON.stringify(label));
+        assert.match(run(label).error, /^--label must not contain/, JSON.stringify(label));
+    }
+    assert.equal(LABEL_MAX, 200);
+    assert.match(run(`shop: ${"x".repeat(195)}`).error, /^--label is 201 characters long; at most 200 are taken$/);
+    assert.equal(run(`shop: ${"x".repeat(194)}`).label.length, 200);
+    assert.equal(run("no colon at all").label, "no colon at all", "a label without a colon stays valid");
+    assert.equal(labelProblem("shop: unit tests"), null);
+});
 
 test("flagError: accepts each subcommand's own flags in both spellings", () => {
     assert.equal(flagError([

@@ -1,7 +1,7 @@
 // Idle detection from CPU samples. A dev-server group that used almost no CPU over the idle window may be stopped
 // by the reaper; a job that holds a slot without using CPU only earns a notice. A sample is { t, cpu }, where cpu is
 // the summed CPU seconds of the whole group, and samples are ordered oldest first.
-import { TEST_RUN_RE } from "./commands.mjs";
+import { isTestRun } from "./commands.mjs";
 import { MINUTE } from "./units.mjs";
 
 /** A test for dev-server commands, from the reaper.serverPattern setting, compiled once: (command) => boolean. A
@@ -9,7 +9,7 @@ import { MINUTE } from "./units.mjs";
 export function serverTest(pattern) {
     let matcher;
     try { matcher = new RegExp(pattern); } catch { return () => false; }
-    return (command) => matcher.test(command) && !TEST_RUN_RE.test(command);
+    return (command) => matcher.test(command) && !isTestRun(command);
 }
 
 // marginMin: how much longer than the idle window samples are kept. bandMin: how far past the window the older

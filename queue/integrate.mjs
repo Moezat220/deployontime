@@ -4,13 +4,14 @@
 // check passed on: the merge itself and the check happen in a temporary worktree of their own.
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { writeJsonAtomic } from "./files.mjs";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { flagError } from "./args.mjs";
 import { minutesSince } from "./clock.mjs";
 import { sameProcess } from "./proctree.mjs";
 import {
-    BORN, MARKS, marksOf, branchExists, changesIn, checkoutOf, dropLeftovers, dropState, forgetWorktree, gitError, gitRun, hasIdentity, ID_RE,
-    knownWorktrees, linkIgnored, listStates, NO_LIMIT, ownerFile, readState, removeWorktree, tempName, untrackedFiles, worktreesDir,
+    BORN, MARKS, marksOf, branchExists, changesIn, checkState, checkoutOf, dropLeftovers, dropState, forgetWorktree, gitError, gitRun,
+    hasIdentity, ID_RE, knownWorktrees, linkIgnored, listStates, NO_LIMIT, ownerFile, readRawState, removeWorktree, tempName,
+    untrackedFiles, worktreesDir,
 } from "./worktree.mjs";
 
 const USAGE_EXIT = 2;
@@ -28,11 +29,20 @@ export function fastForward(top, commit, { env, run = gitRun } = {}) {
     return now === commit ? { ok: true } : { ok: false, error: gitError(forward), now };
 }
 
-/** The job an id names, or { error } for a word that is no id or names no kept job. */
+/** True when path is inside dir, both compared by real path. */
+const within = (dir, path) => {
+    const rel = relative(real(dir), real(path));
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+};
+
+/** The job an id names, or { error } for a word that is no id, names no kept job, or names a state file whose
+ *  folder, branch, base or links the queue would not have made (checkState); that file is left as it is. */
 function findJob(id, home) {
     if (!ID_RE.test(id ?? "")) return { error: `"${id ?? ""}" is not a job id; dotime-queue worktrees lists them` };
-    const state = readState(home, id);
-    return state ? { state } : { error: `no kept isolated job ${id}; dotime-queue worktrees lists them` };
+    const state = readRawState(home, id);
+    if (!state) return { error: `no kept isolated job ${id}; dotime-queue worktrees lists them` };
+    const why = checkState(home, state);
+    return why ? { error: `the state file of job ${id} is not one the queue wrote: ${why}; nothing was removed` } : { state };
 }
 
 /** `integrate <id> -- <check>`: refuses with exit 2, changing nothing, when the job did not pass, its worktree
@@ -97,6 +107,9 @@ export async function cmdIntegrate(args, ctx, deps) {
     // first: a change made there while the check ran keeps it. Files git does not track, such as an .env the job
     // made, go with the folder; { lines, gone } says how many.
     const removeJob = () => {
+        // Looked at again: the check ran in between, and a link put in place of the job's folder must not be followed.
+        const why = checkState(ctx.files.home, job);
+        if (why) return { lines: [`the job was kept: ${why}`, `dotime-queue discard ${job.id} removes the rest`], removedWhat: "" };
         const out = [];
         let gone = 0;
         if (existsSync(job.worktree)) {
@@ -239,8 +252,10 @@ export function cmdDiscard(args, ctx, deps) {
     if (known) {
         const removed = removeWorktree(top, job.worktree, job.links, { force: force || false, env });
         if (!removed.ok) problems.push(`${job.worktree} could not be removed: ${gitError(removed)}`);
-    } else if (there && real(job.worktree).startsWith(real(worktreesDir(ctx.files.home)))) {
+    } else if (there && within(worktreesDir(ctx.files.home), job.worktree)) {
         rmSync(job.worktree, { recursive: true, force: true });
+    } else if (there) {
+        problems.push(`${job.worktree} is not a worktree git knows, nor in ${worktreesDir(ctx.files.home)}, so it was left`);
     } else if (!there && !forgetWorktree(top, job.worktree, env)) {
         problems.push(`git could not forget the worktree ${job.worktree}`);
     }
@@ -254,7 +269,8 @@ export function cmdDiscard(args, ctx, deps) {
         return 1;
     }
     dropState(ctx.files.home, job.id);
-    say(`discarded: job ${job.id}; removed ${job.worktree} and branch ${job.branch}`);
+    const removed = [there ? job.worktree : null, hasBranch ? `branch ${job.branch}` : null].filter(Boolean);
+    say(`discarded: job ${job.id}; ${removed.length ? `removed ${removed.join(" and ")}` : "its folder and branch were gone already"}`);
     return 0;
 }
 

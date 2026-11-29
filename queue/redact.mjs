@@ -7,7 +7,7 @@
 // secret or auth (`X-Api-Key:`); and when it is the user and password in a URL (the part between `://` and `@`). Only the
 // words are looked at: the environment is never printed or stored, and the output of the commands is shown as it is.
 import { createHmac, randomBytes } from "node:crypto";
-import { linkSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dropOldTemp, tempName } from "./files.mjs";
 import { join } from "node:path";
 import { cmdString } from "./journal.mjs";
@@ -106,6 +106,22 @@ export const redactedCommand = (args) => cmdString(redactArgs(args));
 /** Whether redaction hides anything in these words. */
 export const hasSecret = (args) => redactedCommand(args) !== cmdString(args);
 
+// The C0 and C1 control characters but tab and line feed, DEL, and the marks that turn text direction around.
+const UNPRINTABLE_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text as it may be shown to a person or an agent: the control characters that move the cursor, change colours,
+ *  set a window title, ring a bell or turn the text direction around are removed; tabs and line feeds stay. Used for
+ *  everything the queue prints that may hold another program's words, such as a label or a job's output. */
+export const printable = (text) => String(text).replace(UNPRINTABLE_RE, "");
+
+// The characters that start a new line or column on a screen: line feed, carriage return, tab and the Unicode line and
+// paragraph separators.
+const LINE_BREAK_RE = /[\n\r\t\u2028\u2029]/g;
+
+/** Stored text, such as a label from the journal or schedule.json, as one printable line: line breaks and tabs become
+ *  a space, so a label can never print a line of its own that looks like one of the queue's. */
+export const oneLine = (text) => printable(String(text ?? "").replace(LINE_BREAK_RE, " "));
+
 // One word of a line cmdString() wrote: a bare word, or a JSON string for a word with other characters.
 const LINE_WORD = /\s*("(?:[^"\\]|\\.)*"|[^\s"]+)/y;
 
@@ -166,9 +182,23 @@ const SHORT_KEY_GRACE_MS = 1000;
 const KEY_TRIES = 300;
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 
+const KEY_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
+
+/** The bytes of the key file, opened so that a FIFO never blocks and a link is not followed; throws when it cannot be
+ *  read, and with code "ENOTREG" when it is not a regular file, which counts as a key that cannot be read. */
+function readKeyFile(file) {
+    const fd = openSync(file, KEY_READ_FLAGS);
+    try {
+        if (!fstatSync(fd).isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "ENOTREG" });
+        return readFileSync(fd);
+    } finally {
+        closeSync(fd);
+    }
+}
+
 /** The key in file when it has the right length, else null; throws when the file cannot be read. */
 function readGoodKey(file) {
-    const key = readFileSync(file);
+    const key = readKeyFile(file);
     return key.length === KEY_BYTES ? key : null;
 }
 
@@ -183,7 +213,7 @@ function loadKey(home) {
         for (let tries = 0; tries < KEY_TRIES; tries++) {
             let found;
             try {
-                found = readFileSync(file);
+                found = readKeyFile(file);
             } catch (e) {
                 if (e.code !== "ENOENT") return null;
             }

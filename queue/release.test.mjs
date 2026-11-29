@@ -4,7 +4,7 @@
 // security scan and the build; the command tests run the real CLI with a fake gitleaks first on PATH.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ const {
 } = await import("./release.mjs");
 const { OWNER } = await import("./slots.mjs");
 const { previousRelease, readReleases, releaseLines, releasesOf } = await import("./release-log.mjs");
-const { runDirect, runRelease, stepWatch } = await import("./release-job.mjs");
+const { runDirect, runRelease, say: releaseSay, stepWatch } = await import("./release-job.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -284,7 +284,7 @@ test("redaction: values after token, key, secret, password and auth flags, in bo
     assert.equal(redactedCommand(["d", "--token"]), "d --token");
 });
 
-test("kind release: never a pass stamp and never refused by the repeated-failure stop", () => {
+test("kind release: never a pass stamp, and the release job is never refused by the repeated-failure stop", () => {
     const settings = loadSettings({}, { configText: "{}" });
     const base = { label: "shop: release", project: "shop", projectKey: "shop", cwd: "/work/shop", head: "a".repeat(40), clean: true };
     const at = (min) => new Date(Date.parse("2026-01-01T00:00:00Z") + min * 60_000).toISOString();
@@ -294,9 +294,10 @@ test("kind release: never a pass stamp and never refused by the repeated-failure
     const rows = [failed(1), failed(2)];
     const request = {
         label: base.label, command: "node release-job.mjs", kind: "release", project: "shop", cwd: base.cwd, head: base.head,
-        fingerprint: "f1", queuedAt: Date.parse(at(3)), tz: "UTC",
+        fingerprint: "f1", queuedAt: Date.parse(at(3)), tz: "UTC", ownJob: true,
     };
     assert.equal(planJob(request, settings, rows).refusal, null);
+    assert.equal(planJob({ ...request, ownJob: false }, settings, rows).refusal !== null, true, "another command of kind release is refused");
     assert.equal(planJob({ ...request, kind: "deploy" }, settings, rows).refusal !== null, true, "a deploy job is still refused");
     const passed = [{ ...failed(4), exit: 0 }].map((r) => JSON.stringify(r));
     assert.equal(findStamp(passed, { project: "shop", head: base.head, clean: true, repository: true }, "", { tz: "UTC" }).stamp, null);
@@ -954,4 +955,28 @@ test("release --dry-run: a pass stamp older than the window run reads is no skip
     assert.match(old.stdout, /^release: 1\. check "shop: tests": would run; /m);
     const ran = await cli(box, ["run", "--label", "shop: tests", "--", ...check]);
     assert.doesNotMatch(ran.stderr, /skipped:/, "run makes no skip on it either");
+});
+
+test("release: a --label with a line break or a direction mark is refused with exit 2 before any lock or log line", async () => {
+    const box = sandbox();
+    for (const label of ["shop: release\nqueue: done", "shop: release\u202e"]) {
+        const ran = await cli(box, ["release", "--label", label]);
+        assert.equal(ran.code, 2, ran.stderr);
+        assert.match(ran.stderr, /--label must not contain line breaks, other control characters or direction marks/);
+    }
+    assert.deepEqual(releaseLog(box), []);
+    assert.deepEqual(journal(box), []);
+    assert.equal(existsSync(join(box.home, "release-locks")) && readdirSync(join(box.home, "release-locks")).length > 0, false);
+});
+
+test("release job: its stderr lines go through printable(), so a check label cannot move the cursor or set a title", () => {
+    const written = [];
+    const write = process.stderr.write;
+    process.stderr.write = (text) => written.push(String(text));
+    try {
+        releaseSay('release: check "shop: tests\u001b[2J\u001b]0;owned\u0007\u202e": npm test');
+    } finally {
+        process.stderr.write = write;
+    }
+    assert.deepEqual(written, ['dotime-queue: release: check "shop: tests[2J]0;owned": npm test\n']);
 });

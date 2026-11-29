@@ -145,23 +145,45 @@ export function killTree(leader, signal, { ps = null, kill = sendSignal } = {}) 
     return { pids, refused };
 }
 
+/** The start time of each pid in ms, from ages in seconds as parseElapsed gives them. */
+const startTimes = (ages, now) => new Map([...ages].map(([pid, seconds]) => [pid, now - seconds * 1000]));
+
 /** Sends TERM to a process group, waits graceMs, then sends KILL to the listed processes that are still there.
- *  Returns { stopped: true }, or { stopped: false, why } when a signal was refused. A group that is already gone
- *  counts as stopped. */
-export async function stopGroup(pgid, procs, { graceMs, isAlive = alive, kill = sendSignal }) {
+ *  The start time of each process is read when the stop begins and again after the grace: a pid that now has
+ *  another start time is another process that was given the same number, and gets no KILL. A pid still alive that has
+ *  no reading at the start, or when ps gives no answer at all after the grace, gets no KILL either: it cannot be told apart
+ *  from another process, so the stop counts as failed. Returns { stopped: true }, or { stopped: false, why } when a
+ *  signal was refused or a pid was left for want of a reading. A group that is already gone counts as stopped. ages(pids): a Map of pid to age in seconds. */
+export async function stopGroup(pgid, procs, {
+    graceMs, isAlive = alive, kill = sendSignal, ages = (pids) => parseElapsed(probeProcessAges(pids)), now = Date.now,
+}) {
+    const pids = procs.map((proc) => proc.pid);
+    const before = startTimes(ages(pids), now());
     const term = signalGroup(pgid, "SIGTERM", kill);
     if (!term.sent && term.code !== "ESRCH") return { stopped: false, why: `TERM refused (${term.code})` };
     await new Promise((done) => setTimeout(done, graceMs));
-    const refused = [];
+    const checked = pids.filter((pid) => before.has(pid));
+    const after = startTimes(checked.length ? ages(checked) : new Map(), now());
+    // ps counts whole seconds, and the two readings are a grace apart.
+    const samePid = (pid) => after.has(pid) && Math.abs(after.get(pid) - before.get(pid)) <= 2000;
+    // An empty second reading is no answer from ps, not a sign that every process is gone.
+    const noSecond = checked.length > 0 && after.size === 0;
+    const refused = [], unread = [];
     for (const proc of procs) {
         if (!isAlive(proc.pid)) continue;
+        if (!before.has(proc.pid) || noSecond) { unread.push(proc.pid); continue; }
+        if (!samePid(proc.pid)) continue;
         try {
             kill(proc.pid, "SIGKILL");
         } catch (e) {
             if (e.code !== "ESRCH") refused.push(`${proc.pid} (${e.code ?? e.message})`);
         }
     }
-    return refused.length ? { stopped: false, why: `KILL refused for pid ${refused.join(", ")}` } : { stopped: true };
+    const why = [
+        refused.length ? `KILL refused for pid ${refused.join(", ")}` : null,
+        unread.length ? `no start time could be read for pid ${unread.join(", ")}, so no KILL was sent` : null,
+    ].filter(Boolean);
+    return why.length ? { stopped: false, why: why.join("; ") } : { stopped: true };
 }
 
 /** Stops what is left in a job's process group once the wrapper that led it has ended: TERM to the group, then KILL

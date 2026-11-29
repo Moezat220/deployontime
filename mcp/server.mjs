@@ -58,6 +58,9 @@ function eraOf(id, params) {
     return { modern };
 }
 
+/** The tools that start a job; a call of one may also start again the lost jobs that asked for it. */
+const STARTS_JOBS = Object.freeze(["queue_run", "queue_security"]);
+
 /** A result in the shape of the era it is sent in: a modern one names its type and the server. */
 const shaped = (result, modern) => (modern ? { resultType: "complete", ...result, _meta: { [`${META}serverInfo`]: SERVER_INFO } } : result);
 
@@ -65,10 +68,11 @@ const shaped = (result, modern) => (modern ? { resultType: "complete", ...result
  *  reply from the client, an empty line). context() gives the settings, files and zone for one tool call, plus the
  *  tool deps. Nothing in here throws or ends the process. */
 export function createServer({ context, log = () => {} }) {
-    // Runs cut off by a restart are recorded, and the lost jobs that asked for it started again, before a request
-    // that reads or starts jobs is answered; a failure here never stops the request.
-    const withLost = (ctx) => {
-        try { lookAfterLost(ctx); } catch (e) { log(`lost jobs could not be looked after: ${e?.message ?? e}`); }
+    // Runs cut off by a restart are recorded before a request that reads or starts jobs is answered; the lost jobs
+    // that asked for it are started again only by a request that starts a job or waits on a task (rerun: true), so
+    // a tool marked read-only never starts one. A failure here never stops the request.
+    const withLost = (ctx, rerun = false) => {
+        try { lookAfterLost(ctx, { rerun }); } catch (e) { log(`lost jobs could not be looked after: ${e?.message ?? e}`); }
         return ctx;
     };
     const methods = {
@@ -98,16 +102,16 @@ export function createServer({ context, log = () => {} }) {
             if (typeof params?.name !== "string") return { error: "Invalid params: tools/call needs name, a string" };
             const args = params.arguments ?? {};
             if (!isPlain(args)) return { error: "Invalid params: arguments must be an object" };
-            const ctx = withLost(context());
+            const ctx = withLost(context(), STARTS_JOBS.includes(params.name));
             const out = callTool(params.name, args, ctx);
             if (!out) return { error: `Unknown tool: ${short(params.name)}` };
             // A job that started becomes a task for a client that asked for one; a refusal stays a plain result.
-            if (modern && ["queue_run", "queue_security"].includes(params.name) && !out.isError && wantsTasks(params)) {
+            if (modern && STARTS_JOBS.includes(params.name) && !out.isError && wantsTasks(params)) {
                 return { result: createdTask(out.structuredContent.jobId, ctx) };
             }
             return { result: out };
         },
-        "tasks/get": (params, modern) => (modern ? getTask(params, withLost(context())) : null),
+        "tasks/get": (params, modern) => (modern ? getTask(params, withLost(context(), true)) : null),
         "tasks/cancel": (params, modern) => (modern ? cancelTask(params, withLost(context())) : null),
         "tasks/update": (_params, modern) => (modern ? updateTask() : null),
     };
@@ -202,7 +206,7 @@ export async function main(env = process.env) {
     const log = (text) => process.stderr.write(`dotime-mcp: ${text}\n`);
     // Read again for every call, as each run of dotime-queue reads them, so a change to config.json counts at once.
     const context = () => ({ settings: loadSettings(env), files: paths(env), tz: timeZone(env), ...realToolDeps(env) });
-    privateState(paths(env).home, { say: (text) => log(text.replace(/^dotime-queue: /, "")) });
+    if (privateState(paths(env).home, { say: (text) => log(text.replace(/^dotime-queue: /, "")) }).foreign) return 1;
     try { pruneJobs(jobsDir(paths(env).home)); } catch (e) { log(`old jobs could not be pruned: ${e.message}`); }
     const server = createServer({ context, log });
     let closed = false;

@@ -3,6 +3,7 @@
 import { isolateProcess, tempDir } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -78,6 +79,19 @@ test("takeLock: the lock of a process that is gone, or of a pid that names a lat
     assert.equal(typeof release, "function");
     assert.deepEqual(asked, [{ pid: 4199, born: NOW - 3_600_000 }]);
     assert.deepEqual(JSON.parse(readFileSync(f.scheduleLock, "utf8")), ME);
+});
+
+test("takeLock: a lock with a live pid and no start time is taken over once it is older than two minutes", () => {
+    const f = files();
+    writeFileSync(f.scheduleLock, JSON.stringify({ pid: process.pid }));
+    utimesSync(f.scheduleLock, (NOW - 30_000) / 1000, (NOW - 30_000) / 1000);
+    assert.equal(takeLock(f.scheduleLock, ME, { isGone: () => false, now: NOW }), null, "a young one is kept");
+    utimesSync(f.scheduleLock, (NOW - 3 * 60_000) / 1000, (NOW - 3 * 60_000) / 1000);
+    assert.equal(typeof takeLock(f.scheduleLock, ME, { isGone: () => false, now: NOW }), "function");
+    assert.deepEqual(JSON.parse(readFileSync(f.scheduleLock, "utf8")), ME);
+    writeFileSync(f.scheduleLock, JSON.stringify({ pid: process.pid, born: NOW - 3_600_000 }));
+    utimesSync(f.scheduleLock, (NOW - 15 * 60_000) / 1000, (NOW - 15 * 60_000) / 1000);
+    assert.equal(takeLock(f.scheduleLock, ME, { isGone: () => false, now: NOW }), null, "a live holder with a start time keeps it");
 });
 
 test("takeLock: of two processes that both find the same lock stale, only one takes it over", () => {
@@ -192,4 +206,27 @@ test("takeLock: a lock that names pid 0 or 1 has no live holder and is taken ove
         assert.equal(JSON.parse(readFileSync(f.scheduleLock, "utf8")).pid, ME.pid);
         release();
     }
+});
+
+/** Runs code (an ES module body) in a child node with a time limit, so a read that waits forever fails the test
+ *  instead of stopping it; gives what the code printed. */
+function inChild(code) {
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(ran.signal, null, "the read did not wait on the FIFO");
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+}
+/** A FIFO at a new path in a new folder. */
+function fifo(name) {
+    const path = join(tempDir(name), "fifo");
+    const made = spawnSync("mkfifo", [path]);
+    assert.equal(made.status, 0, "mkfifo is there");
+    return path;
+}
+
+test("takeLock: a FIFO in place of the lock file is never waited on", () => {
+    const pipe = fifo("lock-fifo");
+    const said = inChild(`import { takeLock } from ${JSON.stringify(new URL("./timetable.mjs", import.meta.url).href)}; `
+        + `console.log(typeof takeLock(${JSON.stringify(pipe)}, { pid: process.pid, born: Date.now() }, { isGone: () => false }));`);
+    assert.match(said, /^(object|function)$/);
 });

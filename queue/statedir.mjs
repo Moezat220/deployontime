@@ -1,7 +1,9 @@
 // The state folder is kept private to the user who runs the queue: it holds command lines, job output and copies of
 // source trees. Every process that writes state calls privateState() first. It creates the folder with mode 0700, and
 // when the folder already exists with read or search bits for the group or for others, it takes them away and says so
-// in one line on stderr. A folder that belongs to another user is left as it is, with a warning. The umask of the
+// in one line on stderr. A folder that belongs to another user is left as it is and not used: privateState() says so
+// in one line and reports it as foreign, and the entry point stops with exit 1 before it reads or writes anything
+// there, so another account's folder cannot feed this user settings, schedules or job requests. The umask of the
 // process is never changed, as the jobs inherit it; the files and folders inside get their own modes (PRIVATE_FILE,
 // PRIVATE_DIR) where they are created.
 import { chmodSync, mkdirSync, statSync } from "node:fs";
@@ -37,7 +39,7 @@ export function privateState(home, { say = (text) => process.stderr.write(`${tex
     try { info = stat(home); } catch (e) { return { created, tightened: false, from: null, foreign: false, error: e.code ?? e.message }; }
     const from = info.mode & 0o777;
     if (uid !== undefined && info.uid !== uid) {
-        tell(`the state folder ${home} belongs to another user (uid ${info.uid}); it was left as it is (mode ${octal(from)})`);
+        tell(`the state folder ${home} belongs to another user (uid ${info.uid}); it was left as it is (mode ${octal(from)}) and is not used`);
         return { created, tightened: false, from, foreign: true, error: null };
     }
     if (!(from & SHARED_BITS)) return { created, tightened: false, from, foreign: false, error: null };

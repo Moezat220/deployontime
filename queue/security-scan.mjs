@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { HIDDEN_TAG_RE } from "./git.mjs";
+import { absolutePath, HIDDEN_TAG_RE } from "./git.mjs";
 import { isMainModule } from "./settings.mjs";
 
 /** The environment variable that names the private folder for the reports and the summary. */
@@ -276,13 +276,17 @@ export function scanConfigEnv(attributesFile) {
 
 /** The variables of the environment the scan never passes on to git or a scanner: settings given with git -c (an alias
  *  or a hook sets them, and they win over GIT_CONFIG_COUNT), settings given as GIT_CONFIG_COUNT and its pairs, an
- *  external diff program, diff options, and a source of attributes. */
-const DROPPED_ENV = new Set(["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ATTR_SOURCE"]);
+ *  external diff program, diff options, a source of attributes, and the repository, work tree and common folder a
+ *  hook names (every git call of the scan names its folder with -C). The index and object variables are not in it:
+ *  the scan sets them itself for its own copy of the index. */
+const DROPPED_ENV = new Set(["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ATTR_SOURCE",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]);
 const DROPPED_ENV_RE = /^GIT_CONFIG_(KEY|VALUE)_\d+$/;
 
-/** The environment of the scan: env without the variables of DROPPED_ENV, so nothing inherited changes what git shows. */
+/** The environment of the scan: env without the variables of DROPPED_ENV, so nothing inherited changes what git shows,
+ *  and with only the absolute entries of PATH (absolutePath), so no git or scanner put in a repository is run. */
 export function scanEnv(env) {
-    return Object.fromEntries(Object.entries(env ?? {}).filter(([name]) => !DROPPED_ENV.has(name) && !DROPPED_ENV_RE.test(name)));
+    return Object.fromEntries(Object.entries(absolutePath(env ?? {})).filter(([name]) => !DROPPED_ENV.has(name) && !DROPPED_ENV_RE.test(name)));
 }
 
 /** The attributes the scan reads: every file is diffed as text, so a NUL byte near the start of a file does not make
@@ -852,8 +856,9 @@ function gitOutput(top, args, env) {
     return ran.status === 0 ? ran.stdout : null;
 }
 
-function topOf(cwd) {
-    const ran = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 10_000 });
+/** The top folder of the repository cwd is in, or null. The variables that name another repository are left out. */
+export function topOf(cwd) {
+    const ran = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 10_000, env: scanEnv(process.env) });
     return ran.status === 0 ? ran.stdout.trim() || null : null;
 }
 

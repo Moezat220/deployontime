@@ -44,14 +44,24 @@ const MAKES_WITHIN_WORDS = /build|bundle|compile|deploy|release|publish|webpack|
 // tsc writes its output unless told not to; vercel and netlify ship with --prod.
 const TSC_RE = /(^|[^a-z0-9])tsc([^a-z0-9]|$)/i;
 const NO_EMIT_RE = /--noEmit\b/i;
-const SHIPS_RE = /\b(vercel|netlify)\b[^&|;]*--prod\b/i;
+const DEPLOY_HOST_RE = /\b(vercel|netlify)\b/i;
+const PROD_RE = /--prod\b/i;
+/** Does a part of the text between &, | and ; name vercel or netlify with --prod after it? Each part is read once,
+ *  so a long line of those words without --prod takes linear time. */
+function shipsToProd(text) {
+    for (const part of text.split(/[&|;]/)) {
+        const found = DEPLOY_HOST_RE.exec(part);
+        if (found && PROD_RE.test(part.slice(found.index + found[0].length))) return true;
+    }
+    return false;
+}
 /** Does the label's task part or the command also name a build or a deploy, whatever kind won? "build and test" is a
  *  test job by the order of KINDS, but its build output may still be needed. Besides the build and deploy words, even
  *  inside other words, this counts webpack, rollup and parcel, tsc without --noEmit, and vercel or netlify with
  *  --prod. When in doubt it answers true. */
 export function alsoBuilds(label, command) {
     return [labelTask(label), String(command ?? "")].some((text) => MAKES_WITHIN_WORDS.test(text)
-        || (TSC_RE.test(text) && !NO_EMIT_RE.test(text)) || SHIPS_RE.test(text));
+        || (TSC_RE.test(text) && !NO_EMIT_RE.test(text)) || shipsToProd(text));
 }
 
 // The stem is what stays the same between two runs of one command: the program and the task it is given, without

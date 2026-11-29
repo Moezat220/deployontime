@@ -138,24 +138,29 @@ export function reportText(results, warnings = []) {
     return parts.length ? parts.join("; ") : null;
 }
 
-async function main() {
-    const badFlag = flagError(["schedule-check", ...process.argv.slice(2)], SCRIPT_FLAGS);
+/** The script: argv are its words; platform and state (privateState) can be given by a test. A state folder another
+ *  user owns stops it with exit 1 also with --dry, since the rules are read from there. */
+export async function main(argv = process.argv.slice(2), { platform = process.platform, state = privateState } = {}) {
+    const badFlag = flagError(["schedule-check", ...argv], SCRIPT_FLAGS);
     if (badFlag) {
         process.stderr.write(`schedule-check: ${badFlag}; usage: schedule-check.mjs [--dry] [--json]\n`);
         process.exitCode = USAGE_EXIT;
         return;
     }
-    const unsupported = platformError(process.platform);
+    const unsupported = platformError(platform);
     if (unsupported) {
         process.stderr.write(`schedule-check: ${unsupported}\n`);
         process.exitCode = 1;
         return;
     }
-    const dry = process.argv.includes("--dry");
-    const asJson = process.argv.includes("--json");
+    const dry = argv.includes("--dry");
+    const asJson = argv.includes("--json");
     const now = Date.now();
     const files = paths();
-    if (!dry) privateState(files.home);
+    if (state(files.home).foreign) {
+        process.exitCode = 1;
+        return;
+    }
     const tz = timeZone();
     const { results, error, warnings } = checkAll({ now, rulesFile: files.scheduleRules, tz });
     const text = error ? [...warnings, error].join("; ") : reportText(results, warnings);

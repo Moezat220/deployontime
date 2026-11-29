@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
+import { absolutePath } from "./git.mjs";
 import { parseGroupId } from "./ps.mjs";
 import { meminfoFreePct, meminfoSwapPct, parseMeminfo, readText } from "./linux.mjs";
 
@@ -12,9 +13,9 @@ const BIG_OUTPUT = 32 * 1024 * 1024;
 
 /** The environment for system tools: decimals with a dot (some locales write a comma, which would not parse) and
  *  UTF-8 text, so command lines with non-ASCII letters come through as they are. Linux names the UTF-8 locale
- *  C.UTF-8; a bare UTF-8 is not a locale there. */
+ *  C.UTF-8; a bare UTF-8 is not a locale there. PATH keeps only its absolute entries (absolutePath). */
 export function toolEnv(env = process.env, platform = process.platform) {
-    const { LC_ALL, ...rest } = env;
+    const { LC_ALL, ...rest } = absolutePath(env);
     return { ...rest, LC_NUMERIC: "C", LC_CTYPE: platform === "linux" ? "C.UTF-8" : "UTF-8" };
 }
 
@@ -104,9 +105,11 @@ export const probePowerText = () => runTool("pmset", ["-g", "batt"], 1500);
 // Three views of the process table: full rows for the reaper, CPU time including finished children, and a cheap
 // pid/parent/group listing. The options and columns are the same for macOS ps and Linux (procps) ps, except the one
 // that adds the CPU time of finished children. -ww keeps the command column whole whatever COLUMNS says.
+// The full rows list only the processes of one user (-U, which macOS ps and procps both take as a user id), so the
+// reaper and the checks that read them never see, or act on, another account's processes, also when run as root.
 const TABLE_COLUMNS = "pid=,ppid=,pgid=,etime=,time=,pcpu=,rss=,command=";
-export function probeProcessTable({ run = runTool } = {}) {
-    return run("ps", ["-ww", "-Ao", TABLE_COLUMNS], 10_000);
+export function probeProcessTable({ run = runTool, uid = process.getuid() } = {}) {
+    return run("ps", ["-ww", "-U", String(uid), "-o", TABLE_COLUMNS], 10_000);
 }
 /** CPU time per process including its finished children: -S on macOS, --cumulative on Linux. */
 export function probeProcessCpu({ platform = process.platform, run = runTool } = {}) {

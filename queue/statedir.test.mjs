@@ -66,7 +66,7 @@ test("privateState: a state folder open to the group and others is made 0700, wi
     assert.equal(said.length, 1);
 });
 
-test("privateState: a state folder of another user is left as it is, with a warning, and the caller goes on", () => {
+test("privateState: a state folder of another user is left as it is, with a warning, and reported as foreign", () => {
     const home = join(tempDir("private-foreign"), "state");
     mkdirSync(home);
     chmodSync(home, 0o755);
@@ -75,7 +75,7 @@ test("privateState: a state folder of another user is left as it is, with a warn
     const done = privateState(home, { say: (text) => said.push(text), uid: statSync(home).uid + 1, chmod });
     assert.deepEqual([done.foreign, done.tightened, done.error], [true, false, null]);
     assert.equal(modeOf(home), 0o755);
-    assert.match(said[0], /^dotime-queue: the state folder .* belongs to another user \(uid \d+\); it was left as it is \(mode 0755\)$/);
+    assert.match(said[0], /^dotime-queue: the state folder .* belongs to another user \(uid \d+\); it was left as it is \(mode 0755\) and is not used$/);
 });
 
 test("privateState: a folder that cannot be made is reported, never thrown", () => {
@@ -86,6 +86,56 @@ test("privateState: a folder that cannot be made is reported, never thrown", () 
 });
 
 // ---- the commands ----
+
+const ENTRY = (path) => fileURLToPath(new URL(path, import.meta.url));
+/** A module to load before an entry point that makes the stat of one folder name another owner, so a folder of
+ *  another user is seen without a second account. */
+function foreignOwner(home) {
+    const file = join(tempDir("private-owner"), "owner.mjs");
+    writeFileSync(file, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.statSync;
+fs.statSync = (path, ...rest) => {
+    const info = real(path, ...rest);
+    if (info && String(path) === ${JSON.stringify(home)}) info.uid += 1;
+    return info;
+};
+syncBuiltinESMExports();
+`);
+    return file;
+}
+function entry(env, file, args, cwd, preload) {
+    const child = track(spawn(NODE, ["--import", preload, file, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] }));
+    const seen = { stdout: "", stderr: "" };
+    child.stdout.on("data", (text) => { seen.stdout += text; });
+    child.stderr.on("data", (text) => { seen.stderr += text; });
+    child.stdin.end();
+    return new Promise((resolve) => child.on("close", (code) => resolve({ code, ...seen })));
+}
+
+test("every entry point stops with exit 1 and one line in a state folder of another user, and writes nothing there", async () => {
+    const b = box();
+    const preload = foreignOwner(b.home);
+    const before = readdirSync(b.home).sort();
+    const said = `the state folder ${b.home} belongs to another user (uid <n>); it was left as it is (mode 0700) and is not used`;
+    const line = new RegExp(said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("<n>", "\\d+"));
+    for (const [name, file, args] of [
+        ["run", CLI, ["run", "--label", "shop: unit tests", "--", NODE, "check.js"]],
+        ["status", CLI, ["status"]],
+        ["reaper", ENTRY("./reaper.mjs"), []],
+        ["schedule check", ENTRY("./schedule-check.mjs"), []],
+        ["release job", ENTRY("./release-job.mjs"), []],
+        ["MCP job runner", ENTRY("../mcp/runner.mjs"), ["absent-job"]],
+        ["MCP server", ENTRY("../mcp/server.mjs"), []],
+    ]) {
+        const ran = await entry(b.env, file, args, b.repo, preload);
+        assert.equal(ran.code, 1, `${name}: ${ran.stderr}`);
+        assert.match(ran.stderr, line, name);
+        assert.equal(ran.stderr.trim().split("\n").length, 1, `${name} says one line: ${ran.stderr}`);
+        assert.equal(ran.stdout, "", name);
+        assert.deepEqual(readdirSync(b.home).sort(), before, `${name} wrote nothing in the folder`);
+    }
+});
 
 test("run: a fresh state folder is 0700 after run, and the journal, slots and line folders are private", async () => {
     const b = box();

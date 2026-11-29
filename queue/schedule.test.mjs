@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 isolateProcess("schedule");
@@ -49,25 +50,32 @@ test("parseAdd: the label, one kind of times, the command, and --isolate and --c
 test("add --no-skip: stored as noSkip, shown by add and list; without it the job has no such field", () => {
     const b = bench({ installed: true });
     assert.equal(b.run("add", "--label", "shop-api: suite", "--cron", "0 2 * * *", "--no-skip", "--", "npm", "test"), 0);
-    assert.equal(b.out.printed[0], 'schedule: added 0a1b2c3d, "shop-api: suite", cron 0 2 * * *, no-skip; next: 2031-05-07 02:00 UTC');
+    assert.equal(b.out.printed[0],
+        `schedule: added 0a1b2c3d, "shop-api: suite", cron 0 2 * * *, no-skip; command npm test, in ${b.work}; next: 2031-05-07 02:00 UTC`);
     assert.equal(b.jobs()[0].noSkip, true);
     b.run("add", "--label", "shop-api: lint", "--every", "1h", "--", "npm", "run", "lint");
     assert.equal("noSkip" in b.jobs()[1], false, "opt-in only");
     b.out.printed.length = 0;
     assert.equal(b.run("list"), 0);
-    assert.match(b.out.printed[0], /^schedule 0a1b2c3d: "shop-api: suite", cron 0 2 \* \* \*, no-skip, enabled; next: /);
-    assert.match(b.out.printed[1], /^schedule 4e5f6a7b: "shop-api: lint", every 1h, enabled; next: /);
+    const starts = [
+        `schedule 0a1b2c3d: "shop-api: suite", cron 0 2 * * *, no-skip, enabled; command npm test, in ${b.work}; next: `,
+        `schedule 4e5f6a7b: "shop-api: lint", every 1h, enabled; command npm run lint, in ${b.work}; next: `,
+    ];
+    starts.forEach((start, i) => assert.ok(b.out.printed[i].startsWith(start), b.out.printed[i]));
 });
 
 test("add: prints the new id and the next run time, and stores the job", () => {
     const b = bench({ installed: true });
     assert.equal(b.run("add", "--label", "shop-api: lint", "--every", "15m", "--", "npm", "run", "lint"), 0);
-    assert.deepEqual(b.out, { printed: ['schedule: added 0a1b2c3d, "shop-api: lint", every 15m; next: 2031-05-06 10:15 UTC'], said: [] });
+    const added = `schedule: added 0a1b2c3d, "shop-api: lint", every 15m; command npm run lint, in ${b.work}; next: 2031-05-06 10:15 UTC`;
+    assert.deepEqual(b.out, { printed: [added], said: [] });
     assert.deepEqual(b.jobs(), [{
         id: "0a1b2c3d", label: "shop-api: lint", cwd: b.work, command: ["npm", "run", "lint"], every: "15m", enabled: true, createdAt: iso(T0),
     }]);
     assert.equal(b.run("add", "--label", "shop-api: suite", "--cron", "0 2 * * *", "--isolate", "--cwd", b.files.home, "--", "npm", "test"), 0);
-    assert.equal(b.out.printed[1], 'schedule: added 4e5f6a7b, "shop-api: suite", cron 0 2 * * *; next: 2031-05-07 02:00 UTC', "a taken id is drawn again");
+    const home = realpathSync(b.files.home);
+    assert.equal(b.out.printed[1], `schedule: added 4e5f6a7b, "shop-api: suite", cron 0 2 * * *; command npm test, in ${home}, isolated; `
+        + "next: 2031-05-07 02:00 UTC", "a taken id is drawn again");
     assert.deepEqual([b.jobs()[1].isolate, b.jobs()[1].cwd, b.jobs()[1].cron], [true, realpathSync(b.files.home), "0 2 * * *"]);
     assert.deepEqual(readdirSync(b.files.home).sort(), ["schedule.json"], "written whole, no temporary file or lock left");
 });
@@ -119,8 +127,8 @@ test("list: one line per job with its times, state, next run and last outcome, o
     b.clock.now = T0 + 30 * MINUTE;
     assert.equal(b.run("list"), 0);
     assert.deepEqual(b.out.printed, [
-        'schedule 0a1b2c3d: "shop-api: lint", every 1h, enabled; next: 2031-05-06 11:00 UTC; last: ran, exit 1',
-        'schedule 4e5f6a7b: "shop-api: suite", cron 0 2 * * 1-5, disabled; next: none; last: none',
+        `schedule 0a1b2c3d: "shop-api: lint", every 1h, enabled; command npm run lint, in ${b.work}; next: 2031-05-06 11:00 UTC; last: ran, exit 1`,
+        `schedule 4e5f6a7b: "shop-api: suite", cron 0 2 * * 1-5, disabled; command npm test, in ${b.work}; next: none; last: none`,
     ]);
     writeFileSync(b.files.schedule, "{");
     assert.equal(b.run("list"), 1);
@@ -133,9 +141,35 @@ test("lastText and jobLine: the newest line of the job, missed and busy lines in
     assert.equal(lastText([{ scheduled: "0a1b2c3d", outcome: "busy", exit: null }], "0a1b2c3d"), "busy");
     assert.equal(lastText([{ scheduled: "0a1b2c3d", outcome: "missed", missed: 1 }], "0a1b2c3d"), "missed 1 run");
     assert.equal(lastText(rows, "4e5f6a7b"), "none");
-    const job = { id: "0a1b2c3d", label: "docs-site: build", cron: "30 6 * * *", enabled: true, createdAt: iso(T0) };
+    const job = {
+        id: "0a1b2c3d", label: "docs-site: build", cwd: "/srv/docs-site", command: ["npm", "run", "build"], cron: "30 6 * * *", enabled: true,
+        createdAt: iso(T0),
+    };
     assert.equal(jobLine(job, [], T0, { wall: zoneWall("Asia/Kolkata"), zone: "Asia/Kolkata" }),
-        'schedule 0a1b2c3d: "docs-site: build", cron 30 6 * * *, enabled; next: 2031-05-07 06:30 GMT+5:30; last: none');
+        'schedule 0a1b2c3d: "docs-site: build", cron 30 6 * * *, enabled; command npm run build, in /srv/docs-site; '
+            + "next: 2031-05-07 06:30 GMT+5:30; last: none");
+});
+
+test("add and list: show what a job runs and in which folder, with a secret value in the command hidden", () => {
+    const b = bench({ installed: true }), token = `fake${randomBytes(6).toString("hex")}`;
+    assert.equal(b.run("add", "--label", "shop-api: deploy", "--every", "1h", "--isolate", "--", "./deploy.sh", `--token=${token}`), 0);
+    assert.equal(b.run("list"), 0);
+    for (const line of b.out.printed) {
+        assert.equal(line.includes(token), false, line);
+        assert.ok(line.includes(`; command ./deploy.sh "--token=***", in ${b.work}, isolated; next: `), line);
+    }
+    assert.equal(b.jobs()[0].command[1], `--token=${token}`, "the stored command is the one that runs");
+});
+
+test("add: a label with a control character or over 200 characters is refused with exit 2 and stores nothing", () => {
+    const b = bench({ installed: true });
+    assert.equal(b.run("add", "--label", "shop-api: \u001b[2Jlint", "--every", "1h", "--", "make"), 2);
+    assert.equal(b.run("add", "--label", `shop-api: ${"x".repeat(191)}`, "--every", "1h", "--", "make"), 2);
+    assert.deepEqual(b.out.said, [
+        "schedule add: --label must not contain line breaks, other control characters or direction marks",
+        "schedule add: --label is 201 characters long; at most 200 are taken",
+    ]);
+    assert.deepEqual(b.jobs(), []);
 });
 
 test("remove, enable and disable: change the one job, say so, and refuse an unknown id or extra words with exit 2", () => {
@@ -202,15 +236,17 @@ test("cli: schedule add, list, disable, remove and the exit codes, through the r
     const cli = (...args) => spawnSync(process.execPath, [CLI, "schedule", ...args], { cwd: work, env, encoding: "utf8" });
     const added = cli("add", "--label", "shop-api: lint", "--every", "2h", "--", "npm", "run", "lint");
     assert.equal(added.status, 0, added.stderr);
-    const id = /^schedule: added ([0-9a-f]{8}), "shop-api: lint", every 2h; next: \d{4}-\d\d-\d\d \d\d:\d\d \S+\n$/.exec(added.stdout)?.[1];
+    const addedLine = /^schedule: added ([0-9a-f]{8}), "shop-api: lint", every 2h; command npm run lint, in \S+; next: \d{4}-\d\d-\d\d \d\d:\d\d \S+\n$/;
+    const id = addedLine.exec(added.stdout)?.[1];
     assert.ok(id, added.stdout);
     assert.match(added.stderr, /^dotime-queue: hint: nothing runs the tick yet; dotime-queue schedule install starts it every minute/);
     const probed = existsSync(asked) ? readFileSync(asked, "utf8") : "";
     assert.equal(probed, process.platform === "linux" ? "systemctl --user show-environment\ncrontab -l\n" : "", "only the stand-ins are asked");
     const listed = cli("list");
-    assert.match(listed.stdout, new RegExp(`^schedule ${id}: "shop-api: lint", every 2h, enabled; next: .+; last: none\\n$`));
+    assert.ok(listed.stdout.startsWith(`schedule ${id}: "shop-api: lint", every 2h, enabled; command npm run lint, in ${work}; next: `), listed.stdout);
+    assert.match(listed.stdout, /; last: none\n$/);
     assert.equal(JSON.parse(readFileSync(join(home, "schedule.json"), "utf8")).jobs[0].cwd, work);
-    assert.deepEqual([cli("disable", id).status, cli("list").stdout.includes("disabled; next: none")], [0, true]);
+    assert.deepEqual([cli("disable", id).status, cli("list").stdout.includes(`disabled; command npm run lint, in ${work}; next: none`)], [0, true]);
     const tick = cli("tick");
     assert.deepEqual([tick.status, tick.stdout, tick.stderr], [0, "", ""], "nothing due: quiet");
     assert.deepEqual([cli("remove", id).stdout, cli("list").stdout], [`schedule: removed ${id}, "shop-api: lint"\n`, "schedule: none\n"]);
@@ -220,4 +256,21 @@ test("cli: schedule add, list, disable, remove and the exit codes, through the r
     assert.deepEqual([bad.status, bad.stdout], [2, ""]);
     assert.equal(bad.stderr, 'dotime-queue: schedule add: --cron: minute field "*/0" has a step of 0; a step is 1 or more\n');
     assert.equal(cli("add", "--label", "a: b", "--every", "1h", "--wat", "--", "make").status, 2);
+});
+
+test("list, enable and disable: a label in schedule.json that holds a line break is shown on the job's one line", () => {
+    const b = bench();
+    assert.equal(b.run("add", "--label", "shop-api: lint", "--every", "1h", "--", "npm", "run", "lint"), 0);
+    const stored = JSON.parse(readFileSync(b.files.schedule, "utf8"));
+    const jobs = stored.jobs ?? stored;
+    jobs[0].label = "shop-api: lint\ndotime-queue: refused:\r\tdone\u2028x";
+    writeFileSync(b.files.schedule, JSON.stringify(stored), { mode: 0o600 });
+    b.out.printed.length = 0;
+    assert.equal(b.run("list"), 0);
+    assert.equal(b.run("disable", "0a1b2c3d"), 0);
+    assert.equal(b.out.printed.length, 2);
+    for (const line of b.out.printed) {
+        assert.equal(/[\n\r\t\u2028\u2029]/.test(line), false, JSON.stringify(line));
+        assert.ok(line.includes('"shop-api: lint dotime-queue: refused:  done x"'), line);
+    }
 });

@@ -38,7 +38,7 @@ import {
 import { startMarks } from "./linux.mjs";
 import { killTree, signalGroup, stopLeftGroup } from "./proctree.mjs";
 import { folderProject, jobProject } from "./project.mjs";
-import { commandHash, commandKey, hasSecret, redactedCommand } from "./redact.mjs";
+import { commandHash, commandKey, hasSecret, printable, redactedCommand } from "./redact.mjs";
 import { capacityOf } from "./settings.mjs";
 import { addNested, enqueue, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
 import { afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
@@ -50,6 +50,15 @@ import { finishIsolate, journalFacts, makeWorktree, prepareIsolate } from "./wor
 export const EXIT = { usage: USAGE_EXIT, refused: 3, gaveUp: 75, timedOut: 124, noStart: NO_START_EXIT, left: 130 };
 const REPEAT_WAIT_LINE_MS = MINUTE;
 const WRAPPER = fileURLToPath(new URL("./job-wrapper.mjs", import.meta.url));
+// The queue's own jobs of the kinds whose failures never stop the next run: the scan of `dotime-queue security` and
+// the job of `dotime-queue release`, as security.mjs and release.mjs start them.
+const OWN_JOBS = Object.freeze({
+    security: fileURLToPath(new URL("./security-scan.mjs", import.meta.url)),
+    release: fileURLToPath(new URL("./release-job.mjs", import.meta.url)),
+});
+
+/** Is the command the queue's own job of that kind: this node running the queue's scanner or release job? */
+export const ownJobOf = (kind, cmd) => Object.hasOwn(OWN_JOBS, kind) && cmd[0] === process.execPath && cmd[1] === OWN_JOBS[kind];
 // Signals that take a waiting job out of the line, and signals that are passed on to a running job.
 const LEAVE_SIGNALS = ["SIGINT", "SIGTERM"];
 const FORWARD_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -73,8 +82,9 @@ export function planJob(request, settings, journalRows) {
     const { cmdKey } = request;
     const check = { label, cmd: command, cmdKey, raw: request.rawCommand, project, cwd, head, fingerprint: request.fingerprint, at: queuedAt };
     // A security scan can find something new on the same code tomorrow, and a release depends on the live target, so
-    // their failures never stop the next one.
-    const verdict = UNSTAMPED_KINDS.includes(kind) ? { refuse: false } : failStop(journalRows, check, limits, tz);
+    // their failures never stop the next one: only when the command is the queue's own scan or release job
+    // (request.ownJob). Any other command given such a kind keeps the repeated-failure stop.
+    const verdict = UNSTAMPED_KINDS.includes(kind) && request.ownJob ? { refuse: false } : failStop(journalRows, check, limits, tz);
     const details = {
         kind,
         ...(stem ? { stem } : {}),
@@ -532,7 +542,7 @@ export function realDeps({ readHealth, notify, after }) {
         sleep: sleepFor,
         readHealth,
         spawn: spawnProcess,
-        say: (text) => process.stderr.write(`dotime-queue: ${text}\n`),
+        say: (text) => process.stderr.write(`dotime-queue: ${printable(text)}\n`),
         usage: (text) => process.stderr.write(`${text}\n`),
         after,
         later: afterMs,
@@ -610,6 +620,10 @@ export async function runCommand(args, ctx, deps) {
         else say(parsed.error);
         return EXIT.usage;
     }
+    if (parsed.kind === "release" && !ownJobOf("release", parsed.cmd)) {
+        say("--kind release is kept for the queue's own release job; start a release with dotime-queue release");
+        return EXIT.usage;
+    }
     const folderRead = jobFolder(ctx, deps);
     if (folderRead.error) {
         say(folderRead.error);
@@ -637,7 +651,7 @@ export async function runCommand(args, ctx, deps) {
     const markers = deps.env?.[PARENT_MARKER] || deps.env?.[JOB_MARKER];
     const outer = markers ? parentJob({ env: deps.env, pid, ...snapshot({ dirs: files }) }) : null;
     // The check as the repeated-failure stop and the flaky flag know it.
-    const check = { label, cmd: command, project, cwd };
+    const check = { label, cmd: command, cmdKey, project, cwd };
     const flakyOptions = { now: queuedAt, windowDays: settings.flakyWindowDays };
     // --no-skip on the outer job reaches every run nested in it.
     // A command with a hidden value is never skipped: the journal does not keep the value a stamp would be compared on.
@@ -646,7 +660,7 @@ export async function runCommand(args, ctx, deps) {
     // An isolated run changes files, so a pass before it says nothing about it.
     const skipAsk = isolated ? null : { ...where, kindGiven: parsed.kind !== undefined, label, command, cmdKey, noSkip, at: queuedAt, tz };
     // The raw line goes only to the repeated-failure stop, to compare with journal lines written before redaction.
-    const planAsk = { ...request, rawCommand: cmdString(cmd), head: before.head, fingerprint: print };
+    const planAsk = { ...request, rawCommand: cmdString(cmd), head: before.head, fingerprint: print, ownJob: ownJobOf(parsed.kind, cmd) };
     const judged = judgeFromJournal(planAsk, skipAsk, { check, flakyOptions }, ctx, say);
     const { plan, stamp } = judged;
     // A run that `schedule tick` started names its job; a run started any other way gets no such field.

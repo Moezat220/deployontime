@@ -25,7 +25,7 @@ export function kindStats(lines, { project, kind, now = Date.now(), windowDays }
 export function stemStats(lines, { project, stem, now = Date.now(), windowDays }) {
     if (!stem) return { n: 0, stem: null };
     const times = runTimes(passedRuns(lines, { project, now, windowDays }).filter((row) => cmdStem(row.cmd) === stem));
-    const max = times.length ? Math.max(...times) : null;
+    const max = times.length ? times.reduce((a, b) => Math.max(a, b), -Infinity) : null;
     return { n: times.length, p75: pctl(times, 0.75), p90: pctl(times, 0.9), max, stem };
 }
 

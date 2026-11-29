@@ -159,6 +159,13 @@ test("slotRoom: says how long the settle time still holds an extra slot back", (
         "only while the settle time alone holds it back");
 });
 
+test("startCrowded: judges the newest start over more nested runs than one call can take as arguments", () => {
+    const mine = "/state/slots/slot-2.json";
+    const own = { label: "shop-api: lint", at: NOW, file: mine };
+    const nested = Array.from({ length: 200_000 }, (_, i) => ({ startedAt: NOW - (i === 7 ? 1000 : 60_000) }));
+    assert.equal(startCrowded({ holders: [inSlot(0, 40), inSlot(1, 30), own], nested, mine, now: NOW }, ROOMY), true);
+});
+
 test("startCrowded: a job in an extra slot gives it back when another job took a slot first inside the settle time", () => {
     const mine = "/state/slots/slot-2.json";
     const own = { label: "shop-api: lint", at: NOW, file: mine };

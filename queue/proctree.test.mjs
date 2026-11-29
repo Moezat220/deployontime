@@ -110,9 +110,38 @@ test("stopGroup: a refused signal is reported as a failed stop, a group that is 
     assert.deepEqual(termRefused, { stopped: false, why: "TERM refused (EPERM)" });
     const killRefused = await stopGroup(2400, procs, {
         graceMs: 0, isAlive: (pid) => pid === 2401, kill: (pid) => { if (pid > 0) refuse("EPERM")(); },
+        ages: () => new Map([[2400, 60], [2401, 60]]), now: () => 1_000_000,
     });
     assert.deepEqual(killRefused, { stopped: false, why: "KILL refused for pid 2401 (EPERM)" });
     assert.deepEqual(await stopGroup(2400, procs, { graceMs: 0, isAlive: () => false, kill: refuse("ESRCH") }), { stopped: true });
+});
+
+test("stopGroup: after the grace, KILL goes only to the processes that still have the start time read when the stop began", async () => {
+    const sent = [];
+    const kill = (pid, signal) => { sent.push([pid, signal]); };
+    let clock = 1_000_000;
+    const now = () => clock;
+    // 2500 keeps its start; 2501 was given to another process during the grace; 2502 is gone from ps.
+    const readings = [new Map([[2500, 60], [2501, 60], [2502, 60]]), new Map([[2500, 61], [2501, 0]])];
+    const ages = () => { const reading = readings.shift(); clock += 1000; return reading; };
+    const procs = [{ pid: 2500 }, { pid: 2501 }, { pid: 2502 }];
+    assert.deepEqual(await stopGroup(2500, procs, { graceMs: 0, isAlive: () => true, kill, ages, now }), { stopped: true });
+    assert.deepEqual(sent, [[-2500, "SIGTERM"], [2500, "SIGKILL"]]);
+});
+
+test("stopGroup: a live pid with no start time read, before or after the grace, as when ps answers nothing, gets no KILL and fails the stop", async () => {
+    const procs = [{ pid: 2600 }, { pid: 2601 }];
+    for (const [name, readings] of [
+        ["no first reading", [new Map(), new Map([[2600, 61], [2601, 61]])]],
+        ["no second reading", [new Map([[2600, 60], [2601, 60]]), new Map()]],
+    ]) {
+        const sent = [];
+        const kill = (pid, signal) => { sent.push([pid, signal]); };
+        const ages = () => readings.shift();
+        const result = await stopGroup(2600, procs, { graceMs: 0, isAlive: (pid) => pid === 2601, kill, ages, now: () => 1_000_000 });
+        assert.deepEqual(result, { stopped: false, why: "no start time could be read for pid 2601, so no KILL was sent" }, name);
+        assert.deepEqual(sent, [[-2600, "SIGTERM"]], name);
+    }
 });
 
 test("stopLeftGroup: nothing for an empty group; TERM, then KILL after the grace only while a member is left; a refusal is told", async () => {

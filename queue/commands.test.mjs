@@ -1,10 +1,10 @@
 import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LAUNCHER_RE, SHELL_PROGRAM_RE, SHELLS, STRAY_TEST_RE, TEST_KIND_RE, TEST_RUN_RE } from "./commands.mjs";
+import { LAUNCHER_RE, SHELL_PROGRAM_RE, SHELLS, STRAY_TEST_RE, TEST_KIND_RE, isTestRun } from "./commands.mjs";
 
 test("node --test: a test kind and a one-shot test, but never a process of a stray run", () => {
-    assert.deepEqual([TEST_KIND_RE.test("node --test queue/"), TEST_RUN_RE.test("node --test queue/")], [true, true]);
+    assert.deepEqual([TEST_KIND_RE.test("node --test queue/"), isTestRun("node --test queue/")], [true, true]);
     assert.equal(STRAY_TEST_RE.test("node --test queue/"), false);
 });
 
@@ -26,12 +26,27 @@ test("LAUNCHER_RE: package managers, the script node runs for one, and a shell w
     for (const cmd of ["make -C /srv/npm watch-all", "bash script.sh", "node server.js"]) assert.equal(LAUNCHER_RE.test(cmd), false, cmd);
 });
 
-test("TEST_RUN_RE: matches test commands that exit by themselves", () => {
+test("isTestRun: matches test commands that exit by themselves", () => {
     for (const command of [
         "npx vitest run", "npx vitest --run", "node --test queue/", "npx playwright test --project mobile",
         "node node_modules/.bin/jest",
-    ]) assert.equal(TEST_RUN_RE.test(command), true, command);
-    for (const command of ["npx vitest", "node node_modules/.bin/jest --watch", "node server.js"]) assert.equal(TEST_RUN_RE.test(command), false, command);
+    ]) assert.equal(isTestRun(command), true, command);
+    for (const command of ["npx vitest", "node node_modules/.bin/jest --watch", "node server.js"]) assert.equal(isTestRun(command), false, command);
+});
+
+test("isTestRun: gives the answers of the lookahead pattern it replaces, line by line", () => {
+    const lookahead = /\bvitest (--)?run\b|\bnode --test\b|playwright test|jest(?!.*--watch)/;
+    for (const command of [
+        "jest", "jest --watch", "--watch x jest", "vitest run", "jest --watchAll", "jest a jest --watch", "jest --watch jest",
+        "npx jest --ci", "jestrunner", "jest --watch\njest", "jest\n--watch", "sh -c 'jest --watch'", "", "vitest",
+    ]) assert.equal(isTestRun(command), lookahead.test(command), JSON.stringify(command));
+});
+
+test("isTestRun: a long command full of jest words is judged quickly", () => {
+    const started = process.hrtime.bigint();
+    assert.equal(isTestRun(`vitest ${"jest ".repeat(200_000)}--watch`), false);
+    assert.equal(isTestRun(`vitest ${"jest ".repeat(200_000)}`), true);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, "judged within 2 s");
 });
 
 test("STRAY_TEST_RE: recognises test runner and worker processes", () => {

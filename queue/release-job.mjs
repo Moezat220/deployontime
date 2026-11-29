@@ -19,7 +19,7 @@ import { probeProcessTree } from "./probes.mjs";
 import { ancestors } from "./proctree.mjs";
 import { psRows } from "./ps.mjs";
 import { folderProject } from "./project.mjs";
-import { redactedCommand } from "./redact.mjs";
+import { printable, redactedCommand } from "./redact.mjs";
 import { appendRelease, previousRelease, readReleases } from "./release-log.mjs";
 import {
     afterDeployNeedMs, checkLabel, committedReleaseConfig, RELEASE_EXIT, releaseLockHolder, stepEntry, stepLimit, updateReleaseLock,
@@ -315,10 +315,13 @@ async function releaseSteps(plan, deps, setOrphanStop) {
 export const releaseSecurityWords = ({ failOn, label, maxWait }) =>
     ["security", `--fail-on=${failOn}`, `--label=${label}`, `--max-wait=${maxWait}`];
 
+/** A line of the release job on stderr. It goes through printable(): a check label, a command or a reason may hold
+ *  another program's words, whose control characters must not reach the terminal. */
+export const say = (text) => process.stderr.write(`dotime-queue: ${printable(text)}\n`);
+
 /** The real deps of a release job. ctx: { settings, files, tz, top, key, maxWait, outer }: outer is the claim entry of
  *  the `release` process that started the job, or null. */
 export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, outer = null }, watch) {
-    const say = (text) => process.stderr.write(`dotime-queue: ${text}\n`);
     // Once the `release` process is found gone it stays gone, so the job and the step it runs answer alike.
     let left = false;
     const orphaned = () => (left ||= !!outer && processGone(outer));
@@ -386,11 +389,10 @@ function insideOwnRelease(files, key) {
 }
 
 async function main(args = process.argv.slice(2)) {
-    privateState(paths().home);
+    if (privateState(paths().home).foreign) return 1;
     const settings = loadSettings();
     const files = paths();
     const tz = timeZone();
-    const say = (text) => process.stderr.write(`dotime-queue: ${text}\n`);
     const top = opt(args, "--top"), commit = opt(args, "--commit"), id = opt(args, "--id");
     const maxWait = Number(opt(args, "--max-wait") ?? settings.maxWaitMin);
     const maxRun = opt(args, "--max-run") === undefined ? null : Number(opt(args, "--max-run"));

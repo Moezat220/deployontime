@@ -9,7 +9,7 @@
 // A due time is saved before its run is started, so a tick that cannot save starts nothing rather than the same run
 // every minute. A problem that stops the tick each minute (a schedule that cannot be saved, read or trusted) is sent
 // as one notice, which schedule-notes.json remembers until the problem changes or goes away.
-import { closeSync, fchmodSync, mkdirSync, openSync, statSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { dateTime } from "./clock.mjs";
 import { dueBetween } from "./cron.mjs";
@@ -101,7 +101,8 @@ export function tickRow(job, outcome, now, extra = {}, exit = null) {
 
 /** Starts the job as `dotime-queue run` in its folder, in a process group of its own that the tick does not wait for,
  *  with SCHEDULED_MARKER set and the markers of any job the tick itself runs in removed. Its output replaces the
- *  last one in schedule-runs/<id>.log. Returns { pid } or { error }. deps: { spawn, env, node, cli }. */
+ *  last one in schedule-runs/<id>.log; a link or anything else that is no regular file there is refused. Returns
+ *  { pid } or { error }. deps: { spawn, env, node, cli }. */
 export function startRun(job, files, deps) {
     try {
         if (!statSync(job.cwd).isDirectory()) return { error: `${job.cwd} is not a folder` };
@@ -109,8 +110,18 @@ export function startRun(job, files, deps) {
         return { error: `the folder ${job.cwd} is missing` };
     }
     mkdirSync(files.scheduleRuns, { recursive: true, mode: 0o700 });
-    const log = openSync(join(files.scheduleRuns, `${job.id}.log`), "w", OWNER_ONLY);
+    // The log is opened without following a link and without waiting on a FIFO, and emptied only once it is known
+    // to be a regular file: a link or a FIFO put in its place is refused, and what it points to is never written.
+    const path = join(files.scheduleRuns, `${job.id}.log`);
+    let log;
     try {
+        log = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, OWNER_ONLY);
+    } catch (e) {
+        return { error: `the log ${path} cannot be opened (${e.code ?? e.message})` };
+    }
+    try {
+        if (!fstatSync(log).isFile()) return { error: `the log ${path} is not a regular file` };
+        ftruncateSync(log, 0);
         fchmodSync(log, OWNER_ONLY);
         const env = { ...deps.env, [SCHEDULED_MARKER]: job.id };
         for (const name of [JOB_MARKER, PARENT_MARKER, NO_SKIP_MARKER]) delete env[name];
@@ -248,15 +259,37 @@ function tickJob(job, plan, now, jobs, files, deps) {
     return {};
 }
 
+/** How long a tick may hold the lock before the next tick sends a notice, in ms. */
+export const LOCK_NOTICE_MS = 10 * MINUTE;
+
+/** Sends one notice, through the tick's notice book, when the lock another tick holds is older than LOCK_NOTICE_MS:
+ *  while it is held no job runs. One notice per holder; it is never taken over here. */
+function heldTooLong(files, deps) {
+    let holder, ageMs;
+    try {
+        // A file time is wall-clock time, so the age is read against the wall clock.
+        ageMs = Date.now() - statSync(files.scheduleLock).mtimeMs;
+        holder = readJson(files.scheduleLock);
+    } catch { return; }
+    if (!(ageMs > LOCK_NOTICE_MS) || !Number.isInteger(holder?.pid)) return;
+    const minutes = Math.floor(ageMs / MINUTE);
+    const text = `schedule tick: no job runs while process ${holder.pid} holds ${files.scheduleLock}, for ${minutes} min now`;
+    noticeBook(files.tickNotes, deps.notify, deps.now()).once("lock", `${holder.pid}:${holder.born ?? ""}`, "dotime: schedule held up", text);
+}
+
 /** `schedule tick`. Returns at once with 0 when another tick holds the lock, or when nothing is due, and prints
  *  nothing then. Exits 1, starting nothing, when schedule.json cannot be read, is not trusted (scheduleTrust), or
  *  cannot be saved; each of these is also sent as one notice. deps: { now, wall, zone, uid, owner ({ pid, born } of
  *  this process), isGone, spawn, env, node, cli, notify, print, say, and for tests writeSchedule }. */
 export function runTick(files, deps) {
     const release = takeLock(files.scheduleLock, deps.owner, { isGone: deps.isGone, now: deps.now() });
-    if (!release) return 0;
+    if (!release) {
+        heldTooLong(files, deps);
+        return 0;
+    }
     try {
         const book = noticeBook(files.tickNotes, deps.notify, deps.now());
+        book.clear("lock");
         const distrust = scheduleTrust(files.schedule, deps.uid);
         if (distrust) {
             deps.say(`schedule tick: nothing runs; ${distrust}`);

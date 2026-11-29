@@ -7,12 +7,14 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanEnv, isolateProcess, tempDir, track } from "./testkit.mjs";
+import { cleanEnv, ended, FOREVER, isolateProcess, pidIn, tempDir, track, until } from "./testkit.mjs";
 
 const HOME = isolateProcess("job-wrapper");
-const { exitPlan, NO_START_EXIT, queueGone, readStartFailure, startFailureLine, wrapperEnd } = await import("./job-wrapper.mjs");
+const {
+    exitPlan, groupOnlyStop, killRemembered, NO_START_EXIT, queueGone, readStartFailure, rememberPids, startFailureLine, wrapperEnd,
+} = await import("./job-wrapper.mjs");
 const WRAPPER = fileURLToPath(new URL("./job-wrapper.mjs", import.meta.url));
 
 test("exitPlan: a job that exited by itself passes its code on", () => {
@@ -85,6 +87,56 @@ test("wrapper: a command that cannot start is reported on descriptor 3 and ends 
     const code = await new Promise((resolve) => child.on("close", resolve));
     assert.deepEqual([code, stderr], [NO_START_EXIT, ""]);
     assert.equal(JSON.parse(report).startFailed.includes("ENOENT"), true);
+});
+
+test("wrapper: once the queue process is gone, a child of the job that started a session of its own is stopped too", async () => {
+    const home = tempDir("job-wrapper-orphan");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ limits: { killGraceMs: 250, orphanCheckMs: 80 } }));
+    const pidFile = join(home, "child.pid");
+    // The job starts a child in a session of its own (detached), writes the child's pid, and runs on.
+    const job = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(FOREVER)}], `
+        + `{ detached: true, stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
+        + `require("node:fs").renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); ${FOREVER}`;
+    // A stand-in for the queue process: it starts the wrapper in a group of its own, as run does, and runs on.
+    const queue = `require("node:child_process").spawn(process.execPath, `
+        + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(job)}], `
+        + `{ detached: true, stdio: "ignore" }); ${FOREVER}`;
+    const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(home), stdio: "ignore" }));
+    await until(() => { try { return pidIn(pidFile); } catch { return false; } });
+    const childPid = track(pidIn(pidFile));
+    assert.equal(ended(childPid), false);
+    standIn.kill("SIGKILL");
+    await until(() => ended(childPid), 80 + 250 + 5000);
+});
+
+test("wrapper: once the queue process is gone, a child in a session of its own that ignores TERM gets KILL after the job ended", async () => {
+    const home = tempDir("job-wrapper-stubborn");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ limits: { killGraceMs: 250, orphanCheckMs: 80 } }));
+    const pidFile = join(home, "child.pid");
+    // The child ignores TERM; the job itself ends at TERM, so the child is no longer below the wrapper after it.
+    const stubborn = `process.on("SIGTERM", () => {}); ${FOREVER}`;
+    const job = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], `
+        + `{ detached: true, stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
+        + `require("node:fs").renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); ${FOREVER}`;
+    const queue = `require("node:child_process").spawn(process.execPath, `
+        + `[${JSON.stringify(WRAPPER)}, String(process.pid), process.execPath, "-e", ${JSON.stringify(job)}], `
+        + `{ detached: true, stdio: "ignore" }); ${FOREVER}`;
+    const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(home), stdio: "ignore" }));
+    await until(() => { try { return pidIn(pidFile); } catch { return false; } });
+    const childPid = track(pidIn(pidFile));
+    // The child has its TERM handler in place once it has been up a moment.
+    await new Promise((done) => setTimeout(done, 300));
+    standIn.kill("SIGKILL");
+    await until(() => ended(childPid), 80 + 250 + 5000);
+});
+
+test("rememberPids and killRemembered: KILL only to a remembered pid that still has its start time, none without a reading", () => {
+    const remembered = rememberPids([4100, 4101, 4102], { ages: () => new Map([[4100, 30], [4101, 30]]), marks: () => ({}), now: () => 100_000 });
+    assert.deepEqual([...remembered], [[4100, { startedAt: 70_000 }], [4101, { startedAt: 70_000 }]]);
+    const sent = [];
+    const same = (pid, startedAt, opts) => pid === 4100 && startedAt === 70_000 && opts.strict === true;
+    assert.deepEqual(killRemembered(remembered, { same, kill: (pid, signal) => sent.push([pid, signal]) }), [4100]);
+    assert.deepEqual(sent, [[4100, "SIGKILL"]]);
 });
 
 // ---- the failure reason ----
@@ -173,4 +225,13 @@ test("reasonLine and readReason: read back what was sent, and nothing from other
     const sent = reasonLine({ seen: true, found: { class: "test", sign: "# fail" } });
     assert.deepEqual(readReason(`garbage\n${startFailureLine("x")}${sent}`), { seen: true, found: { class: "test", sign: "# fail" } });
     for (const text of ["", "null", '{"seen":"yes"}', sent.slice(0, 10)]) assert.equal(readReason(text), null, text);
+});
+
+test("the queue's own release job keeps the group-only stop, so its detached deploy step is never stopped halfway", () => {
+    const releaseJob = fileURLToPath(new URL("./release-job.mjs", import.meta.url));
+    assert.equal(groupOnlyStop(process.execPath, [releaseJob, "--repo", "x"]), true);
+    // Any other command, the same file under another program, or another file under this node: the full stop.
+    assert.equal(groupOnlyStop(process.execPath, ["-e", "1"]), false);
+    assert.equal(groupOnlyStop("/bin/sh", [releaseJob]), false);
+    assert.equal(groupOnlyStop(process.execPath, [fileURLToPath(new URL("./security-scan.mjs", import.meta.url))]), false);
 });

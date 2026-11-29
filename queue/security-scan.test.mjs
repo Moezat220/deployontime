@@ -5,8 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { git as testGit, isolateProcess, makeRepo, tempDir } from "./testkit.mjs";
 
 isolateProcess("security-scan");
@@ -809,8 +809,9 @@ test("scan: every gitleaks scan and git add read the attributes from a private t
             + "file content from the scan"), other.lines.join("\n"));
     }
     assert.deepEqual(configEnv({}, "a.b", "c"), { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c" });
-    assert.deepEqual(scanEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "k", GIT_CONFIG_VALUE_0: "v", GIT_DIR: "/r/.git", PATH: "/bin" }),
-        { GIT_DIR: "/r/.git", PATH: "/bin" });
+    assert.deepEqual(scanEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "k", GIT_CONFIG_VALUE_0: "v", PATH: "/bin" }), { PATH: "/bin" });
+    assert.deepEqual(scanEnv({ GIT_DIR: "/r/.git", GIT_WORK_TREE: "/r", GIT_COMMON_DIR: "/r/.git", GIT_INDEX_FILE: "/r/i", PATH: "/bin" }),
+        { GIT_INDEX_FILE: "/r/i", PATH: "/bin" }, "the repository a hook names is dropped; the scan sets its own index");
 });
 
 /** A repository with a committed .cfg file holding a key; a staged, a changed and a new .cfg file each with it too. */
@@ -1370,4 +1371,27 @@ test("scan: the real gitleaks with a git that writes a warning no setting can tu
     assert.match(got.lines.at(-1), /; not checked: secrets$/);
     assert.equal(`${text}${readFileSync(join(got.out, SUMMARY_FILE), "utf8")}`.includes(key), false);
     assert.equal(text.includes("something odd"), false);
+});
+
+/** Runs code (an ES module body) in a child node whose folder holds an executable named git that writes a file when
+ *  run, with "." first on PATH; gives { ran, out }: whether the planted program ran, and what the code printed. */
+function withPlantedGit(code, folder = tempDir("planted")) {
+    const marker = join(folder, "planted-ran.txt");
+    writeFileSync(join(folder, "git"), `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`);
+    chmodSync(join(folder, "git"), 0o755);
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: folder, encoding: "utf8", env: { ...process.env, PATH: `.${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    return { ran: existsSync(marker), out: ran.stdout.trim() };
+}
+
+test("topOf: finds the repository of its folder, also with GIT_DIR and GIT_WORK_TREE naming another, and never runs a planted git", () => {
+    const repo = realpathSync(makeRepo(tempDir("scan-top"), { "notes.txt": "one\n" }));
+    const other = makeRepo(tempDir("scan-top-other"), { "notes.txt": "two\n" });
+    const seen = withPlantedGit(`import { topOf } from ${JSON.stringify(new URL("./security-scan.mjs", import.meta.url).href)}; `
+        + `process.env.GIT_DIR = ${JSON.stringify(join(other, ".git"))}; process.env.GIT_WORK_TREE = ${JSON.stringify(other)}; `
+        + `console.log(topOf(process.cwd()));`, repo);
+    assert.deepEqual(seen, { ran: false, out: repo });
+    assert.equal(scanEnv({ PATH: [".", "/bin"].join(delimiter) }).PATH, "/bin");
 });

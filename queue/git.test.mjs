@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { git as testGit, isolateProcess, makeRepo, tempDir } from "./testkit.mjs";
 
 isolateProcess("git");
-const { git, gitState, hiddenFiles, isRepository, porcelainClean, readOnlyGit, repoName, repoTop } = await import("./git.mjs");
+const { absolutePath, git, gitState, hiddenFiles, isRepository, porcelainClean, readOnlyGit, repoName, repoTop } = await import("./git.mjs");
 const { folderProject } = await import("./project.mjs");
 
 test("git: the output as text or bytes, and null when git fails", () => {
@@ -126,6 +127,32 @@ test("readOnlyGit: no index lock, no watcher program, and the caller's own setti
     );
 });
 
+test("readOnlyGit: leaves out the variables that name another repository, work tree, index or objects", () => {
+    const named = {
+        GIT_DIR: "/elsewhere/.git", GIT_WORK_TREE: "/elsewhere", GIT_INDEX_FILE: "/elsewhere/.git/index",
+        GIT_COMMON_DIR: "/elsewhere/.git", GIT_OBJECT_DIRECTORY: "/elsewhere/.git/objects",
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: "/elsewhere/.git/objects", KEEP: "1",
+    };
+    const env = readOnlyGit(named);
+    for (const name of Object.keys(named).filter((n) => n !== "KEEP")) assert.equal(name in env, false, name);
+    assert.equal(env.KEEP, "1");
+});
+
+test("the queue's git calls read the folder they name, also when GIT_DIR and GIT_WORK_TREE point at another repository", () => {
+    const repo = makeRepo(join(tempDir("named"), "shop-api"), { "a.txt": "a\n" });
+    const other = makeRepo(join(tempDir("other"), "docs-site"), { "b.txt": "b\n" });
+    writeFileSync(join(other, "b.txt"), "changed\n");
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+    process.env.GIT_DIR = join(other, ".git");
+    process.env.GIT_WORK_TREE = other;
+    try {
+        assert.equal(git(repo, ["rev-parse", "--show-toplevel"]).trim(), realpathSync(repo));
+        assert.equal(gitState(repo).clean, true);
+    } finally {
+        for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+});
+
 test("the queue's git calls do not start a watcher program named in the repository's settings", async () => {
     const repo = makeRepo(tempDir("project")), marker = join(tempDir("project-marker"), "watcher-ran");
     testGit(repo, "config", "core.fsmonitor", `touch '${marker}'; false`);
@@ -133,4 +160,36 @@ test("the queue's git calls do not start a watcher program named in the reposito
     folderProject(repo);
     gitState(repo);
     assert.equal(existsSync(marker), false);
+});
+
+/** Runs code (an ES module body) in a child node whose folder holds an executable named git that writes a file when
+ *  run, with "." first on PATH; gives { ran, out }: whether the planted program ran, and what the code printed. */
+function withPlantedGit(code, folder = tempDir("planted")) {
+    const marker = join(folder, "planted-ran.txt");
+    writeFileSync(join(folder, "git"), `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`);
+    chmodSync(join(folder, "git"), 0o755);
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: folder, encoding: "utf8", env: { ...process.env, PATH: `.${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    return { ran: existsSync(marker), out: ran.stdout.trim() };
+}
+
+test("absolutePath and readOnlyGit keep only the absolute entries of PATH, and nothing else changes", () => {
+    const path = ["/usr/bin", ".", "", "node_modules/.bin", "/bin"].join(delimiter);
+    assert.deepEqual(absolutePath({ PATH: path, KEEP: "1" }), { PATH: ["/usr/bin", "/bin"].join(delimiter), KEEP: "1" });
+    assert.deepEqual(absolutePath({ KEEP: "1" }), { KEEP: "1" });
+    assert.deepEqual(absolutePath({ PATH: [".", "bin"].join(delimiter) }), { PATH: ["/usr/bin", "/bin"].join(delimiter) });
+    assert.equal(readOnlyGit({ PATH: path }).PATH, ["/usr/bin", "/bin"].join(delimiter));
+});
+
+test("the queue's git calls never run a program named git in the folder when PATH starts with a relative entry", () => {
+    const repo = makeRepo(join(tempDir("planted-git"), "docs-site"), { "index.md": "# docs\n" });
+    const gitModule = JSON.stringify(new URL("./git.mjs", import.meta.url).href);
+    const seen = withPlantedGit(`import { gitState } from ${gitModule}; console.log(gitState(process.cwd()).clean);`, repo);
+    assert.deepEqual(seen, { ran: false, out: "false" }, "the repository has the planted file, so it is not clean");
+    // A PATH of "." alone: an empty PATH would be searched as the current folder too.
+    const alone = withPlantedGit(`process.env.PATH = "."; const { gitState } = await import(${JSON.stringify(new URL("./git.mjs", import.meta.url).href)}); `
+        + `console.log(gitState(process.cwd()).clean);`, repo);
+    assert.equal(alone.ran, false);
 });

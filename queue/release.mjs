@@ -10,7 +10,7 @@ import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { PRIVATE_DIR, PRIVATE_FILE } from "./statedir.mjs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { flagError, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
+import { flagError, labelProblem, opt, parseMaxWait, USAGE_EXIT } from "./args.mjs";
 import { readJson, tempName, writeJsonAtomic } from "./files.mjs";
 import { runWindowRows } from "./journal-window.mjs";
 import { cmdStem, kindOf, RELEASE_KIND } from "./kinds.mjs";
@@ -181,7 +181,11 @@ export function parseReleaseArgs(args, settings) {
     if (badFlag) return { error: badFlag };
     const maxWait = parseMaxWait(args, settings.maxWaitMin);
     if (maxWait === null) return { error: "--max-wait wants a number of minutes, 0 or more; 0 means no limit" };
-    return { dryRun: args.includes("--dry-run"), cwd: opt(args, "--cwd") ?? null, label: opt(args, "--label")?.trim() || null, maxWait };
+    const label = opt(args, "--label")?.trim() || null;
+    // The same rule as `run --label`: a bad label is refused here, before any lock is taken or a line is written.
+    const badLabel = label === null ? null : labelProblem(label);
+    if (badLabel) return { error: badLabel };
+    return { dryRun: args.includes("--dry-run"), cwd: opt(args, "--cwd") ?? null, label, maxWait };
 }
 
 // The claim that only one release of a repository runs at a time: one file per repository (its repoKey) in

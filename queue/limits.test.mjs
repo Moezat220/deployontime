@@ -50,6 +50,13 @@ test("stemStats: counts passed runs with the same command stem", () => {
     assert.deepEqual(stemStats(HISTORY, { project: "docs-site", stem: null, now: NOW, windowDays: 14 }), { n: 0, stem: null });
 });
 
+test("stemStats: finds the longest run over a history too long to spread into one call", () => {
+    const rows = Array.from({ length: 200_000 }, (_, i) => passed(i === 123_456 ? 99 : 1 + (i % 7)));
+    const stats = stemStats(rows, { project: "docs-site", stem: "pnpm run build", now: NOW, windowDays: 14 });
+    assert.equal(stats.n, 200_000);
+    assert.equal(stats.max, 99);
+});
+
 const E2E = "pnpm run test:e2e";
 
 test("decideLimit: --max-run wins over any history", () => {

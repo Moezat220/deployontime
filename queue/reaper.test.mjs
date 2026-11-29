@@ -9,7 +9,7 @@ import { asPlatform, cleanEnv, isolateProcess, readNotices, tempDir, track, unti
 
 const HOME = isolateProcess("reaper");
 const {
-    checkIdleServers, checkIdleSlots, checkLowDisk, checkOverload, checkStrayRuns, groupRows, reap, serverOnly, shortCommand,
+    checkIdleServers, checkIdleSlots, checkLowDisk, checkOverload, checkStrayRuns, groupRows, reap, reaperLine, serverOnly, shortCommand,
 } = await import("./reaper.mjs");
 const { snapshot } = await import("./slots.mjs");
 const { addNotice } = await import("./notices.mjs");
@@ -363,4 +363,10 @@ test("main: an option it does not know, or one given twice, is refused with exit
     const twice = spawnSync(process.execPath, [script, "--dry", "--dry"], { env: cleanEnv(home), encoding: "utf8", timeout: 60_000 });
     assert.deepEqual([twice.status, twice.stdout, twice.stderr], [2, "", "reaper: option --dry is given twice; usage: reaper.mjs [--dry]\n"]);
     assert.deepEqual(readdirSync(home), []);
+});
+
+test("reaperLine: another program's command name is printed without control characters and on one line", () => {
+    const now = Date.UTC(2031, 4, 6, 10, 0);
+    assert.equal(reaperLine(now, "stopped idle server pid 4242 (vite\u001b[2J\nreaper: forged\u202e)"),
+        "2031-05-06T10:00:00.000Z reaper: stopped idle server pid 4242 (vite[2J reaper: forged)");
 });

@@ -5,11 +5,12 @@
 import { randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { flagError, opt, SCHEDULE_FLAGS, USAGE_EXIT } from "./args.mjs";
+import { flagError, labelProblem, opt, SCHEDULE_FLAGS, USAGE_EXIT } from "./args.mjs";
 import { dateTime } from "./clock.mjs";
 import { nextDue, parseCron, parseEvery, timesText } from "./cron.mjs";
 import { journalWarning, readWindow } from "./journal-window.mjs";
 import { UNLABELLED } from "./kinds.mjs";
+import { oneLine, redactedCommand } from "./redact.mjs";
 import { DAY } from "./units.mjs";
 import { cmdInstall, cmdUninstall } from "./tick-install.mjs";
 import { runTick } from "./tick.mjs";
@@ -27,6 +28,8 @@ export function parseAdd(args) {
     const command = cut < 0 ? [] : args.slice(cut + 1);
     const label = opt(args, "--label")?.trim();
     if (!label || label === UNLABELLED) return { error: 'schedule add: needs --label "<project>: <task>"' };
+    const badLabel = labelProblem(label);
+    if (badLabel) return { error: `schedule add: ${badLabel}` };
     const every = opt(args, "--every");
     const cron = opt(args, "--cron");
     if ((every === undefined) === (cron === undefined)) return { error: "schedule add: needs exactly one of --every <step> and --cron \"<expr>\"" };
@@ -51,12 +54,17 @@ export function lastText(rows, id) {
 /** A job's times as add and list print them, with ", no-skip" for a job that runs also on a commit that passed. */
 const jobTimes = (job) => `${timesText(job)}${job.noSkip ? ", no-skip" : ""}`;
 
-/** One line of `schedule list`. */
+/** What a job runs and where, as add and list print it: "command npm test, in /srv/shop, isolated". The command is
+ *  redacted as the journal stores it, so a secret value in it is never printed. */
+const jobRuns = (job) => `command ${redactedCommand(job.command ?? [])}, in ${job.cwd}${job.isolate ? ", isolated" : ""}`;
+
+/** One line of `schedule list`. It is passed through oneLine(): a label or folder with a line break in schedule.json
+ *  stays on this one line. */
 export function jobLine(job, rows, now, { wall, zone }) {
     const next = job.enabled ? nextDue(job, now, wall) : null;
     const state = job.enabled ? "enabled" : "disabled";
-    return `schedule ${job.id}: "${job.label}", ${jobTimes(job)}, ${state}; next: ${next === null ? "none" : dateTime(next, zone)}; `
-        + `last: ${lastText(rows, job.id)}`;
+    return oneLine(`schedule ${job.id}: "${job.label}", ${jobTimes(job)}, ${state}; ${jobRuns(job)}; `
+        + `next: ${next === null ? "none" : dateTime(next, zone)}; last: ${lastText(rows, job.id)}`);
 }
 
 const lockDeps = (deps) => ({ isGone: deps.isGone, now: deps.now(), pause: deps.pause });
@@ -112,7 +120,8 @@ function cmdAdd(args, files, deps) {
     });
     if (done.exit) return done.exit;
     const next = nextDue(done.job, now, deps.wall);
-    deps.print(`schedule: added ${done.job.id}, "${done.job.label}", ${jobTimes(done.job)}; next: ${dateTime(next, deps.zone)}`);
+    deps.print(oneLine(`schedule: added ${done.job.id}, "${done.job.label}", ${jobTimes(done.job)}; ${jobRuns(done.job)}; `
+        + `next: ${dateTime(next, deps.zone)}`));
     if (!deps.installed()) {
         deps.say("hint: nothing runs the tick yet; dotime-queue schedule install starts it every minute, "
             + "and schedule install --dry shows what it would write");
@@ -156,7 +165,7 @@ function cmdById(sub, id, files, deps) {
     const { job } = done;
     const verb = { remove: "removed", enable: "enabled", disable: "disabled" }[sub];
     const next = sub === "enable" ? `; next: ${dateTime(nextDue(job, now, deps.wall), deps.zone)}` : "";
-    deps.print(`schedule: ${verb} ${job.id}, "${job.label}"${next}`);
+    deps.print(oneLine(`schedule: ${verb} ${job.id}, "${job.label}"${next}`));
     return 0;
 }
 

@@ -676,6 +676,48 @@ test("run: a setting that does not fit is reported once and replaced by its defa
     assert.equal(journal(box)[0].limitMin, DEFAULTS.limits.defaultMin);
 });
 
+test("run: a --label with a control character or over 200 characters exits 2 and writes no journal line", async () => {
+    const box = sandbox();
+    for (const label of ["shop: \u001b[2Jtests", `shop: ${"x".repeat(195)}`]) {
+        const ran = await cli(box, ["run", "--label", label, "--", NODE, "-e", "process.exit(0)"]);
+        assert.equal(ran.code, 2, ran.stderr);
+        assert.match(ran.stderr, /^dotime-queue: --label (must not contain|is 201 characters long)/);
+        assert.equal(ran.stderr.includes("\u001b"), false);
+    }
+    assert.deepEqual(journal(box), []);
+});
+
+test("history and passed: a journal label that holds control characters is printed without them", async () => {
+    const box = sandbox(), repo = makeRepo(join(box.work, "shop-api"), { "src/cart.js": "export const items = [];\n" });
+    assert.equal((await cli(box, ["run", "--label", "shop-api: integration suite", "--", NODE, "-e", "process.exit(0)"], { cwd: repo })).code, 0);
+    const rows = journal(box).map((row) => ({ ...row, label: "shop-api: integration\u001b]0;owned\u0007 suite\u001b[2J" }));
+    writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const history = await cli(box, ["history"], { cwd: repo });
+    const passed = await cli(box, ["passed", "--match", "integration"], { cwd: repo });
+    assert.deepEqual([history.code, passed.code], [0, 0], history.stderr + passed.stderr);
+    assert.match(passed.stdout, /by "shop-api: integration\]0;owned suite\[2J"/);
+    for (const shown of [history.stdout, passed.stdout]) {
+        assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(shown), false, JSON.stringify(shown));
+    }
+});
+
+test("history and passed: a journal label that holds a line break is printed on the one line it belongs to", async () => {
+    const box = sandbox(), repo = makeRepo(join(box.work, "shop-api"), { "src/cart.js": "export const items = [];\n" });
+    assert.equal((await cli(box, ["run", "--label", "shop-api: integration suite", "--", NODE, "-e", "process.exit(0)"], { cwd: repo })).code, 0);
+    const forged = "shop-api: integration\ndotime-queue: refused: forged\r\tsuite\u2028end\u2029";
+    const rows = journal(box).map((row) => ({ ...row, label: forged }));
+    writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const passed = await cli(box, ["passed", "--match", "integration"], { cwd: repo });
+    const history = await cli(box, ["history"], { cwd: repo });
+    assert.deepEqual([passed.code, history.code], [0, 0], passed.stderr + history.stderr);
+    assert.equal(passed.stdout.split("\n").length, 2, JSON.stringify(passed.stdout));
+    assert.match(passed.stdout, /by "shop-api: integration dotime-queue: refused: forged  suite end "/);
+    for (const shown of [passed.stdout, history.stdout]) {
+        assert.equal(/^dotime-queue: refused/m.test(shown), false, JSON.stringify(shown));
+        assert.equal(/[\r\t\u2028\u2029]/.test(shown), false, JSON.stringify(shown));
+    }
+});
+
 test("passed: finds a stamp for a clean commit that passed, and none once the tree changes", async () => {
     const box = sandbox(), repo = makeRepo(join(box.work, "shop-api"), { "src/cart.js": "export const items = [];\n" });
     const none = await cli(box, ["passed", "--cwd", repo]);

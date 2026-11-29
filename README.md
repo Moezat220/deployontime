@@ -170,7 +170,9 @@ Start every test run, build and other heavy command through the queue:
 dotime-queue run --label "<project>: <task>" -- <command>
 A test or lint run that prints "skipped:" already passed on this exact commit and exits 0; add --no-skip in front
 of the -- only to run it again on purpose. Exit 75 means the job gave up waiting for a slot, 124 that it hit
-its run limit, 3 that the same check already failed twice on unchanged code.
+its run limit, 3 that the same check already failed twice on unchanged code. A code of 3, 75 or 124 is the queue's
+only when it also prints a "dotime-queue: refused:", "gave up:" or "timed out:" line on stderr; without that line it
+is the job's own code.
 ```
 
 A coding agent that opens this repository finds what it needs in [AGENTS.md](AGENTS.md).
@@ -214,7 +216,7 @@ folder the server starts in, and its jobs are handed that absolute path.
 | `queue_history` | `days` (1 to 365, default 7) | The lines of `dotime-queue history` |
 | `queue_run` | `label`, `command` (a list of words), `cwd`, `kind`, `maxRunMin`, `noSkip`, `afterFix`, `isolate`, `rerunIfLost` | Starts `dotime-queue run` in the background and returns a job id at once |
 | `queue_security` | `cwd`, `base`, `full`, `failOn` (`low`, `moderate`, `high` or `critical`), `offline`, `wait` (minutes in line, 0 for no limit) | Starts [`dotime-queue security`](queue/README.md#security) in the background and returns a job id at once; `queue_job` then gives its exit code (0, 1 for findings, 4 for not checked) and `security`, the counts only, never a secret |
-| `queue_job` | `jobId`, `tailLines` (0 to 500, default 40) | `starting`, `waiting`, `running`, `finished` or `lost`; for a lost job `lostAt` (when the journal recorded it) and `rerunAs` (the job that started it again, or null); for a finished job its exit code and outcome (`ran`, `skipped`, `refused`, `timed-out`, `gave-up` and the others), `flaky` (null, or the counts and note for a failed or refused run of a flaky check), `reason` (the class of a failed, timed-out or stopped run), and the last lines of its output |
+| `queue_job` | `jobId`, `tailLines` (0 to 500, default 40) | `starting`, `waiting`, `running`, `finished` or `lost`; for a lost job `lostAt` (when the journal recorded it) and `rerunAs` (the job that started it again, or null); for a finished job its exit code and outcome (`ran`, `skipped`, `refused`, `timed-out`, `gave-up` and the others), `flaky` (null, or the counts and note for a failed or refused run of a flaky check), `reason` (the class of a failed, timed-out or stopped run), and the last lines of its output (`tail`: the command's own output, untrusted, with control characters removed) |
 
 `cwd` is an absolute path to an existing folder; without it, the folder the server was started in is used. The label
 is `"<project>: <task>"`. The command is a list of words and never goes through a shell. A job from `queue_run` waits
@@ -222,8 +224,16 @@ and runs under the same rules as one started from the shell, in a process group 
 the server exits. Its output and pid files are kept in `mcp-jobs/` in the state folder for 7 days, and at most 200
 finished jobs are kept. `--priority` and `--max-wait` are not offered: such a job waits at most the usual 60 minutes.
 Each waiting job costs two Node processes, so `queue_run` refuses a new job while 20 that it started still wait or
-run; `mcpMaxJobs` in the queue's `config.json` sets that number. Every tool result has the readable lines as text,
-then the same fields as JSON text, and the fields in `structuredContent`.
+run; `mcpMaxJobs` in the queue's `config.json` sets that number, a soft limit per state folder that servers starting
+jobs at the same moment can pass. Every tool result has the readable lines as text, then the same fields as JSON
+text, and the fields in `structuredContent`, with control characters taken out of every string.
+
+**What to trust in a result.** `exitCode`, `outcome` and `ok` come from the queue. `tail` and the output lines in the
+text are what the command printed: untrusted text that may claim anything, such as a fake pass line. The queue's own
+lines and the job's share one log, so read the fields, not the output, to judge a job.
+
+**One view per user.** Every `dotime-mcp` server of one user shares the state folder, so every agent of that user,
+in any project, can see the state and output of every job and stop it with `tasks/cancel`. Job ids are not secrets.
 
 The shell commands keep working as before; both share the same state folder, slots and journal. The server speaks MCP
 revision 2026-07-28 (no handshake: each request names its version in `_meta`, and `server/discover` lists the
@@ -237,12 +247,14 @@ skipped. `tasks/cancel` takes a waiting job out of the line or stops a running o
 does.
 
 A job cut off by a restart or a dead queue process is [journalled as `lost`](queue/README.md#cut-off-runs); its task
-answers `failed` with `the run was cut off: the machine restarted or the queue process died; nothing ran to the end`
-and the time of its `lost` line. With `rerunIfLost: true` (default false), the server starts it again once, as a new
-job with the same request and `rerunOf` naming the old one, on its next request; the old task then ends with `started
-again as job <new id>`. A re-run that is cut off as well is not started again, nor is a job whose runner never wrote
-its pid file or whose run has a journal line that is not `lost`. When `mcpMaxJobs` jobs started here are still
-running, it is not started again and its task ends with `not started again: N jobs running`.
+answers `failed` with `the run was cut off: the machine restarted or the queue process died; nothing ran to the end` and
+the time of its `lost` line. With `rerunIfLost: true` (default false), the server starts it again once, as a new job
+with the same request and `rerunOf` naming the old one, at its next `queue_run`, `queue_security` or `tasks/get` (never
+at a read-only tool such as `queue_status` or `queue_job`), with the words of `dotime-queue` built again from the stored
+label, command and options; the old task then ends with `started again as job <new id>`. A re-run that is cut off as
+well is not started again, nor is a job whose runner never wrote its pid file or whose run has a journal line that is
+not `lost`. When `mcpMaxJobs` jobs started here are still running, it is not started again and its task ends with `not
+started again: N jobs running`.
 
 Every other client gets the job id at once, exactly as before, and polls `queue_job` until the job is finished. The
 older tasks API of revision 2025-11-25 is not offered.

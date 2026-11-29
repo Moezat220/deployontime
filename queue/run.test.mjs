@@ -8,10 +8,11 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { ended, FOREVER, isolateProcess, pidIn, readNotices, savePid, tempDir, track, until, withChild } from "./testkit.mjs";
 
 isolateProcess("run");
-const { EXIT, journalWriter, lowRoomHint, planJob, realDeps, reasonOf, runCommand, runJob, viaNested, waitForSlot } = await import("./run.mjs");
+const { EXIT, journalWriter, lowRoomHint, ownJobOf, planJob, realDeps, reasonOf, runCommand, runJob, viaNested, waitForSlot } = await import("./run.mjs");
 const { reasonLine } = await import("./job-wrapper.mjs");
 const { cmdStatus, runDeps } = await import("./cli.mjs");
 const { readHealth } = await import("./health.mjs");
@@ -138,6 +139,28 @@ test("planJob: refuses a check that failed twice on unchanged code, unless --aft
     const allowed = planJob({ ...asked, afterFix: "raised the pool size" }, DEFAULTS, rows);
     assert.deepEqual([allowed.refusal, allowed.afterFixUsed, allowed.details.afterFix], [null, true, "raised the pool size"]);
     assert.deepEqual([planJob({ ...asked, fingerprint: "beef" }, DEFAULTS, rows).refusal, planJob(asked, DEFAULTS, []).refusal], [null, null]);
+});
+
+test("planJob: --kind security or release keeps the repeated-failure stop unless the command is the queue's own job", () => {
+    const rows = [failedRun(90), failedRun(30)];
+    const asked = request({ label: "shop-api: unit tests", command: "pnpm test", project: "shop-api", cwd: "/srv/shop-api" });
+    for (const kind of ["security", "Security", "release"]) {
+        assert.notEqual(planJob({ ...asked, kind }, DEFAULTS, rows).refusal, null, kind);
+        assert.equal(planJob({ ...asked, kind, ownJob: true }, DEFAULTS, rows).refusal, null, `${kind}, the queue's own job`);
+    }
+    assert.notEqual(planJob({ ...asked, kind: "test", ownJob: true }, DEFAULTS, rows).refusal, null, "only those two kinds are let through");
+});
+
+test("ownJobOf: only this node running the queue's own scanner or release job", () => {
+    const scanner = fileURLToPath(new URL("./security-scan.mjs", import.meta.url));
+    const releaseJob = fileURLToPath(new URL("./release-job.mjs", import.meta.url));
+    assert.equal(ownJobOf("security", [process.execPath, scanner, "--fail-on=high"]), true);
+    assert.equal(ownJobOf("release", [process.execPath, releaseJob, "--top=/srv/shop"]), true);
+    assert.equal(ownJobOf("security", [process.execPath, releaseJob]), false);
+    assert.equal(ownJobOf("release", ["node", releaseJob]), false);
+    assert.equal(ownJobOf("security", ["sh", "-c", "exit 1"]), false);
+    assert.equal(ownJobOf("test", [process.execPath, scanner]), false);
+    assert.equal(ownJobOf("constructor", [process.execPath, scanner]), false);
 });
 
 // ---- waitForSlot ----
@@ -976,6 +999,28 @@ async function runAt(box, args, { head = HEAD, clean = true, nested = false, now
     return { code: await runCommand(args, box.ctx, d.deps), said: d.said, signals: d.signals };
 }
 const outcomes = (box) => journal(box).map((line) => line.outcome);
+
+test("run: an unknown --kind, or --kind release on a command that is not the release job, exits 2 with no journal line", async () => {
+    const box = sandbox();
+    const bogus = await runAt(box, ["run", "--label", "shop-api: e2e", "--kind=bogus", "--", NODE, "-e", "process.exit(0)"]);
+    assert.deepEqual([bogus.code, bogus.said], [EXIT.usage, ["--kind must be one of test, lint, build, deploy, security, release, debug, other"]]);
+    const release = await runAt(box, ["run", "--label", "shop-api: ship", "--kind", "release", "--", NODE, "-e", "process.exit(0)"]);
+    assert.equal(release.code, EXIT.usage);
+    assert.match(release.said[0], /^--kind release is kept for the queue's own release job/);
+    assert.deepEqual(journal(box), []);
+});
+
+test("run: a check that failed twice is still refused under --kind security or Security, which is stored lower case", async () => {
+    const box = sandbox();
+    const failing = (kind) => ["run", "--label", "shop-api: audit", "--kind", kind, "--", NODE, "-e", "process.exit(1)"];
+    assert.equal((await runAt(box, failing("Security"))).code, 1);
+    assert.equal((await runAt(box, failing("security"))).code, 1);
+    assert.equal((await runAt(box, failing("security"))).code, EXIT.refused);
+    assert.equal((await runAt(box, failing("Security"))).code, EXIT.refused);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.kind]), [
+        ["ran", "security"], ["ran", "security"], ["refused", "security"], ["refused", "security"],
+    ]);
+});
 
 test("run: a test check that passed on this clean commit is skipped: exit 0 at once, no slot, no run, one skipped line", async () => {
     const box = sandbox({ slots: 1 }), job = countingJob(), label = "shop-api: unit tests";

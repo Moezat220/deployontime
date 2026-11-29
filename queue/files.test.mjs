@@ -1,8 +1,10 @@
 import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tempDir } from "./testkit.mjs";
 import { appendLine, dropOldTemps, readJson, STALE_TEMP_MS, tempName, writeJsonAtomic } from "./files.mjs";
 
@@ -17,6 +19,25 @@ test("readJson: the content, or the fallback; only a file that exists but is unu
     assert.equal(readJson(join(dir, "folder.json"), null, problem), null);
     assert.deepEqual(seen, [["invalid"], ["unreadable", "EISDIR"]]);
     assert.equal(readJson(join(dir, "broken.json")), null);
+});
+
+test("readJson: a FIFO in place of a settings file is reported as unreadable at once, never waited on", () => {
+    const dir = tempDir("files-fifo"), fifo = join(dir, "config.json");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0, "mkfifo made the FIFO");
+    const files = fileURLToPath(new URL("./files.mjs", import.meta.url));
+    const script = `const { readJson } = await import(${JSON.stringify(files)}); const seen = [];
+        const value = readJson(${JSON.stringify(fifo)}, { fallback: true }, (...args) => seen.push(args));
+        process.stdout.write(JSON.stringify({ value, seen }));`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(child.signal, null, "the read returned instead of waiting for a writer");
+    assert.deepEqual(JSON.parse(child.stdout), { value: { fallback: true }, seen: [["unreadable", "not a regular file"]] });
+});
+
+test("readJson: a settings file that is a link to a regular file is still read", () => {
+    const dir = tempDir("files-link");
+    writeFileSync(join(dir, "real.json"), '{"slots":2}');
+    symlinkSync(join(dir, "real.json"), join(dir, "config.json"));
+    assert.deepEqual(readJson(join(dir, "config.json"), {}), { slots: 2 });
 });
 
 test("writeJsonAtomic: creates the folder, writes the whole value and leaves no temporary file", () => {
@@ -49,6 +70,25 @@ test("appendLine: adds to the end, creating the folder, and is false instead of 
     const blocker = join(dir, "plain-file");
     writeFileSync(blocker, "");
     assert.equal(appendLine(join(blocker, "notify.log"), "three\n"), false);
+});
+
+test("appendLine: never writes through a link, and the file the link names is left unchanged", () => {
+    const dir = tempDir("files-append-link"), other = join(dir, "other.txt"), journal = join(dir, "journal.jsonl");
+    writeFileSync(other, "keep\n");
+    symlinkSync(other, journal);
+    assert.equal(appendLine(journal, '{"v":1}\n'), false);
+    assert.equal(readFileSync(other, "utf8"), "keep\n");
+});
+
+test("appendLine: a cut-off last line gets its line feed first, so the new line stays whole", () => {
+    const dir = tempDir("files-append-cut"), journal = join(dir, "journal.jsonl");
+    writeFileSync(journal, '{"v":1,"label":"partial"');
+    assert.equal(appendLine(journal, '{"v":1,"label":"whole"}\n'), true);
+    const lines = readFileSync(journal, "utf8").split("\n");
+    assert.deepEqual(lines, ['{"v":1,"label":"partial"', '{"v":1,"label":"whole"}', ""]);
+    assert.deepEqual(JSON.parse(lines[1]), { v: 1, label: "whole" });
+    assert.equal(appendLine(journal, '{"v":1,"label":"next"}\n'), true);
+    assert.equal(readFileSync(journal, "utf8").split("\n").length, 4, "a whole last line gets no extra line feed");
 });
 
 test("dropOldTemps: removes only the temporary files of that file that are older than STALE_TEMP_MS", () => {

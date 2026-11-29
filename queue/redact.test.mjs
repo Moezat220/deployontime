@@ -1,19 +1,26 @@
 // Redaction of command words (redact.mjs): redacting twice changes nothing, and the keyed hash of a raw command.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHmac, randomBytes } from "node:crypto";
 import { isolateProcess, tempDir, track } from "./testkit.mjs";
 
 isolateProcess("redact");
-const { COMMAND_KEY_FILE, commandHash, commandKey, redactArgs } = await import("./redact.mjs");
+const { COMMAND_KEY_FILE, commandHash, commandKey, oneLine, printable, redactArgs } = await import("./redact.mjs");
 const { cmdString } = await import("./journal.mjs");
 
 // A made-up value, new on every run, so no real-looking key is ever written down.
 const fake = () => `fake${randomBytes(6).toString("hex")}`;
+
+test("printable: colour, title, bell, carriage return, C1 and direction marks go; tabs, line feeds and text stay", () => {
+    const text = "\u001b[31mred\u001b[0m\t\u001b]0;title\u0007one\r\nt\u009bwo\u202eend\u0000\u007f";
+    assert.equal(printable(text), "[31mred[0m\t]0;titleone\ntwoend");
+    assert.equal(printable("plain: label\nnext line"), "plain: label\nnext line");
+    assert.equal(printable(7), "7");
+});
 
 test("redactArgs and commandKey: redacting a redacted command again changes nothing, -u and --user included", () => {
     const parts = ["-u", "--user", "-H", "-t", "-p", "--token", "Authorization:", "Cookie:", "X-Api-Key:", "Bearer", "user:pw",
@@ -113,4 +120,19 @@ test("commandHash: a young empty key file, which an older version may still be w
     assert.ok(Date.now() - started >= 900, "waited for the writer first");
     assert.equal(hash, keyHash(home));
     assert.equal(readFileSync(file).length, 32);
+});
+
+test("commandHash: a key file that is a link or a FIFO is not read; there is no hash, and the open never waits", () => {
+    const linked = tempDir("redact-link"), target = join(tempDir("redact-target"), "key");
+    writeFileSync(target, Buffer.alloc(32, 7), { mode: 0o600 });
+    symlinkSync(target, join(linked, COMMAND_KEY_FILE));
+    assert.equal(commandHash(linked, "npm test"), null, "a link is not followed");
+    const fifo = tempDir("redact-fifo");
+    assert.equal(spawnSync("mkfifo", [join(fifo, COMMAND_KEY_FILE)]).status, 0);
+    assert.equal(commandHash(fifo, "npm test"), null, "a FIFO is not read");
+});
+
+test("oneLine: line feed, carriage return, tab and the Unicode line and paragraph separators become a space", () => {
+    assert.equal(oneLine("shop: tests\ndotime-queue: refused:\r\tx\u2028y\u2029z\u001b[31m"), "shop: tests dotime-queue: refused:  x y z[31m");
+    assert.equal(oneLine(undefined), "");
 });

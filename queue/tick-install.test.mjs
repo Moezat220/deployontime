@@ -4,8 +4,9 @@
 import { isolateProcess, tempDir } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 
 isolateProcess("tick-install");
 const { AGENT_LABEL, cmdInstall, cmdUninstall, cronLine, installPlan, makeLog, stableNode, systemdUnits, tickEnv, tickInstalled, UNIT } =
@@ -51,6 +52,27 @@ const PLIST = [
 
 test("tickEnv: PATH, the DOTIME_ variables that are set, and always the state folder; nothing else", () => {
     assert.deepEqual(WHERE.env, { PATH: "/opt/node/bin:/usr/bin:/bin", DOTIME_TZ: "Europe/Paris", DOTIME_HOME: "/srv/agent/.dotime" });
+});
+
+test("tickEnv: keeps only the absolute PATH entries", () => {
+    assert.deepEqual(tickEnv({ PATH: ".:node_modules/.bin::/usr/bin" }, "/srv/agent/.dotime"), { PATH: "/usr/bin", DOTIME_HOME: "/srv/agent/.dotime" });
+    assert.deepEqual(tickEnv({ PATH: ".:bin" }, "/srv/agent/.dotime"), { DOTIME_HOME: "/srv/agent/.dotime" });
+});
+
+test("install: writes its files for their owner alone, also over a file that was there before, and names the PATH entries it left out", () => {
+    const { deps, out } = stand("darwin");
+    const plist = join(deps.userHome, "Library", "LaunchAgents", `${AGENT_LABEL}.plist`);
+    mkdirSync(dirname(plist), { recursive: true });
+    writeFileSync(plist, "old\n", { mode: 0o644 });
+    chmodSync(plist, 0o644);
+    assert.equal(cmdInstall(false, WHERE, { ...deps, env: { PATH: ".:node_modules/.bin:/usr/bin" } }), 0);
+    assert.equal(statSync(plist).mode & 0o777, 0o600);
+    assert.deepEqual(out.said, ["schedule install: the tick's PATH leaves out the entries that are not absolute: ., node_modules/.bin"]);
+    const linux = stand("linux");
+    assert.equal(cmdInstall(false, WHERE, { ...linux.deps, env: { PATH: "/usr/bin" } }), 0);
+    const dir = join(linux.deps.userHome, ".config", "systemd", "user");
+    for (const name of [`${UNIT}.service`, `${UNIT}.timer`]) assert.equal(statSync(join(dir, name)).mode & 0o777, 0o600, name);
+    assert.deepEqual(linux.out.said, []);
 });
 
 test("install --dry on macOS: prints the LaunchAgent it would write and the launchctl call, and changes nothing", () => {
@@ -230,4 +252,39 @@ test("stableNode: the entry names a node on PATH that leads to the same file, as
     assert.equal(stableNode(real, other), real, "no node on PATH leads to it: the file itself");
     assert.equal(stableNode(real, ""), real);
     assert.equal(stableNode(join(box, "gone", "node"), bin), join(box, "gone", "node"), "a path that does not resolve is kept as it is");
+});
+
+/** Runs code (an ES module body) in a child node whose folder holds an executable named launchctl that writes a file when
+ *  run, with "." first on PATH; gives { ran, out }: whether the planted program ran, and what the code printed. */
+function withPlantedLaunchctl(code, folder = tempDir("planted")) {
+    const marker = join(folder, "planted-ran.txt");
+    writeFileSync(join(folder, "launchctl"), `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`);
+    chmodSync(join(folder, "launchctl"), 0o755);
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: folder, encoding: "utf8", env: { ...process.env, PATH: `.${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    return { ran: existsSync(marker), out: ran.stdout.trim() };
+}
+
+test("runProgram never runs a program of that name in the current folder when PATH starts with a relative entry", () => {
+    const mod = JSON.stringify(new URL("./tick-install.mjs", import.meta.url).href);
+    const seen = withPlantedLaunchctl(`import { runProgram } from ${mod}; runProgram("launchctl", ["version"]);`);
+    assert.equal(seen.ran, false);
+});
+
+test("install: a file that was there before is replaced by a new owner-only file, never written through under its old mode", () => {
+    const { deps } = stand("darwin");
+    const plist = join(deps.userHome, "Library", "LaunchAgents", `${AGENT_LABEL}.plist`);
+    mkdirSync(dirname(plist), { recursive: true });
+    writeFileSync(plist, "old\n", { mode: 0o644 });
+    chmodSync(plist, 0o644);
+    // A second name of the old file: written through, it would show the new text under the old mode.
+    const second = join(deps.userHome, "second-name.plist");
+    linkSync(plist, second);
+    assert.equal(cmdInstall(false, WHERE, { ...deps, env: { PATH: "/usr/bin" } }), 0);
+    assert.deepEqual([readFileSync(second, "utf8"), statSync(second).mode & 0o777], ["old\n", 0o644]);
+    assert.equal(statSync(plist).mode & 0o777, 0o600);
+    assert.match(readFileSync(plist, "utf8"), new RegExp(AGENT_LABEL.replace(/\./g, "\\.")));
+    assert.deepEqual(readdirSync(dirname(plist)), [`${AGENT_LABEL}.plist`], "no temporary file is left");
 });

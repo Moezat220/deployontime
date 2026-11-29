@@ -263,3 +263,22 @@ test("main: on Linux it says it is macOS only, exits 1, sends no notice and writ
     assert.equal(bad.status, 2, "a bad option is still a usage error");
     assert.deepEqual(readdirSync(home), []);
 });
+
+test("main: a state folder another user owns stops it with exit 1 also with --dry, before any job is checked", async () => {
+    const { main } = await import("./schedule-check.mjs");
+    const printed = [], asked = [];
+    const log = console.log;
+    console.log = (...words) => printed.push(words.join(" "));
+    try {
+        for (const flags of [["--dry"], ["--dry", "--json"], []]) {
+            process.exitCode = undefined;
+            await main(flags, { platform: "darwin", state: (home) => (asked.push(home), { foreign: true }) });
+            assert.equal(process.exitCode, 1, `exit 1 with ${flags.join(" ") || "no flags"}`);
+        }
+    } finally {
+        console.log = log;
+        process.exitCode = undefined;
+    }
+    assert.equal(asked.length, 3, "the owner of the state folder is checked every time");
+    assert.deepEqual(printed, [], "nothing is checked or printed");
+});

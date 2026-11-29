@@ -85,6 +85,22 @@ test("UNLABELLED: the label of a job run without --label", () => {
     assert.equal(parseRunArgs(["run", "--", "make"], DEFAULTS).label, UNLABELLED);
 });
 
+test("alsoBuilds: vercel and netlify with --prod give the same answers as one pattern over the whole part", () => {
+    const pattern = /\b(vercel|netlify)\b[^&|;]*--prod\b/i;
+    for (const command of [
+        "vercel --prod", "npx vercel deploy --prod", "netlify --prod", "NETLIFY deploy --PROD", "vercel && echo --prod",
+        "vercel | tee --prod", "vercel; --prod", "echo --prod vercel", "vercel --production", "vercel --prod-x",
+        "myvercel --prod", "vercel-cli --prod", "x; netlify a --prod; y", "vercel netlify", "vercel x vercel --prod",
+        "a & vercel b --prod", "--prod; vercel", "vercel\n--prod",
+    ]) assert.equal(alsoBuilds("site: check", command), pattern.test(command), command);
+});
+
+test("alsoBuilds: a long line of vercel words without --prod is read in linear time", () => {
+    const started = Date.now();
+    assert.equal(alsoBuilds("site: check", "vercel ".repeat(150_000)), false);
+    assert.ok(Date.now() - started < 2000, "took more than 2 s");
+});
+
 test("alsoBuilds: build and deploy words, also inside other words, build tools, tsc that emits, and shipping with --prod", () => {
     for (const [label, command] of [
         ["shop-api: build and test", "npm test"],

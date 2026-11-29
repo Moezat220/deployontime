@@ -6,7 +6,7 @@
 // code to the exit file. The queue's own rules apply unchanged: the queue process waits for a slot, runs the job in
 // a process group of its own and journals it. INT, TERM and HUP sent to the runner are passed on to it.
 import { spawn } from "node:child_process";
-import { closeSync, fchmodSync, openSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, openSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { writeJsonAtomic } from "../queue/files.mjs";
 import { bootId, startTicks } from "../queue/linux.mjs";
@@ -17,6 +17,8 @@ import { jobFiles, readJob } from "./jobs.mjs";
 
 const CLI = fileURLToPath(new URL("../queue/cli.mjs", import.meta.url));
 const FORWARDED = ["SIGINT", "SIGTERM", "SIGHUP"];
+const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = constants;
+const LOG_FLAGS = O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK;
 // When this process started (wall clock, ms), to tell it from a later process that is given the same pid; on Linux also
 // in clock ticks since boot, which a change of the wall clock cannot move, with the boot they count from.
 const BORN = Math.round(Date.now() - process.uptime() * 1000);
@@ -50,10 +52,17 @@ export function runJobFromRequest(dir, id, words = null) {
     }
     let log;
     try {
-        // The log holds all the job printed, which no redaction can cover: it is for this user alone.
-        log = openSync(files.log, "a", PRIVATE_FILE);
+        // The log holds all the job printed, which no redaction can cover: it is for this user alone. A link or a
+        // FIFO planted in its place is refused, so the mode is set on the log itself and the open never blocks.
+        log = openSync(files.log, LOG_FLAGS, PRIVATE_FILE);
+        if (!fstatSync(log).isFile()) {
+            closeSync(log);
+            log = undefined;
+            throw Object.assign(new Error("not a regular file"), { code: "not a regular file" });
+        }
         fchmodSync(log, PRIVATE_FILE);
     } catch (e) {
+        if (log !== undefined) closeSync(log);
         finish({ exit: null, signal: null, error: `the job log could not be opened (${e.code ?? e.message})` });
         return Promise.resolve(0);
     }
@@ -93,6 +102,6 @@ export function runJobFromRequest(dir, id, words = null) {
 }
 
 if (isMainModule(import.meta.url)) {
-    privateState(paths().home);
+    if (privateState(paths().home).foreign) process.exit(1);
     process.exit(await runJobFromRequest(process.argv[2], process.argv[3], process.argv[4] === "--" ? process.argv.slice(5) : null));
 }

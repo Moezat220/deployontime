@@ -3,7 +3,7 @@
 // asks for the largest of its windows (runWindowMs): the run-limit window, the flaky window and the fail-stop window;
 // `history`, `reasons` and `flaky` ask for their own --days. A journal that cannot be read, or whose window holds
 // more than the cap, is reported by the result and never counts as an empty journal without a word (journalWarning).
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { dateTime } from "./clock.mjs";
 import { DAY, HOUR } from "./units.mjs";
 
@@ -40,16 +40,23 @@ export function runWindowMs(settings) {
  *  readSync and closeSync to use. Returns { rows, bytes, complete, reachedAt, problem }: bytes is how much was read;
  *  complete is false when the cap was reached before the window was; reachedAt is the latest time of the oldest line
  *  read that was not far out of the window; problem says why the file could not be read, or is null. A missing file
- *  is an empty journal, with no problem. */
+ *  is an empty journal, with no problem. A link, a FIFO or anything else that is no regular file is not read: it is
+ *  opened without following a link and without waiting, and reported as a problem. */
 export function readWindow(file, { since = -Infinity, now = Date.now(), maxBytes = READ_MAX_BYTES, chunk = READ_CHUNK, fs } = {}) {
     const io = { openSync, fstatSync, readSync, closeSync, ...fs };
     const found = [];
     let fd;
     try {
-        fd = io.openSync(file, "r");
+        fd = io.openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     } catch (e) {
         if (e.code === "ENOENT") return { rows: [], bytes: 0, complete: true, reachedAt: null, problem: null };
         return { rows: [], bytes: 0, complete: false, reachedAt: null, problem: `cannot be read (${e.code ?? e.message})` };
+    }
+    let regular = false;
+    try { regular = io.fstatSync(fd).isFile?.() ?? true; } catch { /* judged below */ }
+    if (!regular) {
+        try { io.closeSync(fd); } catch { /* already closed */ }
+        return { rows: [], bytes: 0, complete: false, reachedAt: null, problem: "cannot be read (it is not a regular file)" };
     }
     let bytes = 0;
     let reachedAt = null;
@@ -66,6 +73,8 @@ export function readWindow(file, { since = -Infinity, now = Date.now(), maxBytes
         const take = (text, size) => {
             let row;
             try { row = JSON.parse(text); } catch { return false; }
+            // A line of JSON that is not an object (null, a number, a list) is no row.
+            if (typeof row !== "object" || row === null || Array.isArray(row)) return false;
             const at = rowTime(row);
             if (at < clockError) return false;
             if (at < stop) {

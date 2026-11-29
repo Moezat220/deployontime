@@ -2,7 +2,7 @@
 // gate, run time, outcome, command and the commit it ran on. Run limits, the repeated-failure stop, pass stamps and
 // `history` all read it. A failed write is reported by a return value and never interrupts a job. This module only
 // reads and writes the journal file; the git facts in a line come from git.mjs.
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { dateTime, dayOf, dayStart, shiftDay } from "./clock.mjs";
 import { UNSTAMPED_KINDS } from "./kinds.mjs";
 import { jobProject } from "./project.mjs";
@@ -13,12 +13,19 @@ import { MINUTE, oneDecimal } from "./units.mjs";
 
 const minutes = (ms) => oneDecimal(ms / MINUTE);
 
-/** Journal lines as objects; text that is not JSON is skipped. */
+/** True for a journal row: an object that is not null and not a list. */
+export const isRow = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Journal lines as objects; text that is not JSON, and JSON that is not an object (null, a number, a list), is
+ *  skipped. */
 export function parseLines(lines) {
     const rows = [];
     for (const line of lines) {
-        if (typeof line !== "string") { if (line) rows.push(line); continue; }
-        try { rows.push(JSON.parse(line)); } catch { /* skipped */ }
+        if (typeof line !== "string") { if (isRow(line)) rows.push(line); continue; }
+        try {
+            const row = JSON.parse(line);
+            if (isRow(row)) rows.push(row);
+        } catch { /* skipped */ }
     }
     return rows;
 }
@@ -70,8 +77,15 @@ export const lineProject = (row) => row.projectKey ?? jobProject(row);
 export function append(row, file) {
     return appendLine(file, `${JSON.stringify(row)}\n`);
 }
+/** The lines of a journal file; none when it is missing, unreadable, a link, a FIFO or anything else that is no regular
+ *  file (it is opened without following a link and without waiting). */
 export function readLines(file) {
-    try { return readFileSync(file, "utf8").split("\n").filter(Boolean); } catch { return []; }
+    let fd;
+    try { fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW); } catch { return []; }
+    try {
+        if (!fstatSync(fd).isFile()) return [];
+        return readFileSync(fd, "utf8").split("\n").filter(Boolean);
+    } catch { return []; } finally { closeSync(fd); }
 }
 
 const shortId = (commit) => String(commit).slice(0, 8);

@@ -69,6 +69,23 @@ test("flakyFor: counts passes and failures over the mixed commits only, and says
     assert.equal(flakyNoteFor([pass(1)], job, opts), null);
 });
 
+test("flakyFor and flakyChecks: a pass of another command under the check's label never makes a failure flaky", () => {
+    const other = [pass(300, { cmd: "true" }), fail(120, { cmd: "sh -c 'exit 1'" })];
+    assert.equal(flakyFor(other, { ...job, cmd: "sh -c 'exit 1'" }, opts), null);
+    assert.deepEqual(flakyChecks(other, opts), []);
+    assert.deepEqual(flakyLines(other, opts), ["flaky: none in 14 days"]);
+    const keyed = [pass(300, { cmd: "npm test", cmdKey: "aa" }), fail(120, { cmd: "npm test", cmdKey: "bb" })];
+    assert.equal(flakyFor(keyed, { ...job, cmdKey: "bb" }, opts), null, "commands that differ in a hidden value are two commands");
+    assert.deepEqual(flakyChecks(keyed, opts), []);
+});
+
+test("flakyFor and flakyChecks: one command that passed and failed on one commit is still flaky in both", () => {
+    const same = [pass(300, { cmdKey: "aa" }), fail(200, { cmd: "true" }), fail(120, { cmdKey: "aa" })];
+    assert.equal(flakyFor(same, { ...job, cmdKey: "aa" }, opts).fails, 1);
+    const checks = flakyChecks(same, opts);
+    assert.deepEqual(checks.map((c) => [c.cmd, c.passes, c.fails]), [["npm test", 1, 1]]);
+});
+
 test("flakyChecks: two checks with the same command in different folders stay apart", () => {
     const other = { label: "shop-web: unit tests", cwd: "/srv/shop-web", projectKey: "shop-web", project: "shop-web" };
     assert.deepEqual(flakyChecks([pass(300), fail(200, other)], opts), []);

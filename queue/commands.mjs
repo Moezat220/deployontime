@@ -12,10 +12,20 @@ export const SHELL_PROGRAM_RE = new RegExp(`^(\\S*\\/)?(${SHELL_NAMES})(\\s|$)`)
  *  only means a less fitting run limit. `node --test` counts. */
 export const TEST_KIND_RE = /\b(tests?|check|suite|spec|e2e|vitest|jest|playwright)\b|node --test/i;
 
+const ONE_SHOT_TEST_RE = /\bvitest (--)?run\b|\bnode --test\b|playwright test/;
+const LINE_BREAK_RE = /[\n\r\u2028\u2029]/;
+
 /** One-shot test commands: they exit by themselves, so the reaper never takes them for an idle dev server even
  *  when they match its server pattern (vitest without "run" is a watcher, jest with --watch too). `node --test`
- *  counts. */
-export const TEST_RUN_RE = /\bvitest (--)?run\b|\bnode --test\b|playwright test|jest(?!.*--watch)/;
+ *  counts. jest counts when some line of the command has no "--watch" after its last "jest": checked by index, so
+ *  the time grows with the length of the command and not with its square, as it may be another program's. */
+export function isTestRun(command) {
+    if (ONE_SHOT_TEST_RE.test(command)) return true;
+    return command.split(LINE_BREAK_RE).some((line) => {
+        const at = line.lastIndexOf("jest");
+        return at !== -1 && line.indexOf("--watch", at + 4) === -1;
+    });
+}
 
 /** Processes of a large test run outside the queue: test runners and their workers, by the names they show in the
  *  process table. `node --test` is left out on purpose: the files it runs appear as plain `node <file>` processes

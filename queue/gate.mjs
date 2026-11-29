@@ -25,7 +25,7 @@ export const extraInQuestion = (holders, plan) =>
 function lastStart(holders, nested, now) {
     const starts = [...holders.map((h) => h.startedAt ?? now), ...nested.filter((n) => !n.waiting).map((n) => n.startedAt)];
     const known = starts.filter(Number.isFinite);
-    return known.length ? Math.max(...known) : null;
+    return known.length ? known.reduce((a, b) => Math.max(a, b), -Infinity) : null;
 }
 
 // What slotRoom() says of an extra slot when the live CPU reading was left out on purpose.

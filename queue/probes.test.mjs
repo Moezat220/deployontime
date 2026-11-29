@@ -2,8 +2,9 @@
 // what the machine is running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { tempDir } from "./testkit.mjs";
 import {
     cpuBusyPct, parseLaunchctlList, parseMemoryPressure, parseSwap, pause, probeCpuTimes, probeDiskFreeGB,
@@ -176,14 +177,19 @@ test("probeLoad: a load figure and at least one core", () => {
     assert.equal(Number.isInteger(cores) && cores >= 1, true);
 });
 
-test("ps probes: the same options on macOS and Linux, except the one that adds finished children", () => {
+test("ps probes: the same options on macOS and Linux, except the one that adds finished children; the full rows of one user only", () => {
     const calls = [];
     const run = (tool, args) => { calls.push([tool, ...args]); return ""; };
+    probeProcessTable({ run, uid: 501 });
+    calls.length = 0;
     probeProcessTable({ run });
+    assert.deepEqual(calls[0].slice(2, 4), ["-U", String(process.getuid())], "the user this process runs as by default");
+    calls.length = 0;
+    probeProcessTable({ run, uid: 501 });
     probeProcessCpu({ platform: "darwin", run });
     probeProcessCpu({ platform: "linux", run });
     assert.deepEqual(calls, [
-        ["ps", "-ww", "-Ao", "pid=,ppid=,pgid=,etime=,time=,pcpu=,rss=,command="],
+        ["ps", "-ww", "-U", "501", "-o", "pid=,ppid=,pgid=,etime=,time=,pcpu=,rss=,command="],
         ["ps", "-S", "-Ao", "pid=,ppid=,pgid=,time="],
         ["ps", "--cumulative", "-Ao", "pid=,ppid=,pgid=,time="],
     ]);
@@ -244,4 +250,24 @@ test("showDesktopNotice: on Linux notify-send, with the texts after the end of i
     assert.equal(showDesktopNotice("t", "m", { run: missing, platform: "linux" }), false, "not installed");
     const broken = () => { throw new Error("spawn failed"); };
     assert.equal(showDesktopNotice("t", "m", { run: broken, platform: "linux" }), false);
+});
+
+/** Runs code (an ES module body) in a child node whose folder holds an executable named ps that writes a file when
+ *  run, with "." first on PATH; gives { ran, out }: whether the planted program ran, and what the code printed. */
+function withPlantedPs(code, folder = tempDir("planted")) {
+    const marker = join(folder, "planted-ran.txt");
+    writeFileSync(join(folder, "ps"), `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`);
+    chmodSync(join(folder, "ps"), 0o755);
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: folder, encoding: "utf8", env: { ...process.env, PATH: `.${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    return { ran: existsSync(marker), out: ran.stdout.trim() };
+}
+
+test("toolEnv keeps only the absolute entries of PATH, so runTool never runs a ps put in the current folder", () => {
+    const mod = JSON.stringify(new URL("./probes.mjs", import.meta.url).href);
+    const seen = withPlantedPs(`import { runTool } from ${mod}; runTool("ps", ["-o", "pid=", "-p", String(process.pid)]);`);
+    assert.equal(seen.ran, false);
+    assert.equal(toolEnv({ PATH: [".", "/bin"].join(delimiter) }, "darwin").PATH, "/bin");
 });

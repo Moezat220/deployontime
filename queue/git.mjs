@@ -2,15 +2,35 @@
 // in a repository's settings is started. Every call has a time limit, and a call that fails answers null.
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, delimiter, dirname, isAbsolute } from "node:path";
+
+/** The variables that name a repository, its work tree, index or objects. A git hook sets them for its own git; every
+ *  call of the queue names its folder with -C, so they are never passed on. */
+export const REPO_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
+
+/** The PATH of a tool call whose PATH had no absolute entry. */
+export const FALLBACK_PATH = ["/usr/bin", "/bin"].join(delimiter);
+
+/** env with only the absolute entries of its PATH: an entry such as "." or "node_modules/.bin" is read against the
+ *  folder a tool starts in, so a program named git or ps put in a repository would run in place of the real one.
+ *  For the queue's own tool calls; a job's own environment is left as it is. */
+export function absolutePath(env = process.env) {
+    if (env.PATH === undefined) return { ...env };
+    const kept = String(env.PATH).split(delimiter).filter((dir) => dir && isAbsolute(dir)).join(delimiter);
+    // An empty PATH is searched as the current folder, so with nothing absolute left the system's own folders stand in.
+    return { ...env, PATH: kept || FALLBACK_PATH };
+}
 
 /** The environment for the queue's git calls. GIT_OPTIONAL_LOCKS=0: the index lock is never taken, so an agent's
  *  own `git add` or `git commit` at the same moment cannot fail because of the queue. core.fsmonitor=false: a
- *  watcher program named in a repository's settings is not started. */
+ *  watcher program named in a repository's settings is not started. The variables of REPO_LOCATION_ENV are left
+ *  out, so the folder given with -C is the one git reads. PATH keeps only its absolute entries (absolutePath). */
 export function readOnlyGit(env = process.env) {
     const n = Number(env.GIT_CONFIG_COUNT) || 0;
+    const kept = Object.fromEntries(Object.entries(absolutePath(env)).filter(([name]) => !REPO_LOCATION_ENV.includes(name)));
     return {
-        ...env,
+        ...kept,
         GIT_OPTIONAL_LOCKS: "0",
         GIT_CONFIG_COUNT: String(n + 1),
         [`GIT_CONFIG_KEY_${n}`]: "core.fsmonitor",

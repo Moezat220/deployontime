@@ -8,7 +8,7 @@
 // adds, lists and changes scheduled jobs, starts the ones that are due on each tick, and installs that tick. queue/README.md describes each in full.
 import { capacityOf, isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
 import { privateState } from "./statedir.mjs";
-import { commandHash } from "./redact.mjs";
+import { commandHash, oneLine, printable } from "./redact.mjs";
 import { clockTime, minutesSince } from "./clock.mjs";
 import { extraInQuestion, gateReason, inExtraSlot, slotRoom, takenText } from "./gate.mjs";
 import { cachedHealth, healthVerdict, readHealth, savedCpuTimes } from "./health.mjs";
@@ -133,7 +133,12 @@ export function historyLines(lines, range) {
     return { all, byProject, lines: out };
 }
 
-const say = (text) => process.stderr.write(`dotime-queue: ${text}\n`);
+// Everything the commands print goes through printable(): a label, a command or a job's line may hold another
+// program's words, and their control characters must not reach the terminal of the agent that reads them. A report
+// line built from stored rows (status, passed, history, flaky, reasons) also goes through oneLine(), so a label with a
+// line break in an old journal row or slot file stays on the one line it belongs to.
+const say = (text) => process.stderr.write(`dotime-queue: ${printable(text)}\n`);
+const out = (text = "") => console.log(printable(text));
 const DAYS_ERROR = "--days: needs a whole number of days, 1 or more";
 
 /** What `status` and `queue_status` show: { holders, queue, nested, gate, capacity, lines }. ctx: { settings, files,
@@ -158,8 +163,8 @@ export function statusView({ settings, files, tz, capacity = capacityOf(settings
 }
 
 /** Prints `status` and returns 0. deps: { readHealth, print }; see statusView(). */
-export function cmdStatus(ctx, { readHealth: read = readHealth, print = console.log } = {}) {
-    for (const line of statusView(ctx, read).lines) print(line);
+export function cmdStatus(ctx, { readHealth: read = readHealth, print = out } = {}) {
+    for (const line of statusView(ctx, read).lines) print(oneLine(line));
     return 0;
 }
 
@@ -176,7 +181,7 @@ function cmdPassed(args, { settings, files, tz }) {
     const folder = { project: folderProject(cwd), ...commit, repository: commit.head !== null || isRepository(cwd) };
     const found = stampFromWindow(files.journal, settings, (rows) => findStamp(rows, folder, opt(args, "--match") || "", { tz }), { tz });
     if (found.warning) say(found.warning);
-    console.log(found.text);
+    out(oneLine(found.text));
     return found.stamp ? 0 : 1;
 }
 
@@ -193,13 +198,13 @@ function cmdHistory(args, { files, tz }) {
     }
     const range = historyWindow({ day, days: daysText === undefined ? 7 : Number(daysText), tz });
     const { rows } = reportRows(files.journal, range.from, { tz, warn: say });
-    for (const line of historyLines(rows, range).lines) console.log(line);
+    for (const line of historyLines(rows, range).lines) out(oneLine(line));
     return 0;
 }
 
 /** `flaky`: one line per check that passed and failed on one clean commit in the last --days days (by default the
  *  flakyWindowDays setting), newest first, or one line that there is none. Exits 0, or 2 for a bad --days. */
-export function cmdFlaky(args, { settings, files, tz }, { print = console.log, warn = say, now = Date.now() } = {}) {
+export function cmdFlaky(args, { settings, files, tz }, { print = out, warn = say, now = Date.now() } = {}) {
     const daysText = opt(args, "--days");
     if (daysText !== undefined && !/^[1-9]\d*$/.test(daysText)) {
         warn(DAYS_ERROR);
@@ -207,14 +212,14 @@ export function cmdFlaky(args, { settings, files, tz }, { print = console.log, w
     }
     const windowDays = daysText === undefined ? settings.flakyWindowDays : Number(daysText);
     const { rows } = reportRows(files.journal, now - windowDays * DAY, { tz, warn });
-    for (const line of flakyLines(rows, { now, windowDays })) print(line);
+    for (const line of flakyLines(rows, { now, windowDays })) print(oneLine(line));
     return 0;
 }
 
 /** `reasons`: the failures that ended in the last --days days (7 by default) by class, most first, with how many
  *  passed on a plain re-run of the same clean commit; with --json the report as one JSON object. Exits 0, or 2 for a
  *  bad --days. */
-export function cmdReasons(args, { files, tz, journalRead }, { print = console.log, warn = say, now = Date.now() } = {}) {
+export function cmdReasons(args, { files, tz, journalRead }, { print = out, warn = say, now = Date.now() } = {}) {
     const daysText = opt(args, "--days");
     if (daysText !== undefined && !/^[1-9]\d*$/.test(daysText)) {
         warn(DAYS_ERROR);
@@ -224,7 +229,7 @@ export function cmdReasons(args, { files, tz, journalRead }, { print = console.l
     const { rows } = reportRows(files.journal, now - days * DAY, { tz, warn, options: journalRead });
     const report = reasonsReport(rows, { now, days });
     if (args.includes("--json")) print(JSON.stringify(report));
-    else for (const line of reasonsLines(report)) print(line);
+    else for (const line of reasonsLines(report)) print(oneLine(line));
     return 0;
 }
 
@@ -233,7 +238,7 @@ export function cmdReasons(args, { files, tz, journalRead }, { print = console.l
  *  the current folder outside git. Exits 0 when done, 1 when a file cannot be read or written (nothing is written
  *  then, unless a write itself fails part way, which it names), 2 when the folder in --cwd does not exist. */
 export function cmdSetup(args, {
-    cwd = () => process.cwd(), top = repoTop, print = console.log, warn = say, writeFile,
+    cwd = () => process.cwd(), top = repoTop, print = out, warn = say, writeFile,
 } = {}) {
     const write = args.includes("--write");
     const named = opt(args, "--cwd");
@@ -276,7 +281,7 @@ export function cmdSetup(args, {
  *  process.exit() is at the end of this file. */
 export async function main(args = process.argv.slice(2)) {
     if (args[0] === "help" || args[0] === "--help") {
-        console.log(USAGE);
+        out(USAGE);
         return 0;
     }
     const command = args.length ? args[0] : "status";
@@ -294,7 +299,7 @@ export async function main(args = process.argv.slice(2)) {
     // is read only by the commands that use it, so status and history still work in a folder that was removed, and
     // `run` reads it only after its arguments were found valid.
     // Every command below may write state, so the state folder is made private first (see statedir.mjs).
-    privateState(paths().home);
+    if (privateState(paths().home).foreign) return 1;
     const settings = loadSettings();
     const ctx = { settings, files: paths(), tz: timeZone(), capacity: capacityOf(settings) };
     if (command === "status") return cmdStatus(ctx);
@@ -302,7 +307,7 @@ export async function main(args = process.argv.slice(2)) {
     if (command === "history") return cmdHistory(args, ctx);
     if (command === "flaky") return cmdFlaky(args, ctx);
     if (command === "reasons") return cmdReasons(args, ctx);
-    if (command === "worktrees") return cmdWorktrees(ctx);
+    if (command === "worktrees") return cmdWorktrees(ctx, { print: out });
     if (command === "schedule") return cmdSchedule(args.slice(1), ctx.files, scheduleDeps(ctx, localZone()));
     if (command === "discard") return cmdDiscard(args, ctx, { say });
     if (command === "security") {
@@ -312,12 +317,12 @@ export async function main(args = process.argv.slice(2)) {
     if (command === "release") {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
         return cmdRelease(args, ctx, {
-            say, print: console.log, cwd: () => process.cwd(), gitState, repoTop, now: Date.now, run,
+            say, print: out, cwd: () => process.cwd(), gitState, repoTop, now: Date.now, run,
             notify: (title, message) => notify(title, message, { env: process.env, logFile: ctx.files.notifyLog }),
             wouldSkip: (check, where) => wouldSkip(check, where, ctx),
         });
     }
-    if (command === "releases") return cmdReleases(args, ctx, { say, print: console.log, cwd: () => process.cwd(), repoTop });
+    if (command === "releases") return cmdReleases(args, ctx, { say, print: out, cwd: () => process.cwd(), repoTop });
     if (command === "integrate") {
         const read = jobFolder({}, { cwd: () => process.cwd() });
         if (read.error) {
@@ -358,7 +363,7 @@ export function scheduleDeps({ files }, zone, env = process.env) {
         now: Date.now, wall: localWall, zone, uid: process.getuid?.(), owner: OWNER,
         isGone: (entry) => processGone(entry),
         pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), newId,
-        cwd: () => process.cwd(), print: console.log, say, spawn: spawnProcess, env, node, cli: CLI_FILE,
+        cwd: () => process.cwd(), print: out, say, spawn: spawnProcess, env, node, cli: CLI_FILE,
         notify: (title, message) => notify(title, message, { env, logFile: files.notifyLog }),
         installed: () => tickInstalled(install.where, install), install,
     };

@@ -3,7 +3,7 @@
 // never meets half of it. It names commands the tick runs, so it and the lock are readable and writable by their
 // owner alone, and the tick runs nothing from a file another user owns or may write (scheduleTrust).
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 import { dirname } from "node:path";
 import { parseCron, parseEvery } from "./cron.mjs";
@@ -61,13 +61,27 @@ export function scheduleTrust(file, uid, stat = statSync) {
     return null;
 }
 
+/** How old a lock with a live pid but no start time (born) may get before it is taken over, in ms. */
+export const NO_START_STALE_MS = 2 * 60_000;
+
+/** The text of a regular file, read without following a link and without waiting; a FIFO, a link or anything else that
+ *  is no regular file throws, as a missing file does. */
+function readRegular(file, encoding) {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    try {
+        if (!fstatSync(fd).isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "EINVAL" });
+        return readFileSync(fd, encoding);
+    } finally { closeSync(fd); }
+}
+
 /** Takes the lock file for this process, or gives null when a live process holds it. owner: { pid, born }. A lock
  *  whose process is gone, or whose pid now names a process that started at another time, is taken over; so is one
- *  that cannot be read once it is older than a write could take. To take one over, the stale lock is first moved to a
+ *  that cannot be read once it is older than a write could take, and one with no start time once it is older than
+ *  NO_START_STALE_MS. To take one over, the stale lock is first moved to a
  *  name of this process's own: of two processes that both found it stale only one can move it, and one that moved a
  *  lock another process had just taken puts it back. deps: { isGone(owner), now, fs (renameSync, linkSync and
  *  readFileSync, for tests) }. Returns a function that frees the lock. */
-export function takeLock(file, owner, { isGone, now = Date.now(), fs = { renameSync, linkSync, readFileSync } }) {
+export function takeLock(file, owner, { isGone, now = Date.now(), fs = { renameSync, linkSync, readFileSync: readRegular } }) {
     mkdirSync(dirname(file), { recursive: true, mode: PRIVATE_DIR });
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
@@ -81,8 +95,13 @@ export function takeLock(file, owner, { isGone, now = Date.now(), fs = { renameS
         let text = null, holder = null;
         try { text = fs.readFileSync(file, "utf8"); holder = JSON.parse(text); } catch { /* being written, or broken */ }
         let stale;
-        if (Number.isInteger(holder?.pid)) stale = isGone(holder);
-        else {
+        if (Number.isInteger(holder?.pid)) {
+            stale = isGone(holder);
+            // Without a start time a live pid cannot be told from a later process given the same number.
+            if (!stale && !Number.isFinite(holder.born)) {
+                try { stale = now - statSync(file).mtimeMs > NO_START_STALE_MS; } catch { stale = true; }
+            }
+        } else {
             try { stale = now - statSync(file).mtimeMs > STALE_TEMP_MS; } catch { stale = true; }
         }
         if (!stale) return null;

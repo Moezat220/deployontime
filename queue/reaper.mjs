@@ -8,8 +8,9 @@ import { isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
 import { privateState } from "./statedir.mjs";
 import { snapshot } from "./slots.mjs";
 import { idleText, sampleKeepMs, serverIdleVerdict, serverTest } from "./idle.mjs";
-import { LAUNCHER_RE, TEST_RUN_RE } from "./commands.mjs";
+import { LAUNCHER_RE, isTestRun } from "./commands.mjs";
 import { parseProcessTable } from "./ps.mjs";
+import { oneLine } from "./redact.mjs";
 import { ancestors, descendants, stopGroup } from "./proctree.mjs";
 import { addNotice, slotIdleCheck } from "./notices.mjs";
 import { flagError, SCRIPT_FLAGS, USAGE_EXIT } from "./args.mjs";
@@ -79,7 +80,7 @@ export async function checkIdleServers(ctx, state) {
         }
         watched++;
         const inSlot = (p) => slotPids.has(p.pid) || slotPids.has(p.pgid);
-        const protectedProc = (p) => TEST_RUN_RE.test(p.cmd) || inSlot(p) || !!keep?.test(p.cmd);
+        const protectedProc = (p) => isTestRun(p.cmd) || inSlot(p) || !!keep?.test(p.cmd);
         const exempt = procs.some(protectedProc);
         const cpu = procs.reduce((sum, p) => sum + p.cpu, 0);
         const ageMs = Math.max(...procs.map((p) => p.age));
@@ -252,7 +253,10 @@ async function main() {
     }
     const dry = process.argv.includes("--dry");
     const now = Date.now();
-    privateState(paths().home);
+    if (privateState(paths().home).foreign) {
+        process.exitCode = 1;
+        return;
+    }
     const settings = loadSettings();
     const files = paths();
     const stateFile = files.reaperState;
@@ -267,7 +271,7 @@ async function main() {
         record: (key, entry) => addNotice(key, entry, files.notices),
         cpuPs: probeProcessCpu,
     });
-    for (const line of run.lines) console.log(`${new Date(now).toISOString()} reaper: ${line}`);
+    for (const line of run.lines) console.log(reaperLine(now, line));
     if (dry) {
         if (!existsSync(stateFile)) {
             console.log("reaper: dry run without saved samples, idle servers show only after real runs have covered "
@@ -277,5 +281,9 @@ async function main() {
     }
     writeJsonAtomic(stateFile, run.state);
 }
+
+/** A printed line of the reaper. It names other programs' commands, so it goes through oneLine(): their control
+ *  characters are removed and a line break in one cannot start a line of its own. */
+export const reaperLine = (now, line) => `${new Date(now).toISOString()} reaper: ${oneLine(line)}`;
 
 if (isMainModule(import.meta.url)) await main();

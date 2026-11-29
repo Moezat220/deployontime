@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, readSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, readSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "./testkit.mjs";
+import { fileURLToPath } from "node:url";
+import { cleanEnv, tempDir } from "./testkit.mjs";
 import { journalWarning, readWindow, reportRows, runWindowMs } from "./journal-window.mjs";
 import { DEFAULTS } from "./settings.mjs";
 
@@ -37,6 +39,13 @@ test("readWindow: reads from the end only as far back as the window, a day of sl
     assert.equal(read.bytes, seen.bytes);
     assert.ok(seen.bytes <= Buffer.byteLength(recent) + 4096, `read ${seen.bytes} bytes of ${old.length + recent.length}`);
     assert.equal(readWindow(file).rows.length, 5003, "without since the whole journal is read");
+});
+
+test("readWindow: a line of JSON that is not an object is no row", () => {
+    const file = join(tempDir("window"), "journal.jsonl");
+    writeFileSync(file, `null\n7\n[1]\n"s"\n${line(NOW - HOUR, { exit: 2 })}true\n`);
+    assert.deepEqual(readWindow(file).rows.map((r) => r.exit), [2]);
+    assert.deepEqual(readWindow(file, { since: NOW - DAY }).rows.map((r) => r.exit), [2]);
 });
 
 test("readWindow: lines cut by chunk edges, text in several bytes, a last line without its newline and text that is not JSON", () => {
@@ -139,4 +148,45 @@ test("readWindow: lines close below the window, within a window length, still en
     const read = readWindow(file, { since: NOW - 14 * DAY, now: NOW, chunk: 4096, fs });
     assert.deepEqual([read.rows.map((r) => r.exit), read.complete], [[1], true]);
     assert.ok(seen.bytes <= 2 * 4096, `read ${seen.bytes} bytes of ${old.length}`);
+});
+
+/** Runs code (an ES module body) in a child node with a time limit, so a read that waits forever fails the test
+ *  instead of stopping it; gives what the code printed. */
+function inChild(code) {
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(ran.signal, null, "the read did not wait on the FIFO");
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+}
+/** A FIFO at a new path in a new folder. */
+function fifo(name) {
+    const path = join(tempDir(name), "fifo");
+    const made = spawnSync("mkfifo", [path]);
+    assert.equal(made.status, 0, "mkfifo is there");
+    return path;
+}
+
+test("readWindow: a FIFO or a link in place of the journal is reported as not a regular file, and is never waited on", () => {
+    const pipe = fifo("window-fifo");
+    const mod = JSON.stringify(new URL("./journal-window.mjs", import.meta.url).href);
+    const said = inChild(`import { readWindow } from ${mod}; console.log(readWindow(${JSON.stringify(pipe)}).problem);`);
+    assert.equal(said, "cannot be read (it is not a regular file)");
+    const dir = tempDir("window-link"), real = join(dir, "elsewhere.jsonl"), link = join(dir, "journal.jsonl");
+    writeFileSync(real, line(NOW));
+    symlinkSync(real, link);
+    const got = readWindow(link, { now: NOW });
+    assert.deepEqual([got.rows, got.complete, typeof got.problem], [[], false, "string"]);
+});
+
+test("history and run do not wait on a FIFO in place of the journal", () => {
+    const home = tempDir("window-cli");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60,
+        health: { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 } }));
+    assert.equal(spawnSync("mkfifo", [join(home, "journal.jsonl")]).status, 0);
+    const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+    for (const words of [["history"], ["run", "--label", "shop-api: unit tests", "--", process.execPath, "-e", "0"]]) {
+        const ran = spawnSync(process.execPath, [cli, ...words], { cwd: home, env: cleanEnv(home), encoding: "utf8", timeout: 60_000 });
+        assert.equal(ran.signal, null, `${words[0]} did not wait on the FIFO`);
+        assert.notEqual(ran.status, null, words[0]);
+    }
 });
