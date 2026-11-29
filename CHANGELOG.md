@@ -8,8 +8,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 - **`dotime-queue review`** runs the project's own review command (the words after `--`, or `review.command` of the
   committed `dotime.release.json`) as one queue job of kind `review`, hands it the commit, the base and the path of a
   verdict file in a private folder, and exits 0 for a pass, 1 for verdict `fail` or a finding at or above `--fail-on`,
-  and 4 when the verdict cannot be trusted. A pass stamps and skips like a check, and a `release` with `review` set
-  runs it after security and before the build, refusing the release on any other exit.
+  and 4 when the verdict cannot be trusted. The command starts at the git top folder, and a review whose commit is
+  not on HEAD before and after it is not checked. A pass stamps and skips like a check, unless the command has a
+  hidden value, `--after-fix "<note>"` runs a review that failed twice on unchanged code, and a `release` with
+  `review` set runs it after security and before the build, refusing the release on any other exit.
 - **`dotime-queue cancel <pid>`** takes a waiting or running job out of the queue at once, by the pid `status` shows:
   a waiting job leaves the line, a running one is stopped as at the run limit and the nested runs inside it stop
   with it, and its `run` exits 8 with a `cancelled:` line. The journal line is `cancelled`, which never counts as a

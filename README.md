@@ -68,7 +68,8 @@ was never broken. Each agent sees only its own run, so neither you nor the agent
 
 The queue runs and records the heavy commands your agents start. It does not judge your code:
 
-- no code review or performance review;
+- no reviewer of its own and no performance review: `dotime-queue review` runs the review command you write and
+  records its verdict, and a release can require it, but the queue does not check that a review took place;
 - no security review of your code. `dotime-queue security` runs open scanners that you install (gitleaks for keys,
   npm audit or osv-scanner for packages); it finds leaked keys and known-vulnerable packages, not other flaws;
 - no deploy targets of its own: `dotime-queue release` runs the deploy, health check and rollback commands you
@@ -355,7 +356,7 @@ The machine queue is complete and usable on its own. These parts come next, in t
 
 | Next | What it will do |
 | --- | --- |
-| Release engine | In 0.4.0: `dotime-queue security` and `dotime-queue release` (checks, a full security check, build, deploy, health check and rollback on one commit). Still to come: code reviews of an agent's pull request before it is released (stages 03 and 04 in the banner) |
+| Release engine | In 0.4.0: `dotime-queue security` and `dotime-queue release` (checks, a full security check, build, deploy, health check and rollback on one commit). Now also `dotime-queue review`: the queue runs your own review command and a release can require its pass; it brings no reviewer. Still to come: a reviewer for an agent's pull request before it is released (stages 03 and 04 in the banner) |
 | Install and quickstart | Set everything up with one command, with a trial mode that changes nothing |
 | Docker | Run the queue in containers |
 | Orchestration | Plan the work and hand it out to several coding agents (stage 02 in the banner) |

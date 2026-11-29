@@ -109,8 +109,8 @@ Worth knowing before the first run:
   `"shop-api: does login work?"` is one.
 - A job waits in line at most 60 minutes, then exits 75. That is not a test failure. The line itself has no length
   limit: every `run` that is started joins it.
-- A test or lint check that already passed on the same clean commit, in the same folder, is skipped and exits 0 at
-  once. `--no-skip` runs it anyway.
+- A test or lint check, or a [`review`](#review), that already passed on the same clean commit, in the same folder, is
+  skipped and exits 0 at once. `--no-skip` runs it anyway.
 - Times are printed in UTC unless `DOTIME_TZ` names another zone.
 
 ## Commands
@@ -200,9 +200,9 @@ Details:
 - `run` ends when the job's main process ends. A process the job started in the background and left running does
   not keep `run` waiting.
 
-**Checks that already passed.** A `test` or `lint` job that already passed on the same commit, in the same folder,
-with the same files named in its command, is not run again. `run` prints one line, exits 0, takes no slot and starts
-nothing:
+**Checks that already passed.** A `test` or `lint` job, or the `review` job of [`review`](#review), that already
+passed on the same commit, in the same folder, with the same files named in its command, is not run again. `run`
+prints one line, exits 0, takes no slot and starts nothing:
 
 ```
 dotime-queue: skipped: "shop-api: unit tests" already passed on commit 0a1b2c3d (12 min ago); --no-skip runs it anyway
@@ -211,7 +211,8 @@ dotime-queue: skipped: "shop-api: unit tests" already passed on commit 0a1b2c3d 
 It skips a job only when all of these hold:
 
 - The job's kind is `test` or `lint`, as guessed from the label and command or given with `--kind` (see
-  [Projects and kinds](#projects-and-kinds)). A `build`, `deploy`, `debug` or `other` job always runs, because its
+  [Projects and kinds](#projects-and-kinds)), or `review`, which only [`review`](#review) gives its own job, and
+  which is skipped only on a pass of such a job. A `build`, `deploy`, `debug` or `other` job always runs, because its
   output may be needed. The guess takes the first kind that matches, and `test` comes before `build`, so a job whose
   label or command names both, such as `"shop-api: build and test"` or `sh -c "npm run build && vitest"`, is a `test`
   job. Such a job is still never skipped: when the label's task part or the command also names a build or a deploy,
@@ -699,7 +700,7 @@ argument error, exit 2. The MCP tool `queue_security` starts this same command.
 
 ```
 dotime-queue review [--base <ref>] [--fail-on low|medium|high|critical] [--label "<project>: <task>"]
-                    [--max-wait <min>] [--no-skip] [-- <command> [args]]
+                    [--max-wait <min>] [--no-skip] [--after-fix "<note>"] [-- <command> [args]]
 ```
 
 Runs your project's own review command and records its verdict like a test run. The queue brings no reviewer, no
@@ -709,17 +710,26 @@ and `history` as [`run`](#run). It works in a git checkout with a commit on HEAD
 
 The review command is the words after `--`. Without them it is `review.command` of `dotime.release.json` as the commit
 on HEAD holds it, read from git and never from the working copy, with `review.failOn` as the default of `--fail-on`;
-with neither, `review` exits 2. The command runs at the git top folder, started without a shell, with stdin closed,
-and with three variables that the queue always sets, whatever the environment held before:
+with neither, `review` exits 2. The command always starts at the git top folder of the reviewed repository, also when
+`review` is started in a subfolder or by `release --cwd` from another folder, so a relative command such as
+`node scripts/review.mjs` is found there. It is started without a shell, with stdin closed, and with three variables
+that the queue always sets, whatever the environment held before:
 
-- `DOTIME_REVIEW_COMMIT`: the full commit on HEAD, the one to review.
+- `DOTIME_REVIEW_COMMIT`: the full commit to review: the one on HEAD when `review` was started.
 - `DOTIME_REVIEW_BASE`: the full commit that `--base <ref>` names, or empty for a review of the whole tree. A ref that
-  starts with `-`, a ref that names no commit (a blob, a missing branch) is refused with exit 2.
+  starts with `-` or a ref that names no commit (a blob, a missing branch) is refused with exit 2.
 - `DOTIME_REVIEW_VERDICT`: the absolute path of the file the command must write.
 
-The verdict file goes in a fresh folder with mode 700 under the state folder, `review/verdict-<random>`, never in your
-repository. It is read once the command has ended, and the folder is removed then, also after the run limit, a cancel
-or a signal. It is one JSON object, and an unknown field anywhere makes it not checked:
+HEAD must be that commit when the command starts and still when it has ended. When it is another commit by the time
+the job starts, the command is not started; when it moved while the command ran, the verdict is not read. Both are
+not checked, exit 4, so a review never counts for a commit it did not see.
+
+The verdict file goes in a fresh folder with mode 700 under the state folder, `review/verdict-<pid>-<random>`, never
+in your repository. It is read once the command has ended, and the folder is removed then, also after the run limit,
+a cancel or a signal. When the command left something there that cannot be removed, the result stands and one
+`review: notice:` line names the folder. A folder that a `review` process left behind when it was killed is removed
+by the next review, once that process is gone. The file is one JSON object, and an unknown field anywhere, or a field
+that is given twice in one object, makes it not checked:
 
 ```json
 { "commit": "<the full DOTIME_REVIEW_COMMIT>",
@@ -728,12 +738,15 @@ or a signal. It is one JSON object, and an unknown field anywhere makes it not c
   "findings": [{ "severity": "high", "title": "input is not checked", "file": "src/form.js", "line": 12 }] }
 ```
 
-`commit` and `verdict` (`pass` or `fail`) are required. `reviewer` is optional; `findings` is a list of at most 200,
-each with `severity` (`low`, `medium`, `high` or `critical`) and `title`, and `file` and a whole `line` above 0 if
-wanted. A minimal review command in plain Node, which passes every change, is:
+`commit` and `verdict` (`pass` or `fail`) are required. `reviewer` is optional. `findings` may be left out, which is
+the same as an empty list; when given it is a list of at most 200, never `null`, each with `severity` (`low`,
+`medium`, `high` or `critical`) and `title`, and `file` and a whole `line` above 0 if wanted. A minimal review command
+in plain Node, which passes every change, saved as `scripts/review.mjs` and run with
+`dotime-queue review -- node scripts/review.mjs`, is:
 
 ```js
-const { writeFileSync } = require("node:fs");
+import { writeFileSync } from "node:fs";
+
 writeFileSync(process.env.DOTIME_REVIEW_VERDICT, JSON.stringify({
     commit: process.env.DOTIME_REVIEW_COMMIT, verdict: "pass", reviewer: "example-reviewer", findings: [],
 }));
@@ -741,9 +754,10 @@ writeFileSync(process.env.DOTIME_REVIEW_VERDICT, JSON.stringify({
 
 The file is read only when it is a regular file of your user, at most 256 KB: a link (never followed), a FIFO (opened
 without waiting), a device or a folder is not checked and never blocks the queue. Every text that is printed is
-turned into one printable line, without control characters or direction marks, and cut: the reviewer to 100
-characters, a title to 200, a file to 300. At most 20 findings are printed, most severe first, then `finding: … N
-more`, and then one result line:
+turned into one printable line and cut: the reviewer to 100 characters, a title to 200, a file to 300. Control
+characters, direction marks, zero-width characters and the Unicode tag characters, which can hide or reorder what is
+read, are taken out first. At most 20 findings are printed, most severe first, then `finding: … N more`, and then one
+result line:
 
 ```
 finding: high, input is not checked, src/form.js:12
@@ -756,23 +770,36 @@ The exit codes have the meanings they have for [`security`](#security):
 - **1**: a real result against the change: verdict `fail`, or a finding at or above `--fail-on`, however the command
   ended.
 - **4**: not checked: no verdict file, one that cannot be read or is not valid, one for another commit, a command that
-  exited with another code than 0 (or was ended by a signal) with verdict `pass`, or a review job that did not finish.
+  exited with another code than 0 (or was ended by a signal) with verdict `pass`, a command that could not be started
+  (a missing program is 4 here, not 127), HEAD at another commit before or after the command, git not answering within
+  10 s while `review` looks for the top folder, or a review job that did not finish or left no result of its own.
   The result line says why, as `review: not checked: <reason>`. Not checked is never a pass.
 - **2**: bad words, a bad `--fail-on` or `--base`, no command, or a folder outside git, before anything is queued.
-  3, 8, 75, 124, 127 and 130 keep the meaning they have for `run`.
+  3, 8, 75, 124 and 130 keep the meaning they have for `run`; so does 127 when the review job itself cannot start.
 
 A review that exits 0 on a clean commit gives the normal [pass stamp](#passed), and `passed --match review` shows it.
 A later identical review is skipped by the strict rule of `run`: the same label, command, folder and code, and so also
-the same base and the same fail-on, since both are part of the job's words. Another base, fail-on level or command
-never skips, `--no-skip` runs it all the same, and a review that began with uncommitted changes runs and never stamps.
-Exit 1 and 4 never stamp. Exit 1 twice on unchanged code refuses the third run with exit 3, as for any check; exit 4
-never counts toward that [repeated-failure stop](#repeated-failures), and never counts as [flaky](#flaky-checks).
+the same base and the same fail-on, since both are part of the job's words. Only a pass of `dotime-queue review`
+counts: a `run` of the same words under the same label is no stamp for a review. Another base, fail-on level or
+command never skips, `--no-skip` runs it all the same, and a review that began with uncommitted changes runs and never
+stamps. A review whose command has a hidden value (see **Secrets** under [`release`](#release)), such as
+`-- node scripts/review.mjs --token <value>`, is never skipped and never stamps, alone and in a release: the journal
+does not keep the value a stamp would be compared on. Exit 1 and 4 never stamp.
+
+Exit 1 twice on unchanged code refuses the third run with exit 3, as for any check. The way out is to change the
+code, or to pass `--after-fix "<note>"` to `review`, in front of the `--` when there is one; the note is stored in the
+journal. Exit 4 never counts toward that [repeated-failure stop](#repeated-failures), and never counts as
+[flaky](#flaky-checks).
 
 The journal line gets `review`: `{ "verdict": "fail", "critical": 0, "high": 1, "medium": 0, "low": 0, "commit":
 "<full>", "base": "<full or null>", "failOn": "high", "reviewer": "example-reviewer" }`, with `reason` for exit 4 and
-the verdict `not-checked` then. It keeps counts only, never the text of a finding. Exit 1 has the
-[failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`. The kind `review` is set by this
-command only; `run --kind review` is refused with exit 2.
+the verdict `not-checked` then. It keeps counts only, never the text of a finding, and its `commit` is always the
+`head` of the line. Exit 1 has the [failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
+A result counts only as the review job's own: a job that ends with 0, 1 or 4 without a summary of its own that says
+the same, for that commit, is journalled as exit 4, `not-checked`, and `review` exits 4, so a job that crashed is
+neither a pass nor a failure of the code. The job makes the folder of that summary only once the command has ended,
+under a name the command is never given. The kind `review` is set by this command only; `run --kind review` is
+refused with exit 2.
 
 **What it is and is not.** The verdict is the review command's word. The queue checks that the file is there, well
 formed and for this commit, and that a failing verdict stops a release; it does not check that a review took place.
@@ -820,14 +847,22 @@ default label `<project>: release`, that holds one slot; every step runs inside 
 4. **Review**, when `review` is set: [`review`](#review) as a nested run of kind `review`, with the label
    `<project>: review`, `review.command`, `--fail-on` from `review.failOn` (default `high`), and as the base the
    commit of the previous release when there is one, else none. It is skipped only by the pass stamp rule of `review`
-   itself. Any exit but 0 refuses the release with the reason: exit 1 (verdict `fail` or a finding at or above the
-   limit), exit 4 (not checked) and exit 3 alike, so nothing is built or deployed.
+   itself, and a review command with a hidden value is never skipped. It reviews the commit of the release at the top
+   folder of the released repository, wherever `release` was started; a review of any other commit, or one that left
+   no result that could be read, refuses the release. Any exit but 0 refuses the release with the reason: exit 1
+   (verdict `fail` or a finding at or above the limit) and exit 4 (not checked) alike, so nothing is built or
+   deployed. A review that is refused because it failed twice on unchanged code (exit 3) refuses the release too, as
+   a check does, and the reason names the way out: change the code, or run `dotime-queue review --after-fix "<note>"`
+   and release again. When the commit of the previous release is not in the repository (a shallow clone, or a history
+   that was rewritten), the review has no base: the release is refused with that reason before the review starts, and
+   `--dry-run` shows the review step as `would be refused`. Fetch that commit; when it is gone for good, one release
+   without `review` set gives the next review a base again.
 5. **Build**, when set: a nested run of kind `build`, so it is never skipped. Any exit but 0 refuses the release.
 6. **Clean tree again.** A step that changed a tracked file, or left a file git does not ignore, refuses the release.
    Up to here nothing was deployed.
 7. A `started` line goes to the release log: the repository, the commit, the previous release, the check labels and
    their redacted commands, the security counts, the review verdict and counts when a review is set (`{ "verdict":
-   "pass", "skipped": true }` for a review skipped on its stamp), the other redacted commands and the time. It is
+   "pass", "skipped": true }` only for a review skipped on its stamp), the other redacted commands and the time. It is
    written before the deploy starts; when it cannot be written the release is refused, since a release that died
    during its deploy could then not be told from one that never began. The release is refused as well when less of
    its job's run limit is left than the deploy, the rollback and verify after both may take at their limits, and
@@ -1102,7 +1137,8 @@ earlier than the stop.
 
 When the same check failed twice in a row within `limits.failWindowHours` (6), and neither the commit nor the
 uncommitted and untracked files have changed since, a third run is refused: `run` prints a `refused:` line and
-exits 3. The way out: change the code, or pass `--after-fix "<note>"` in front of the `--`. A failure is a non-zero
+exits 3. The way out: change the code, or pass `--after-fix "<note>"` in front of the `--` (for a review:
+`dotime-queue review --after-fix "<note>"`, as its `refused:` line says). A failure is a non-zero
 exit or a stop at the run limit. Runs that were stopped by a signal, commands that could not be started, and runs
 that `security` or `review` found not checked (exit 4, class `not-checked`) do not count.
 
@@ -1482,7 +1518,7 @@ and options. Exit codes do not change.
 | 1 | Also, for every command, a state folder that belongs to another user: nothing is used or changed. The stderr line `dotime-queue: the state folder <dir> belongs to another user` tells it apart from a job's own exit 1. Also `cancel` when the job's `run` process could not be signalled, or still ran `limits.killGraceMs` plus 10 s later. |
 | 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. Also `cancel` with a pid that names no job of this state folder, with a `refused:` line. |
 | 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
-| 4 | `security` and `review` only: not checked. For `security`, it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed); for `review`, no verdict file, one that is not valid or is for another commit, or a command that did not exit 0 with verdict `pass`. Not a pass; see [`security`](#security) and [`review`](#review). |
+| 4 | `security` and `review` only: not checked. For `security`, it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed); for `review`, no verdict file, one that is not valid or is for another commit, a command that could not start or did not exit 0 with verdict `pass`, HEAD at another commit before or after the command, or a job that left no result of its own. Not a pass; see [`security`](#security) and [`review`](#review). |
 | 5 | `release` only: refused before the deploy, nothing was deployed; see [`release`](#release). |
 | 6 | `release` only: the deploy or verify failed and the rollback put the previous release back. |
 | 7 | `release` only: the deploy or verify failed and the previous release could not be put back, or the outcome is unknown. The live state may be broken. |
@@ -1920,7 +1956,7 @@ modes, and only the private state folder around them keeps other users out.
 | `cancel/` | One small file per job that [`cancel`](#cancel) asked to stop, `<pid>.json`, naming the `run` process by its pid and start, so a later process given the same pid never takes it for its own. Removed by that run when it ends and by `cancel` once the run has ended; `cancel` also removes the files of processes that are gone. |
 | `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. While what a cut-off run left in its group is stopped, a `.group` note under the run's claim name keeps when TERM and KILL were sent. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
-| `review/` | Per [`review`](#review) that runs now, two folders with mode 700: `verdict-<random>`, where the review command writes its verdict file, and `summary-<random>`, where the review job leaves its counts for the journal line. Both are removed when the review ends. |
+| `review/` | Per [`review`](#review) that runs now, two folders with mode 700, named for the pid of its `review` process: `verdict-<pid>-<random>`, where the review command writes its verdict file, and `summary-<pid>-<random>`, which the review job makes only once the command has ended, for the counts of the journal line. Both are removed when the review ends; what a killed `review` process left is removed by the next review once that pid is gone. |
 | `releases.jsonl` | The release log: per [release](#release) a `started` line before its deploy and an `end` line with its outcome, sharing an `id`, each with `repo` (the real path of the common git folder, the same for every worktree), `top` (the top folder it ran in), `project`, `commit` and `at`; `started` adds `previous`, `checks`, `checkCommands` (redacted), `security` (counts only), `review` (the verdict and counts, when a review is set) and `commands` (redacted), `end` adds `outcome`, `reason`, and `verifyTries` or `verify: "none"`. Only ever added to. |
 | `release-locks/` | One file per repository while a release of it runs, naming the `release` process that holds it, the release job (`job`) and the step it runs (`step`: the pid that leads its process group, its start marks, its name and the name of its program). Remove a file by hand only when no release, deploy or rollback of that repository runs. |
 | `notify.log` | Every notice sent. |
@@ -1949,7 +1985,9 @@ Each line of `journal.jsonl` is one JSON object with `v` (the format, now 1), `l
 `redact.mjs`), `head` and `clean` (the commit and whether the tree was clean), `kind`, `limitMin`,
 `limitBasis`, `fp` (the hash of the code, used by the repeated-failure stop) and `cmdKey` (a keyed hash of the command
 as it ran: HMAC-SHA256 with the key in `command-key`, 32 hex digits). Some lines add `stem`, `afterFix`,
-`signal`, `stopFailed`, `stoppedAt`, `cancelledAt` (on a `cancelled` line: when [`cancel`](#cancel) asked),
+`signal`, `stopFailed`, `stoppedAt`, `cancelledAt` (on a `cancelled` line: when [`cancel`](#cancel) asked), `review`
+(on the line of a [`review`](#review): the verdict, the counts per severity, the commit, the base and the fail-on
+level, never the text of a finding),
 `leftInGroup` (what was stopped in the job's group after it ended, also on a
 `lost` line), `reason` (on a failed, timed-out or stopped run: see [Failure
 reasons](#failure-reasons)), `longRunAt`, `warnedAt`, `nested` with `parentPid` (the `pid` of the job it ran in),
@@ -2030,8 +2068,8 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `redact.mjs` | Hides secret values in a command before it is printed or stored: of secret flags, `-t`, `-p`, the password of `-u` and `--user`, `NAME=value` words, `Bearer`, `Authorization:`, `Cookie:` and key, token, secret or auth headers and URL user info, in each space-separated part of a word; and the keyed hash of a command as it ran (`cmdKey`), by which pass stamps and the repeated-failure stop tell apart commands that differ only in a hidden value; `printable()`, which takes the control characters out of the lines the queue writes itself and every MCP result (a job's output under `run` passes through as it is); and `oneLine()`, which also turns line breaks and tabs in a stored label into spaces. | library | Creates `command-key` once and reads it. |
 | `statedir.mjs` | Makes the state folder private before a process writes to it: creates it with mode 700, takes group and other bits off one that has them with one line on stderr, and reports one that belongs to another user, which every entry point then refuses with exit 1; names the modes of the folders (700) and files (600) the queue creates. | library | Creates the state folder and changes its mode. |
 | `security.mjs` | The `security` command: its words, the checks on the folder and `--base`, the one queue job, and the summary for its journal line. | library | Makes and removes a private temp folder; reads the summary in it; runs `git rev-parse`. |
-| `review.mjs` | The `review` command: its words, the checks on the folder, the commit and `--base`, the command from the words or from `dotime.release.json` as HEAD holds it, the one queue job, and the summary for its journal line. | library | Makes and removes the private folders in `review/`; reads the summary in one; runs `git rev-parse` and `git cat-file`. |
-| `review-run.mjs` | The job of `review`: starts the review command with its three variables, reads and checks the verdict file, prints the findings and the result line, and writes the summary. | entry point | Starts the review command without a shell; reads the verdict file, a regular file of this user only; writes the summary in its private folder; runs `git rev-parse`. |
+| `review.mjs` | The `review` command: its words, the checks on the folder, the commit and `--base`, the command from the words or from `dotime.release.json` as HEAD holds it, the one queue job, started at the git top folder with the commit it is for, and the summary for its journal line, which makes a result that is not the job's own not checked. | library | Makes the verdict folder in `review/` and removes it and the summary folder, also those a review left behind; reads the summary, a regular file of this user only; runs `git rev-parse` and `git cat-file`. |
+| `review-run.mjs` | The job of `review`: compares HEAD with the commit it was started for, before and after the review command, starts that command with its three variables, reads and checks the verdict file, writes the summary, and prints the findings and the result line. | entry point | Starts the review command without a shell; reads the verdict file, a regular file of this user only; makes the summary folder once the command has ended and writes the summary there; runs `git rev-parse`. |
 | `security-scan.mjs` | The job of `security`: runs gitleaks, npm audit and osv-scanner, keeps only ids, files, lines, commits, packages and severities, prints them and writes the summary. | entry point | Runs `gitleaks`, `npm` and `osv-scanner`, which may use the network, and `git add --intent-to-add` and `git update-index --no-skip-worktree` and `--no-assume-unchanged` on a private copy of the index, each git with the attributes read from a `* diff` tree it writes to a private object folder; writes and removes 0600 report files, that copy and that folder, and writes the summary in the private folder. |
 | `outputfile.mjs` | What a failed job added to the file its stdout or stderr goes to, read back for its reason class. | library | Reads the file again, read only; runs `lsof` on macOS. |
 | `schedule.mjs` | The `schedule` commands: add, list, remove, enable and disable, and the hand-over to the tick and to install. | library | Reads the journal; writes `schedule.json` through `timetable.mjs`. |

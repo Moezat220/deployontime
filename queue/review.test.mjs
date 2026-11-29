@@ -225,7 +225,9 @@ test("review: every verdict that cannot be trusted is not checked, exit 4, class
         ["one byte over 256 KB", { write: "text", text: sized(256 * 1024 + 1) }, /larger than 256 KB/],
         ["over 200 findings", { write: { findings: many } }, /more than 200 findings/],
         ["a field given twice", { write: "text", text: '{"commit":"@COMMIT@","verdict":"fail","verdict":"pass"}' }, /verdict is given twice/],
-        ["a field given twice, once escaped", { write: "text", text: '{"commit":"@COMMIT@","verdict":"fail","\\u0076erdict":"pass"}' }, /verdict is given twice/],
+        ["a field given twice, once escaped", {
+            write: "text", text: '{"commit":"@COMMIT@","verdict":"fail","\\u0076erdict":"pass"}',
+        }, /verdict is given twice/],
         ["a field of a finding given twice", {
             write: "text", text: '{"commit":"@COMMIT@","verdict":"pass","findings":[{"severity":"critical","title":"t","severity":"low"}]}',
         }, /severity is given twice/],
@@ -269,6 +271,14 @@ test("review: exactly 200 findings and a verdict file of exactly 256 KB are read
     const largest = await review(large);
     assert.equal(largest.code, 0, largest.stderr);
     assert.match(largest.stdout, /^review: pass; /m);
+});
+
+test("review: a review command that cannot be started is not checked, exit 4, not 127", async () => {
+    const box = sandbox();
+    const ran = await cli(box, ["review", "--", join(box.fakes, "no-such-program")]).done;
+    assert.equal(ran.code, 4, ran.stderr);
+    assert.match(ran.stdout, /^review: not checked: no verdict file was written; the review command could not start: ENOENT;/m);
+    assert.deepEqual(journal(box)[0].reason, { class: "not-checked" });
 });
 
 test("review: DOTIME_REVIEW_VERDICT preset in the parent environment to a pass file is ignored", async () => {
@@ -597,7 +607,8 @@ test("review job: HEAD that is not the commit the review was started for is not 
     const box = sandbox();
     const elsewhere = reviewJob(box, { expected: "0".repeat(40) });
     assert.equal(elsewhere.status, 4, elsewhere.stderr);
-    assert.match(elsewhere.stdout, new RegExp(`^review: not checked: HEAD is at ${head(box).slice(0, 8)}, not at 00000000, the commit the review was started for;`, "m"));
+    const why = `^review: not checked: HEAD is at ${head(box).slice(0, 8)}, not at 00000000, the commit the review was started for;`;
+    assert.match(elsewhere.stdout, new RegExp(why, "m"));
     assert.deepEqual(calls(box), [], "the command was not started");
     const none = reviewJob(box);
     assert.equal(none.status, 2, none.stderr);
@@ -663,7 +674,8 @@ test("release: a review step that is refused after two failures refuses the rele
     }
     const third = await cli(box, ["release"]).done;
     assert.equal(third.code, 5, third.stderr);
-    assert.match(third.stderr, /review was refused \(exit 3\): it failed twice on unchanged code; change the code, or run dotime-queue review --after-fix "<note>" and release again/);
+    assert.match(third.stderr, /review was refused \(exit 3\): it failed twice on unchanged code; change the code, or run /);
+    assert.match(third.stderr, /or run dotime-queue review --after-fix "<note>" and release again; nothing was deployed/);
     assert.equal(calls(box).length, 2, "the third review did not run");
     assert.deepEqual(marks(box), []);
     assert.match(releaseLog(box).at(-1).reason, /review was refused \(exit 3\)/);
@@ -854,7 +866,8 @@ test("review: hidden characters in a title, a file and the reviewer are taken ou
     const hidden = [0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202e, 0x2060, 0x2061, 0x2064, 0x2066, 0xfeff, 0xe0001, 0xe0041, 0xe007f]
         .map((code) => String.fromCodePoint(code));
     const mixed = (word) => [...word].map((ch, i) => ch + hidden[i % hidden.length]).join("") + hidden.join("");
-    const box = sandbox({ plan: { write: { reviewer: mixed("example-reviewer"), findings: [{ severity: "low", title: mixed("plain title"), file: mixed("src/a.js"), line: 2 }] } } });
+    const findings = [{ severity: "low", title: mixed("plain title"), file: mixed("src/a.js"), line: 2 }];
+    const box = sandbox({ plan: { write: { reviewer: mixed("example-reviewer"), findings } } });
     const ran = await review(box);
     assert.equal(ran.code, 0, ran.stderr);
     for (const ch of hidden) assert.equal(ran.stdout.includes(ch), false, `U+${ch.codePointAt(0).toString(16)}`);
@@ -874,7 +887,8 @@ test("parseVerdict: a key given twice anywhere is refused, and text that only lo
         [`{"commit":"${sha}","commit":"${sha}","verdict":"pass"}`, /commit is given twice/],
         [`{"commit":"${sha}","verdict":"pass","findings":[],"findings":[]}`, /findings is given twice/],
         [`{"commit":"${sha}","verdict":"pass","findings":[{"severity":"low","title":"a","title":"b"}]}`, /title is given twice/],
-        [`{"commit":"${sha}","verdict":"pass","findings":[{"severity":"low","title":"a"},{"severity":"high","sev\\u0065rity":"low","title":"b"}]}`, /severity is given twice/],
+        [`{"commit":"${sha}","verdict":"pass","findings":[{"severity":"low","title":"a"},{"severity":"high","sev\\u0065rity":"low","title":"b"}]}`,
+            /severity is given twice/],
     ];
     for (const [text, why] of twice) assert.match(parseVerdict(text, sha).problem, why, text);
     assert.match(parseVerdict(JSON.stringify({ commit: sha, verdict: "pass", findings: null }), sha).problem, /findings are not a list/);
@@ -930,7 +944,8 @@ test("release: the started line says skipped only for a review skipped on its st
     assert.deepEqual(reviewLine({ exit: 0, summary: null, ran: true }), { verdict: "not-checked" });
     assert.equal(reviewRefusal({ exit: 0, summary: null, ran: false }, "high", sha), null);
     assert.equal(reviewRefusal({ exit: 0, summary, ran: true }, "high", sha), null);
-    assert.match(reviewRefusal({ exit: 0, summary: null, ran: true }, "high", sha), /review ran and left no result that could be read; not checked is never a pass/);
+    const noResult = /review ran and left no result that could be read; not checked is never a pass/;
+    assert.match(reviewRefusal({ exit: 0, summary: null, ran: true }, "high", sha), noResult);
     assert.match(reviewRefusal({ exit: 0, summary, ran: true }, "high", "f".repeat(40)), /review was of commit eeeeeeee, not of ffffffff/);
 });
 
