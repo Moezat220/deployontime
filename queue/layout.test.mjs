@@ -85,25 +85,26 @@ test("layout: no line of prose in the README is longer than 120 characters; tabl
     assert.deepEqual(long, []);
 });
 
-/** The text under the "## Unreleased" heading of a CHANGELOG, up to the next "## " heading. A CHANGELOG without that
- *  heading throws, so the check of its lines never passes on nothing. */
-function unreleasedOf(text) {
-    const unreleased = text.split(/^## /m).find((part) => part.startsWith("Unreleased\n"));
-    if (unreleased === undefined) throw new Error("CHANGELOG.md has no \"## Unreleased\" heading; add it above the released versions");
-    return unreleased;
+/** The text of the newest section of a CHANGELOG: under its first "## " heading, "Unreleased" or a version, up to the
+ *  next "## " heading. A CHANGELOG without such a heading throws, so the check of its lines never passes on nothing. */
+function newestOf(text) {
+    const newest = text.split(/^## /m).slice(1)[0];
+    if (newest === undefined) throw new Error("CHANGELOG.md has no \"## \" heading; add one above its entries");
+    return newest;
 }
 
-test("layout: no line of prose under Unreleased in the CHANGELOG is longer than 120 characters", () => {
-    const unreleased = unreleasedOf(readFileSync(join(HERE, "..", "CHANGELOG.md"), "utf8"));
-    const long = unreleased.split("\n").filter((line) => !line.startsWith("|") && line.length > 120).map((line) => line.length);
+test("layout: no line of prose in the newest section of the CHANGELOG is longer than 120 characters", () => {
+    const newest = newestOf(readFileSync(join(HERE, "..", "CHANGELOG.md"), "utf8"));
+    const long = newest.split("\n").filter((line) => !line.startsWith("|") && line.length > 120).map((line) => line.length);
     assert.deepEqual(long, []);
 });
 
-test("layout: a CHANGELOG without an Unreleased heading fails the CHANGELOG check with a message that says so", () => {
-    assert.throws(() => unreleasedOf("# Changelog\n\n## 1.2.0\n\n- A line.\n"), {
-        message: "CHANGELOG.md has no \"## Unreleased\" heading; add it above the released versions",
+test("layout: a CHANGELOG without a section heading fails the CHANGELOG check with a message that says so", () => {
+    assert.throws(() => newestOf("# Changelog\n\n- A line.\n"), {
+        message: "CHANGELOG.md has no \"## \" heading; add one above its entries",
     });
-    assert.equal(unreleasedOf("# Changelog\n\n## Unreleased\n\n- New.\n\n## 1.2.0\n\n- Old.\n"), "Unreleased\n\n- New.\n\n");
+    assert.equal(newestOf("# Changelog\n\n## Unreleased\n\n- New.\n\n## 1.2.0\n\n- Old.\n"), "Unreleased\n\n- New.\n\n");
+    assert.equal(newestOf("# Changelog\n\n## 1.3.0\n\n- New.\n\n## 1.2.0\n\n- Old.\n"), "1.3.0\n\n- New.\n\n");
 });
 
 test("layout: no file has two blank lines in a row", () => {
