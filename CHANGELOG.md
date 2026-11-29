@@ -9,8 +9,8 @@ A new MCP tool, `queue_review`, which runs `review` for an MCP client, and `kind
 tell a passed review from a plain run labelled review. Also: 1 slot by default on a computer with a CPU budget under 2
 CPUs, `setup` says when the health gate is shut, and fixes to `review`, `cancel` and `releases`.
 
-Upgrade if you read review verdicts from the journal or from `queue_job`: before this release a review line that was
-not exit 0 could still say `pass`. Upgrade also if you use `cancel`, or run the queue on a computer or in a container
+Upgrade if you read review verdicts from the journal: before this release a review line that was not exit 0 could
+still say `pass`. Upgrade also if you use `cancel`, or run the queue on a computer or in a container
 with a CPU budget under 2 CPUs, where 2 jobs at once could crowd it.
 
 - **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
