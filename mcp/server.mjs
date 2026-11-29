@@ -37,8 +37,8 @@ const INSTRUCTIONS = "Run heavy commands (test suites, builds) with queue_run in
     + "then poll queue_job with the job id until it is finished (a client with the tasks extension gets a task "
     + "instead and its result when the job ends). queue_status shows the slots and the line; "
     + "queue_passed finds the pass stamp of a folder's commit; queue_history sums up the journal; queue_cancel takes "
-    + "a waiting or running job out of the queue; queue_release ships one commit with the steps of its "
-    + "dotime.release.json.";
+    + "a waiting or running job out of the queue; queue_release ships one commit and deploys it to the live target "
+    + "with the steps of its dotime.release.json, whose rollback runs only after a failed deploy or verify.";
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 const isId = (id) => typeof id === "string" || Number.isInteger(id);

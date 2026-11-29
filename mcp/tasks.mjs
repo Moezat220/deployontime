@@ -49,8 +49,9 @@ export function createdTask(id, ctx) {
 const unknown = (id) => ({ error: `Invalid params: unknown task ${JSON.stringify(String(id).slice(0, 100))}` });
 
 /** tasks/get: a working job gives working, a finished one completed with the queue_job result (isError unless it
- *  passed or was skipped), a lost one failed, with a message that says it was cut off, when the journal recorded
- *  that, and the job that started it again, if any. */
+ *  passed or was skipped, or for a release unless it was released or a dry run), a lost one failed, with a message
+ *  that says it was cut off, when the journal recorded that, and the job that started it again, if any; for a lost
+ *  release, that its deploy may have run. */
 export function getTask(params, ctx) {
     const id = params?.taskId;
     const status = jobStatus(id, ctx);
@@ -68,7 +69,9 @@ export function getTask(params, ctx) {
 }
 
 /** tasks/cancel: TERM to the job's runner, which passes it on to the queue process, so a waiting job leaves the line
- *  and a running one is stopped, as the queue does for a signal. A job that has ended already is just answered. */
+ *  and a running one is stopped, as the queue does for a signal. A job that has ended already is just answered. For a
+ *  release that is a plain TERM: one still waiting ends 5 with nothing deployed, while a running deploy is stopped and
+ *  the rollback runs, so it ends 6 or 7. */
 export function cancelTask(params, ctx) {
     const id = params?.taskId;
     const status = jobStatus(id, ctx);

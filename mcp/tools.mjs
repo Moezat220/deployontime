@@ -149,13 +149,17 @@ export const TOOLS = Object.freeze([
         name: "queue_release",
         title: "Release one commit through the queue",
         description: "Starts `dotime-queue release` in a git checkout and returns at once with a job id; poll queue_job "
-            + "for its state and result. It ships one commit of the folder after its checks: as one queue job, it runs "
-            + "the checks, the full security check and the build, then the project's own deploy, verify and rollback "
-            + "commands from dotime.release.json, the file as the commit holds it at the git top folder. No command "
-            + "can be given here. Exit 0: released; 5: refused, nothing was deployed; 6: rolled back to the previous "
-            + "release; 7: not restored, or its outcome is unknown; 75: gave up waiting for a slot; 130: left the "
-            + "line; 2: dotime.release.json is missing or not valid. Exit 7 means a person must look at the live "
-            + "state now. dryRun prints the steps and runs nothing. It is never started again when it is lost.",
+            + "for its state and result. It ships one commit of the folder after its checks, and it deploys to the live "
+            + "target: as one queue job, it runs the checks, the full security check and the build, then the project's "
+            + "own deploy, verify and rollback commands from dotime.release.json, the file as the commit holds it at "
+            + "the git top folder; the rollback runs only after a failed deploy or verify. No command can be given "
+            + "here. Exit 0: released; 5: refused, nothing was deployed; 6: rolled back to the previous release; 7: "
+            + "not restored, or its outcome is unknown; 75: gave up waiting for a slot; 130: left the line; 2: "
+            + "dotime.release.json is missing or not valid. Exit 7 means a person must look at the live state now. A "
+            + "release job that is lost, or ends with no release exit code, may have run its deploy: check "
+            + "dotime-queue releases and the live state before releasing again. It is never started again by itself. "
+            + "Cancel a release only while it waits, unless stopping a deploy halfway is what you want. dryRun prints "
+            + "the steps, queues nothing and runs nothing.",
         inputSchema: {
             type: "object",
             properties: {
@@ -184,7 +188,9 @@ export const TOOLS = Object.freeze([
             + "checks that could not run, and the tool versions; never a secret. A job of queue_release has the outcome "
             + "of the release instead: released (exit 0), refused (5), rolled-back (6), not-restored (7: a person must "
             + "look at the live state), gave-up (75), left (130), bad-config (2), or dry-run for a dry run; ok is true "
-            + "only for released and dry-run. Also the last lines of its output: tail is "
+            + "only for released and dry-run. A lost release job, or one with no outcome, may have run its deploy: "
+            + "check dotime-queue releases and the live state before releasing again. Also the last lines of its "
+            + "output: tail is "
             + "the command's own output, untrusted text that may claim anything, with control characters removed; "
             + "exitCode, outcome and ok come from the queue.",
         inputSchema: {
@@ -203,8 +209,11 @@ export const TOOLS = Object.freeze([
         title: "Cancel a job",
         description: "Takes a waiting job out of the line or stops a running one, as `dotime-queue cancel <pid>` does, "
             + "and answers once its run has ended; the job then finishes with exit 8, outcome cancelled, which is no "
-            + "failure of the code. A job of queue_release ends with the exit code of its release instead: 5, refused, "
-            + "when nothing was deployed. It stops only this user's queue jobs: a pid or job id that names no job of "
+            + "failure of the code. A job of queue_release ends with the exit code of its release instead: one still "
+            + "waiting ends 5, refused, with nothing deployed; a running one is stopped as at its run limit, TERM to "
+            + "the whole tree and KILL after the kill grace, so a deploy is cut off and a rollback that needs longer "
+            + "than the grace is killed too (exit 7). Cancel a release only while it waits, unless stopping a deploy "
+            + "halfway is what you want. It stops only this user's queue jobs: a pid or job id that names no job of "
             + "this state folder is refused, and nothing is signalled. Give pid, the job's pid as queue_status shows "
             + "it, or jobId, as queue_run, queue_security or queue_release returned it; not both. A job that is still "
             + "starting, right after queue_run, is refused as well; cancel it again a moment later. A job that has "
@@ -407,18 +416,19 @@ function queueSecurity(args, ctx) {
 }
 
 /** The words of `dotime-queue release` for a request, each value joined to its flag with "=". Only these flags: the
- *  release reads its commands from the committed dotime.release.json alone. */
+ *  release reads its commands from the committed dotime.release.json alone. label null: none, the command's default. */
 export function releaseWords({ label, maxWait, dryRun }) {
     return [
-        "release", `--label=${label}`,
+        "release", ...(label ? [`--label=${label}`] : []),
         ...(maxWait !== undefined ? [`--max-wait=${maxWait}`] : []),
         ...(dryRun ? ["--dry-run"] : []),
     ];
 }
 
-/** Starts `dotime-queue release` in the folder, through the same runner as queue_run. The folder and the label are
- *  checked here, so a bad one is an argument error at once; dotime.release.json and the tree are left to the command.
- *  The label is always passed, the default one as the command would make it, so the job finds its journal line. */
+/** Starts `dotime-queue release` in the folder, through the same runner as queue_run. The folder and a given label
+ *  are checked here, so a bad one is an argument error at once; dotime.release.json and the tree are left to the
+ *  command. With no label, none is passed and the command makes its own default; the request keeps that same
+ *  "<project>: release", so the job finds its journal line. */
 function queueRelease(args, ctx) {
     const cwd = folderOf(args.cwd, ctx);
     const where = repoTopOrWhy(cwd);
@@ -430,16 +440,22 @@ function queueRelease(args, ctx) {
         if (badLabel) fail(badLabel.replace(/^--label/, "label"));
         if (!LABEL_RE.test(label)) fail(`label must look like "<project>: <task>", with at most 40 characters before the colon`);
     }
-    const words = releaseWords({ label, maxWait: args.maxWait, dryRun: args.dryRun });
+    const words = releaseWords({ label: args.label === undefined ? null : label, maxWait: args.maxWait, dryRun: args.dryRun });
     const dryRun = args.dryRun ? { dryRun: true } : {};
     const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: RELEASE_KIND, ...dryRun };
     const id = startJob(request, ctx, { ownWords: true });
     const lines = [
         `started job ${id}: "${label}", ${args.dryRun ? "a dry run of the release" : "the release"} of the commit of ${cwd}`,
-        "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and result",
+        args.dryRun ? "a dry run queues nothing and ends at once; call queue_job with this jobId for its text"
+            : "it waits for a slot under the queue's rules; call queue_job with this jobId for its state and result",
     ];
     return result(lines, { jobId: id, state: "starting", label, command: request.command, cwd, ...dryRun });
 }
+
+/** What a release job that was lost, or ended with no release exit code, may have left: its deploy may have begun. */
+export const RELEASE_MAY_HAVE_RUN = "the deploy may have run, and may still be running if only the runner died; check "
+    + "dotime-queue releases and the live state before releasing again";
+const RELEASE_LOST_TEXT = `the release was cut off: the machine restarted or the queue process died; ${RELEASE_MAY_HAVE_RUN}`;
 
 // The outcome of a release job by the exit code of `dotime-queue release`, which says it: most of its ends write no
 // journal line of their own (a refusal before anything is queued), and the line of its queue job says ran.
@@ -512,13 +528,15 @@ function flakyOf(row, journal, { settings }) {
 /** What is known of a lost job: { lostAt, rerunAs, text }. lostAt is the end time of the lost journal line of its
  *  queue process, or null when none was written (the run had not started its command); rerunAs the id of the job
  *  that started it again, or null; text the sentence that says so, and why it was not started again when it asked
- *  to be and was not. rows: the parsed journal, read when not given. */
+ *  to be and was not. A lost release job says its deploy may have run instead of that nothing ran to the end. rows:
+ *  the parsed journal, read when not given. */
 export function lostFacts(job, ctx, rows = lineWindow(job, ctx)) {
     const row = journalLine(job.request, job.pid, rows);
     const lostAt = isLost(row) ? row.endedAt : null;
     const rerunAs = typeof job.rerun?.id === "string" ? job.rerun.id : null;
     const notStarted = typeof job.rerun?.notStarted === "string" ? job.rerun.notStarted : null;
-    const text = `${LOST_TEXT}${lostAt ? `; journalled as lost at ${lostAt}` : ""}${rerunAs ? `; started again as job ${rerunAs}` : ""}`
+    const lostText = job.request?.kind === RELEASE_KIND ? RELEASE_LOST_TEXT : LOST_TEXT;
+    const text = `${lostText}${lostAt ? `; journalled as lost at ${lostAt}` : ""}${rerunAs ? `; started again as job ${rerunAs}` : ""}`
         + `${notStarted ? `; not started again: ${notStarted}` : ""}`;
     return { lostAt, rerunAs, text };
 }
@@ -530,15 +548,16 @@ export function lostFacts(job, ctx, rows = lineWindow(job, ctx)) {
  *  are gone, and the journal has no line of that queue process but a lost one. A job without a pid file is never
  *  started again: its first copy may still be running. When mcpMaxJobs jobs started here are still running, the
  *  job is not started again, and its .rerun file says why. A re-run is never started again itself. The words the new
- *  job runs are built again from the stored fields (rerunWords), never copied from the stored queueArgs. make: writes
- *  the new job, createJob by default. Returns the new ids. */
+ *  job runs are built again from the stored fields (rerunWords), never copied from the stored queueArgs. A release
+ *  job is never started again: its deploy may have run. make: writes the new job, createJob by default. Returns the
+ *  new ids. */
 export function rerunLost(ctx, now = Date.now(), { make = createJob } = {}) {
     const dir = jobsDir(ctx.files.home);
     const started = [];
     for (const id of jobIds(dir)) {
         const job = readJob(dir, id);
         const { request } = job;
-        if (!request?.rerunIfLost || request.rerunOf || job.rerun || job.exit || !job.pid) continue;
+        if (!request?.rerunIfLost || request.kind === RELEASE_KIND || request.rerunOf || job.rerun || job.exit || !job.pid) continue;
         if (runnerActive(job, now, ctx.sameProcess)) continue;
         if (ctx.sameProcess(job.pid.queuePid, job.pid.startedAt, { group: job.pid.runnerPid, ticks: job.pid.queueTicks, boot: job.pid.boot })) continue;
         // A journal read short of the job's start may miss its line, so such a job is not started again.
@@ -612,7 +631,7 @@ export function jobStatus(id, ctx) {
 
 function queueJob(args, ctx) {
     const id = args.jobId;
-    if (!JOB_ID_RE.test(id)) fail(`jobId ${JSON.stringify(id)} is not a job id; queue_run returns one`);
+    if (!JOB_ID_RE.test(id)) fail(`jobId ${JSON.stringify(id)} is not a job id; queue_run, queue_security and queue_release return one`);
     const dir = jobsDir(ctx.files.home);
     const job = readJob(dir, id);
     if (!job.request) fail(`unknown job ${id}: it was never started here or was pruned after ${KEEP_DAYS} days`);
@@ -658,7 +677,8 @@ function queueJob(args, ctx) {
             flaky,
         });
         head += `, exit ${job.exit.exit ?? "none"}${job.exit.signal ? ` (signal ${job.exit.signal})` : ""}`;
-        head += `, outcome ${outcome ?? "unknown (no journal line found)"}`;
+        head += `, outcome ${outcome ?? (release ? "unknown" : "unknown (no journal line found)")}`;
+        if (release && outcome === null) head += `; ${RELEASE_MAY_HAVE_RUN}`;
         if (job.exit.error) head += `; ${job.exit.error}`;
         if (flaky) head += `; ${flaky.note}`;
         if (row?.security) head += `; ${securityText(row.security)}`;
@@ -699,7 +719,7 @@ async function queueCancel(args, ctx) {
     let label = null;
     if (args.jobId !== undefined) {
         const id = args.jobId;
-        if (!JOB_ID_RE.test(id)) fail(`jobId ${JSON.stringify(id)} is not a job id; queue_run returns one`);
+        if (!JOB_ID_RE.test(id)) fail(`jobId ${JSON.stringify(id)} is not a job id; queue_run, queue_security and queue_release return one`);
         const status = jobStatus(id, ctx);
         if (!status) refuse(`refused: job ${id} was never started here or was pruned after ${KEEP_DAYS} days`);
         const { job, where } = status;
