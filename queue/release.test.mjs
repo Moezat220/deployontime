@@ -23,9 +23,9 @@ const {
     RELEASE_EXIT, releaseHolderGone, releaseLockHolder, settleRelease, stepEntry, stepGone, takeReleaseLock,
     updateReleaseLock,
 } = await import("./release.mjs");
-const { OWNER } = await import("./slots.mjs");
+const { OWNER, takeSlot } = await import("./slots.mjs");
 const { previousRelease, readReleases, releaseLines, releasesOf } = await import("./release-log.mjs");
-const { runDirect, runRelease, say: releaseSay, stepWatch } = await import("./release-job.mjs");
+const { outsideReleaseText, ownRelease, runDirect, runRelease, say: releaseSay, stepWatch } = await import("./release-job.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -1126,4 +1126,24 @@ test("release job: its stderr lines go through printable(), so a check label can
         process.stderr.write = write;
     }
     assert.deepEqual(written, ['dotime-queue: release: check "shop: tests[2J]0;owned": npm test\n']);
+});
+
+test("release job: started by hand it is refused with exit 2; an empty process listing is named in the refusal", () => {
+    const box = sandbox(), files = paths({ DOTIME_HOME: box.home });
+    const job = fileURLToPath(new URL("./release-job.mjs", import.meta.url));
+    const words = [job, `--top=${box.top}`, `--commit=${head(box)}`, `--id=${ID}`];
+    const byHand = spawnSync(NODE, words, { cwd: box.repo, env: box.env, encoding: "utf8" });
+    const refusal = "release job: not inside a release job that holds this repository's claim; start it with dotime-queue release";
+    assert.deepEqual([byHand.status, byHand.stderr], [2, `dotime-queue: ${refusal}\n`]);
+    assert.deepEqual(calls(box.live), []);
+    // This process holds a slot and the claim, as a release does; 7002 is a made-up release job below its wrapper, 7001.
+    takeSlot(process.pid, "shop: release", 1, { pgid: 7001 }, files);
+    assert.ok(takeReleaseLock(files, box.key, { top: box.top }).file);
+    const ask = { env: { DOTIME_PARENT: "slot-0" }, pid: 7002 };
+    const rows = [{ pid: process.pid, ppid: 1 }, { pid: 7001, ppid: process.pid }, { pid: 7002, ppid: 7001 }];
+    assert.deepEqual(ownRelease(files, box.key, { ...ask, rows }), { inside: true, listed: 3 });
+    assert.deepEqual(ownRelease(files, box.key, { ...ask, rows: [] }), { inside: false, listed: 0 });
+    assert.equal(outsideReleaseText(3), refusal);
+    assert.equal(outsideReleaseText(0), "release job: not inside a release job that holds this repository's claim, and the process "
+        + "listing came back empty, so no process above this one was found; start it with dotime-queue release");
 });

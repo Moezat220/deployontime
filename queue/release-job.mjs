@@ -395,14 +395,23 @@ export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, 
 }
 
 /** Whether this process runs inside the release job that holds the claim of the repository: a genuine queue job, and
- *  the claim held by one of its ancestors. A release job started by hand is refused, so the claim cannot be passed by. */
-function insideOwnRelease(files, key) {
-    const job = parentJob({ env: process.env, pid: process.pid, ...snapshot({ dirs: files }) });
-    if (!job) return false;
+ *  the claim held by one of its ancestors. A release job started by hand is refused, so the claim cannot be passed by.
+ *  Returns { inside, listed }: listed is the number of process rows both checks went by, and with 0, a listing that
+ *  came back empty, no ancestor is found and inside is false. rows: the process rows, by default one fresh listing. */
+export function ownRelease(files, key, { env = process.env, pid = process.pid, rows = psRows(probeProcessTree()) } = {}) {
+    const listed = rows.length;
+    const job = parentJob({ env, pid, rows, ...snapshot({ dirs: files }) });
+    if (!job) return { inside: false, listed };
     const holder = releaseLockHolder(files, key)?.pid;
-    if (!Number.isInteger(holder) || holder <= 1) return false;
-    return ancestors(psRows(probeProcessTree()), process.pid).slice(1).some((row) => row.pid === holder);
+    if (!Number.isInteger(holder) || holder <= 1) return { inside: false, listed };
+    return { inside: ancestors(rows, pid).slice(1).some((row) => row.pid === holder), listed };
 }
+
+/** What a release job says when it is not inside its own release; listed: from ownRelease(). An empty process listing
+ *  is named, so a refusal that came from it can be told from a release job started by hand. */
+export const outsideReleaseText = (listed) => "release job: not inside a release job that holds this repository's claim"
+    + `${listed ? "" : ", and the process listing came back empty, so no process above this one was found"}`
+    + "; start it with dotime-queue release";
 
 async function main(args = process.argv.slice(2)) {
     if (privateState(paths().home).foreign) return 1;
@@ -418,8 +427,9 @@ async function main(args = process.argv.slice(2)) {
         return USAGE_EXIT;
     }
     const key = repoKey(top) ?? top;
-    if (!insideOwnRelease(files, key)) {
-        say("release job: not inside a release job that holds this repository's claim; start it with dotime-queue release");
+    const own = ownRelease(files, key);
+    if (!own.inside) {
+        say(outsideReleaseText(own.listed));
         return USAGE_EXIT;
     }
     // The config the commit holds, never the working file, which a skip-worktree mark can hide an edit of.
