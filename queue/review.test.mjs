@@ -848,6 +848,11 @@ test("journalFields: a row that is not exit 0 of a job that ran never says verdi
     assert.deepEqual([kept.review.verdict, kept.review.commandVerdict], ["pass", undefined], "a pass that ran with exit 0 stays");
     const failed = journalFields({ exit: 1, review: { ...review, verdict: "fail" } }, { exit: 1, outcome: "stopped", head: sha }, facts);
     assert.deepEqual([failed.review.verdict, failed.review.commandVerdict], ["fail", undefined], "only a pass is turned");
+    // A verdict that is no pass is kept as it is on whatever line: it does not follow the exit code of the line.
+    const late = journalFields({ exit: 1, review: { ...review, verdict: "fail" } }, { exit: 143, outcome: "stopped", head: sha }, facts);
+    assert.deepEqual([late.review.verdict, late.review.commandVerdict], ["fail", undefined], "a stopped job keeps the fail of its summary");
+    const odd = journalFields({ exit: 1, review: { ...review, verdict: "not-checked" } }, { exit: 1, outcome: "ran", head: sha }, facts);
+    assert.deepEqual([odd.review.verdict, odd.review.commandVerdict], ["not-checked", undefined], "a not-checked is kept on an exit 1 line");
 });
 
 test("summaryOf: the verdict follows the exit; the command's own word is commandVerdict where it differs", () => {

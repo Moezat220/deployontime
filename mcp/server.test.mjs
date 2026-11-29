@@ -84,11 +84,12 @@ async function runJob(server, box, args) {
     return id;
 }
 
+/** Polls queue_job until wanted(its fields), which may be async, says yes: the last result. */
 async function jobUntil(server, id, wanted = (info) => info.state === "finished") {
     let last;
     for (const end = Date.now() + JOB_WAIT_MS; Date.now() < end;) {
         last = await server.call("queue_job", { jobId: id });
-        if (wanted(last.structuredContent)) return last;
+        if (await wanted(last.structuredContent)) return last;
         await pause(100);
     }
     throw new Error(`job ${id} did not reach the expected state: ${JSON.stringify(last?.structuredContent)}`);
@@ -235,7 +236,14 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     assert.match(jobTool.description, /timed-out \(124\), could-not-start \(127\)/);
     assert.match(jobTool.description, /stopped for one a signal ended, whatever its exit code/);
     assert.match(jobTool.description, /HEAD moved in between, carries headMoved \(from, to\), says so in its text, and is never ok/);
-    assert.match(review.description, /if HEAD moves before the job has ended, queue_job gives headMoved and ok false/);
+    // What a move of HEAD does is said for each moment as the tests of queue_review show it, and never for all in one.
+    assert.match(review.description, /If HEAD moves before the review job starts, so that the job runs on, or its review names, another commit, /);
+    assert.match(review.description, /another commit, queue_job gives headMoved \(from, to\) and ok false, and a job that finds HEAD moved when it starts/);
+    assert.match(review.description, /If HEAD moves while the review command runs, the review is not checked \(4\), never a pass, with the reason in /);
+    assert.match(review.description, /with the reason in review and no headMoved\. If HEAD moves after the job has ended, the result of queue_job stays/);
+    assert.doesNotMatch(review.description, /before the job has ended/);
+    assert.match(jobTool.description, /the verdict, which is pass only for exit 0 of a job that ran \(a pass on any other line says fail for exit 1 /);
+    assert.match(jobTool.description, /a fail or not-checked is given as the line has it\)/);
     assert.match(jobTool.description, /a review skipped on its pass stamp has skipped: true and stamp, and no review/);
     assert.match(jobTool.description, /commandVerdict: the review command's own word where it differs/);
     await server.close();
@@ -1009,15 +1017,17 @@ test("queue_release: bad input is refused before anything starts, and no command
 // The review command of the sandbox: the queue brings no reviewer. It is committed as scripts/review.cjs and reads
 // what to do from a plan file outside the repository, named in FAKE_REVIEW_PLAN, so another plan never changes the
 // commit or the tree. plan.write: an object merged into a pass verdict for the commit it was handed, or false for no
-// verdict file at all; plan.hang: it writes its pid beside the plan and waits until it is stopped. Each call is logged
-// beside the plan.
+// verdict file at all; plan.hang: it writes its pid beside the plan and waits until it is stopped; plan.waitFor: it
+// writes its pid and ends only once that file is there. Each call is logged beside the plan.
 const REVIEW_COMMAND = `const fs = require("node:fs");
 const planFile = process.env.FAKE_REVIEW_PLAN;
 const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
 fs.appendFileSync(planFile + ".calls", JSON.stringify({ argv: process.argv.slice(2), base: process.env.DOTIME_REVIEW_BASE }) + "\\n");
 const verdict = { commit: process.env.DOTIME_REVIEW_COMMIT, verdict: "pass", findings: [], ...plan.write };
 if (plan.write) fs.writeFileSync(process.env.DOTIME_REVIEW_VERDICT, JSON.stringify(verdict));
-if (plan.hang) { fs.writeFileSync(planFile + ".pid", String(process.pid)); setInterval(() => {}, 1000); }
+if (plan.hang || plan.waitFor) fs.writeFileSync(planFile + ".pid", String(process.pid));
+if (plan.hang) setInterval(() => {}, 1000);
+if (plan.waitFor) { const timer = setInterval(() => { if (fs.existsSync(plan.waitFor)) clearInterval(timer); }, 20); }
 `;
 
 /** A state folder and a repository "shop" that holds the review command and, as its commit, dotime.release.json with
@@ -1038,6 +1048,25 @@ const setReviewPlan = (box, plan) => writeFileSync(box.planFile, JSON.stringify(
 const reviewCalls = (box) => {
     try { return readFileSync(`${box.planFile}.calls`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
 };
+
+/** A finished review job of this server whose queue process is gone: writes its files and gives the journal line of
+ *  that process, for the test to write. head: the commit of the line; request: more fields of the stored request;
+ *  fields: more fields of the line; exit: the exit code of the job and of the line; at: when it was made. */
+function finishedReview(box, id, { head, request = {}, fields = {}, exit = 0, at = Date.now() - 60_000 }) {
+    const iso = (ms) => new Date(ms).toISOString();
+    const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
+    const files = createJob(jobsFolder(box), id, {
+        v: 1, id, label: "shop: review", command: ["dotime-queue", "review"], cwd: box.repo, queueArgs: ["review"], kind: "review", createdAt: at,
+        ...request,
+    });
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
+    writeFileSync(files.exit, JSON.stringify({ exit, signal: null, endedAt: at + 2000 }));
+    return {
+        v: 1, label: "shop: review", project: "shop", queuedAt: iso(at + 500), endedAt: iso(at + 1500), exit, head, clean: true, pid: gone,
+        kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, ...fields,
+    };
+}
+const writeJournal = (box, rows) => writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 
 /** Starts queue_review, registers its runner's process group for cleanup, and gives its id. */
 async function reviewJob(server, box, args, meta) {
@@ -1141,8 +1170,8 @@ test("queue_job: a review whose own queue process was killed has the journal's l
     process.kill(JSON.parse(readFileSync(jobFiles(jobsFolder(box), id).pid, "utf8")).queuePid, "SIGKILL");
     process.kill(Number(readFileSync(`${box.planFile}.pid`, "utf8")), "SIGKILL");
     // queue_status finds the slot whose holder is gone and writes the lost line.
-    const done = await jobUntil(server, id, (info) => {
-        if (info.state === "finished" && info.outcome === null) server.call("queue_status", {});
+    const done = await jobUntil(server, id, async (info) => {
+        if (info.state === "finished" && info.outcome === null) await server.call("queue_status", {});
         return info.state === "finished" && info.outcome !== null;
     });
     const info = done.structuredContent;
@@ -1182,19 +1211,7 @@ test("queue_job: a review of another commit than the one queue_review read is ne
     const server = startServer(box);
     const head = git(box.repo, "rev-parse", "HEAD").trim(), asked = "c".repeat(40);
     const at = Date.now() - 60_000, iso = (ms) => new Date(ms).toISOString();
-    const finished = (id, request, fields) => {
-        const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
-        const files = createJob(jobsFolder(box), id, {
-            v: 1, id, label: "shop: review", command: ["dotime-queue", "review"], cwd: box.repo, queueArgs: ["review"], kind: "review", createdAt: at,
-            ...request,
-        });
-        writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
-        writeFileSync(files.exit, JSON.stringify({ exit: 0, signal: null, endedAt: at + 2000 }));
-        return {
-            v: 1, label: "shop: review", project: "shop", queuedAt: iso(at + 500), endedAt: iso(at + 1500), exit: 0, head, clean: true, pid: gone,
-            kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, outcome: "ran", ...fields,
-        };
-    };
+    const finished = (id, request, fields) => finishedReview(box, id, { head, at, request, fields: { outcome: "ran", ...fields } });
     const review = { verdict: "pass", critical: 0, high: 0, medium: 0, low: 0, commit: head, base: null, failOn: "high" };
     const moved = "1a".repeat(12), same = "2b".repeat(12), older = "3c".repeat(12), skipped = "4d".repeat(12);
     const rows = [
@@ -1211,6 +1228,142 @@ test("queue_job: a review of another commit than the one queue_review read is ne
     assert.deepEqual([stored.ok, stored.headMoved], [true, undefined], "a request stored before it kept a commit is judged as before");
     const skip = (await server.call("queue_job", { jobId: skipped })).structuredContent;
     assert.deepEqual([skip.outcome, skip.skipped, skip.ok, skip.headMoved], ["passed", true, false, { from: asked, to: head }]);
+    await server.close();
+});
+
+test("queue_job: a review whose journal line is on the commit asked for but whose review names another is never ok and says HEAD moved", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim(), other = "d".repeat(40);
+    const review = { verdict: "pass", critical: 0, high: 0, medium: 0, low: 0, commit: other, base: null, failOn: "high" };
+    // What a review leaves that read HEAD at another commit and found it back when its job started: not checked.
+    const reason = `HEAD is at ${head.slice(0, 8)}, not at ${other.slice(0, 8)}, the commit the review was started for`;
+    const back = "5e".repeat(12), passed = "6f".repeat(12), headless = "7a".repeat(12), same = "8b".repeat(12);
+    writeJournal(box, [
+        finishedReview(box, back, {
+            head, exit: 4, request: { commit: head },
+            fields: { outcome: "ran", review: { ...review, verdict: "not-checked", reason }, reason: { class: "not-checked" } },
+        }),
+        finishedReview(box, passed, { head, request: { commit: head }, fields: { outcome: "ran", review } }),
+        finishedReview(box, headless, { head: null, request: { commit: head }, fields: { outcome: "ran", review } }),
+        finishedReview(box, same, { head, request: { commit: head }, fields: { outcome: "ran", review: { ...review, commit: head } } }),
+    ]);
+    const job = await server.call("queue_job", { jobId: back });
+    const info = job.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.headMoved], [4, "not-checked", false, { from: head, to: other }]);
+    assert.match(job.content[0].text, new RegExp(`; HEAD moved after queue_review was called: it was called on commit ${head.slice(0, 8)}, `));
+    // A line that says passed is no pass of the commit asked for when its review names another commit.
+    for (const id of [passed, headless]) {
+        const forged = (await server.call("queue_job", { jobId: id })).structuredContent;
+        assert.deepEqual([forged.exitCode, forged.ok, forged.headMoved], [0, false, { from: head, to: other }], id);
+    }
+    const kept = (await server.call("queue_job", { jobId: same })).structuredContent;
+    assert.deepEqual([kept.outcome, kept.ok, kept.headMoved], ["passed", true, undefined]);
+    await server.close();
+});
+
+test("queue_review: HEAD that moved while the review command ran is not checked, exit 4, with no headMoved and no stamp", async () => {
+    const go = join(tempDir("mcp-review-go"), "go");
+    const box = reviewSandbox({ plan: { write: {}, waitFor: go } });
+    const server = startServer(box);
+    const first = git(box.repo, "rev-parse", "HEAD").trim();
+    const { id } = await reviewJob(server, box, {});
+    await until(() => existsSync(`${box.planFile}.pid`), 10_000);
+    // The command has started and written a pass verdict for the first commit; HEAD moves before it ends.
+    writeFileSync(join(box.repo, "notes.txt"), "second\n");
+    git(box.repo, "commit", "-q", "-am", "second");
+    const second = git(box.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(go, "");
+    const done = await jobUntil(server, id);
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [4, "not-checked", false]);
+    // The job started on the commit the tool was called on, and its review names that commit: nothing says headMoved.
+    assert.equal(Object.hasOwn(info, "headMoved"), false, JSON.stringify(info.headMoved));
+    assert.doesNotMatch(done.content[0].text, /HEAD moved after queue_review was called/);
+    assert.deepEqual([info.review.verdict, info.review.commit, info.reason], ["not-checked", first, { class: "not-checked" }]);
+    assert.match(info.review.reason, new RegExp(`^HEAD moved from ${first.slice(0, 8)} to ${second.slice(0, 8)} while the review ran$`));
+    assert.match(done.content[0].text, new RegExp(`, exit 4, outcome not-checked; review: verdict not-checked, .*, not checked: HEAD moved from `
+        + `${first.slice(0, 8)} to ${second.slice(0, 8)} while the review ran`));
+    assert.equal(reviewCalls(box).length, 1, "the review command ran once");
+    const stamp = await server.call("queue_passed", { match: "review", kind: "review", cwd: box.repo });
+    assert.equal(stamp.structuredContent.stamp, false, stamp.content[0].text);
+    await server.close();
+});
+
+test("queue_review: the README, the manual and the changelog say what a move of HEAD does at each moment, as the tests show it", () => {
+    const read = (name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8").replace(/\s+/g, " ");
+    const docs = {
+        "README.md": [
+            "if HEAD moves before the review job starts, so that the job runs on, or its review names, another commit, `queue_job` gives `headMoved`",
+            "If HEAD moves while the review command runs, the review is not checked (4), never a pass, with the reason in `review` and no `headMoved`.",
+            "If HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`.",
+            "the `verdict` in `review` is `pass` only for exit 0 of a job that ran",
+        ],
+        "queue/README.md": [
+            "another commit, because HEAD moved before the review job started, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false.",
+            "When HEAD moves while the review command runs, the review is not checked (exit 4), never a pass, with the reason in `review`, and there is "
+                + "no `headMoved`",
+            "When HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`",
+            "Its `verdict` is `pass` only on exit 0 of a job that ran: on any other line a `pass` is written as `fail` when the job ran and ended with "
+                + "exit 1, and as `not-checked` for any other end",
+            "A `fail` or `not-checked` is kept as it is",
+        ],
+        "CHANGELOG.md": [
+            "A review whose command was running when HEAD moved is not checked (exit 4), as before, and has no `headMoved`",
+            "HEAD that moves after the job has ended changes nothing in `queue_job`.",
+            "such a `pass` is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end",
+            "A verdict `fail` or `not-checked` is kept as it is.",
+        ],
+    };
+    for (const [name, parts] of Object.entries(docs)) {
+        const text = read(name);
+        for (const part of parts) assert.equal(text.includes(part), true, `${name}: ${part}`);
+        // No move of HEAD is told by headMoved up to the end of the job, and no verdict but pass follows the exit code.
+        assert.doesNotMatch(text, /before the job has ended|follows (the|its) exit code/, name);
+    }
+});
+
+test("queue_job: HEAD that moves after a review job has ended changes nothing in its result, which stays that of the commit in review", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const first = git(box.repo, "rev-parse", "HEAD").trim();
+    const { id, info } = await reviewDone(server, box, {});
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.headMoved, info.review.commit], [0, "passed", true, undefined, first]);
+    writeFileSync(join(box.repo, "notes.txt"), "second\n");
+    git(box.repo, "commit", "-q", "-am", "second");
+    const later = (await server.call("queue_job", { jobId: id })).structuredContent;
+    assert.deepEqual([later.exitCode, later.outcome, later.ok, later.headMoved, later.review.commit], [0, "passed", true, undefined, first]);
+    // Whether the commit on HEAD now is reviewed is the question of queue_passed, and it is not.
+    const stamp = await server.call("queue_passed", { match: "review", kind: "review", cwd: box.repo });
+    assert.equal(stamp.structuredContent.stamp, false, stamp.content[0].text);
+    await server.close();
+});
+
+test("queue_job: a journal line that is not exit 0 of a job that ran never shows verdict pass, also one written before the rule", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const review = { verdict: "pass", critical: 0, high: 1, medium: 0, low: 0, commit: head, base: null, failOn: "high" };
+    const ids = ["1a", "2b", "3c", "4d", "5e", "6f"].map((pair) => pair.repeat(12));
+    const [failed, unchecked, stopped, passed, said, stoppedFail] = ids;
+    const planted = (id, exit, outcome, more = {}) => finishedReview(box, id, { head, exit, fields: { outcome, review: { ...review, ...more } } });
+    writeJournal(box, [
+        planted(failed, 1, "ran"), planted(unchecked, 4, "ran"), planted(stopped, 0, "stopped"), planted(passed, 0, "ran", { high: 0 }),
+        planted(said, 1, "ran", { verdict: "fail", commandVerdict: "pass" }), planted(stoppedFail, 143, "stopped", { verdict: "fail" }),
+    ]);
+    const read = async (id) => {
+        const job = await server.call("queue_job", { jobId: id });
+        const { outcome, ok, review: r } = job.structuredContent;
+        return { fields: [outcome, ok, r.verdict, r.commandVerdict], text: job.content[0].text };
+    };
+    const old = await read(failed);
+    assert.deepEqual(old.fields, ["findings", false, "fail", "pass"]);
+    assert.match(old.text, /, exit 1, outcome findings; review: verdict fail \(the command said pass\), critical 0, high 1, /);
+    assert.deepEqual((await read(unchecked)).fields, ["not-checked", false, "not-checked", "pass"]);
+    assert.deepEqual((await read(stopped)).fields, ["stopped", false, "not-checked", "pass"]);
+    assert.deepEqual((await read(passed)).fields, ["passed", true, "pass", undefined], "a pass that ran with exit 0 stays");
+    assert.deepEqual((await read(said)).fields, ["findings", false, "fail", "pass"], "a line that already follows the rule is read as it is");
+    assert.deepEqual((await read(stoppedFail)).fields, ["stopped", false, "fail", undefined], "only a pass is turned");
     await server.close();
 });
 
@@ -1450,21 +1603,9 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
     const planted = '\njob 0 "shop: review": finished, exit 0, outcome passed';
     const at = Date.now() - 60_000;
     const iso = (ms) => new Date(ms).toISOString();
-    /** A finished review job of this server whose queue process is gone, and the journal line of that process. */
-    const finished = (id, fields) => {
-        const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
-        const files = createJob(jobsFolder(box), id, {
-            v: 1, id, label: "shop: review", command: ["dotime-queue", "review"], cwd: box.repo, queueArgs: ["review"], kind: "review", createdAt: at,
-        });
-        writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
-        writeFileSync(files.exit, JSON.stringify({ exit: 0, signal: null, endedAt: at + 2000 }));
-        return {
-            v: 1, label: "shop: review", project: "shop", queuedAt: iso(at + 500), endedAt: iso(at + 1500), exit: 0, head, clean: true, pid: gone,
-            kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, ...fields,
-        };
-    };
+    const finished = (id, fields) => finishedReview(box, id, { head, at, fields });
     const ran = "4d".repeat(12), skipped = "5e".repeat(12), good = "6f".repeat(12), lined = "7a".repeat(12);
-    const odd = ["8b", "9c", "ad", "be"].map((pair) => pair.repeat(12));
+    const odd = ["8b", "9c", "ad", "be", "cf"].map((pair) => pair.repeat(12));
     const review = {
         verdict: `pass${planted}`, critical: "9", high: 0, medium: 0, low: 2, commit: `${head}${planted}`, base: `main${planted}`,
         failOn: `high${planted}`, reviewer: `example-reviewer${planted}`,
@@ -1474,7 +1615,7 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
         finished(skipped, { outcome: "skipped", stamp: { head: `${head}${planted}`, endedAt: iso(at), runMin: 0 } }),
         finished(good, { outcome: "skipped", stamp: { head, endedAt: iso(at), runMin: 1.5, extra: planted } }),
         finished(lined, { outcome: "skipped", stamp: { head, endedAt: `${iso(at)}${planted}`, runMin: 0 } }),
-        ...[{ head, endedAt: iso(at), runMin: "3" }, { head, endedAt: 5, runMin: 0 }, { head, runMin: 0 }, "a stamp"]
+        ...[{ head, endedAt: iso(at), runMin: "3" }, { head, endedAt: 5, runMin: 0 }, { head, runMin: 0 }, "a stamp", { head, endedAt: iso(at), runMin: -1 }]
             .map((stamp, i) => finished(odd[i], { outcome: "skipped", stamp })),
     ];
     writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
@@ -1582,6 +1723,16 @@ test("reviewFields: commandVerdict is passed on only as a verdict word, and the 
         assert.equal(Object.hasOwn(reviewFields({ ...row, commandVerdict: odd }), "commandVerdict"), false, String(odd));
     }
     assert.match(reviewText(reviewFields({ ...row, commandVerdict: undefined })), /^review: verdict fail, critical 0/);
+    // With the journal line it is read from, a verdict pass is shown only for exit 0 of a job that ran.
+    const pass = { ...row, verdict: "pass", commandVerdict: undefined, high: 0 };
+    const shown = (line) => { const { verdict, commandVerdict } = reviewFields(pass, line); return [verdict, commandVerdict]; };
+    assert.deepEqual(shown({ exit: 0, outcome: "ran" }), ["pass", undefined]);
+    assert.deepEqual(shown({ exit: 1, outcome: "ran" }), ["fail", "pass"]);
+    const others = [{ exit: 4, outcome: "ran" }, { exit: 0, outcome: "stopped" }, { exit: 0, outcome: "skipped" }, { exit: 0 }, {}];
+    for (const line of [...others, { exit: "0", outcome: "ran" }]) {
+        assert.deepEqual(shown(line), ["not-checked", "pass"], JSON.stringify(line));
+    }
+    assert.deepEqual(reviewFields({ ...pass, verdict: "fail" }, { exit: 143, outcome: "stopped" }).verdict, "fail", "only a pass is turned");
 });
 
 test("queue_review: its words are read back by dotime-queue review as the same label, base, fail-on, wait, skip and note", async () => {
