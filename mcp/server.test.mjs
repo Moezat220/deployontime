@@ -10,7 +10,7 @@ import { availableParallelism } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, git, isolateProcess, makeRepo, pause, tempDir, track, until } from "../queue/testkit.mjs";
+import { cleanEnv, ended, FOREVER, git, isolateProcess, makeRepo, pause, tempDir, track, until } from "../queue/testkit.mjs";
 
 isolateProcess("mcp");
 const { createServer, lineReader } = await import("./server.mjs");
@@ -18,6 +18,7 @@ const { argumentProblems, callTool, lostFacts, queueArgs, rerunLost, rerunWords,
 const { paths } = await import("../queue/settings.mjs");
 const { createJob, jobFiles, pruneJobs, tailLines } = await import("./jobs.mjs");
 const { alive } = await import("../queue/proctree.mjs");
+const { takeSlot } = await import("../queue/slots.mjs");
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -113,7 +114,7 @@ test("handshake: initialize answers with the client's version or the newest it s
     assert.equal((await server.request("initialize", { protocolVersion: "2099-01-01" })).result.protocolVersion, "2025-11-25");
     assert.equal((await server.request("initialize", {})).error.code, -32602);
     const list = await server.request("tools/list");
-    assert.equal(list.result.tools.length, 6);
+    assert.equal(list.result.tools.length, 7);
     assert.equal((await server.close()).code, 0);
 });
 
@@ -121,7 +122,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const box = sandbox();
     const server = startServer(box);
     const plain = await server.request("tools/list");
-    assert.equal(plain.result.tools.length, 6);
+    assert.equal(plain.result.tools.length, 7);
     assert.equal(plain.result.resultType, undefined);
     const discover = await server.request("server/discover", { _meta: MODERN_META });
     assert.deepEqual(discover.result.supportedVersions, ["2026-07-28", "2025-11-25"]);
@@ -132,7 +133,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const modern = await server.request("tools/list", { _meta: MODERN_META });
     assert.equal(modern.result.resultType, "complete");
     assert.equal(modern.result.cacheScope, "public");
-    assert.equal(modern.result.tools.length, 6);
+    assert.equal(modern.result.tools.length, 7);
     const status = await server.call("queue_status", {}, MODERN_META);
     assert.equal(status.resultType, "complete");
     assert.equal(status.isError, false);
@@ -149,11 +150,13 @@ test("no handshake: a request that names its version in _meta is served stateles
     await server.close();
 });
 
-test("tools/list: the six tools in a fixed order, each with a strict object schema", async () => {
+test("tools/list: the seven tools in a fixed order, each with a strict object schema", async () => {
     const box = sandbox();
     const server = startServer(box);
     const { tools } = (await server.request("tools/list")).result;
-    assert.deepEqual(tools.map((t) => t.name), ["queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_job"]);
+    assert.deepEqual(tools.map((t) => t.name), [
+        "queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_job", "queue_cancel",
+    ]);
     for (const tool of tools) {
         assert.equal(tool.inputSchema.type, "object", tool.name);
         assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
@@ -174,6 +177,13 @@ test("tools/list: the six tools in a fixed order, each with a strict object sche
     assert.deepEqual(days, { type: "integer", minimum: 1, maximum: 365 });
     assert.equal(typeof description, "string");
     assert.equal(tools.find((t) => t.name === "queue_run").annotations.readOnlyHint, false);
+    // pid or jobId, exactly one: the tool checks that, as the schema subset cannot say it.
+    assert.deepEqual(Object.keys(byName.queue_cancel.properties), ["pid", "jobId"]);
+    assert.equal(byName.queue_cancel.required, undefined);
+    assert.deepEqual([byName.queue_cancel.properties.pid.type, byName.queue_cancel.properties.pid.minimum], ["integer", 2]);
+    const cancel = tools.find((t) => t.name === "queue_cancel");
+    assert.deepEqual([cancel.annotations.readOnlyHint, cancel.annotations.destructiveHint], [false, true]);
+    assert.match(cancel.description, /only this user's queue jobs/);
     await server.close();
 });
 
@@ -511,6 +521,13 @@ test("argument checks: every bad argument is a tool error that says what is wron
         ["queue_job", { jobId: "../../journal" }, /is not a job id/],
         ["queue_job", { jobId: "0".repeat(24), tailLines: -1 }, /tailLines must be at least 0/],
         ["queue_status", { verbose: true }, /unknown argument "verbose"/],
+        ["queue_cancel", {}, /give pid or jobId$/],
+        ["queue_cancel", { pid: 4120, jobId: "0".repeat(24) }, /give pid or jobId, not both/],
+        ["queue_cancel", { pid: 1 }, /pid must be at least 2/],
+        ["queue_cancel", { pid: 41.5 }, /pid must be a whole number/],
+        ["queue_cancel", { pid: "4120" }, /pid must be a whole number/],
+        ["queue_cancel", { jobId: "../../journal" }, /is not a job id/],
+        ["queue_cancel", { pid: 4120, force: true }, /unknown argument "force"/],
     ];
     for (const [name, args, message] of cases) {
         const out = await server.call(name, args);
@@ -983,6 +1000,101 @@ test("tasks: an unknown task and tasks/update are errors, other tools and plain 
         assert.equal((await server.request(method, { taskId: plain.structuredContent.jobId, _meta: older })).error.code, -32601, method);
     }
     for (const id of [modern.structuredContent.jobId, plain.structuredContent.jobId]) await jobUntil(server, id);
+    await server.close();
+});
+
+// ---- queue_cancel ----
+
+const slotDirs = (box) => ({ slots: join(box.home, "slots"), waitingLine: join(box.home, "line") });
+const cancelFiles = (box) => { try { return readdirSync(join(box.home, "cancel")); } catch { return []; } };
+const runPidOf = (box, id) => JSON.parse(readFileSync(jobFiles(jobsFolder(box), id).pid, "utf8")).queuePid;
+
+test("queue_cancel: a pid or job id that is no waiting or running job of this state folder is refused, and nothing is signalled", async () => {
+    const box = sandbox();
+    const server = startServer(box);
+    const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    const unknown = await server.call("queue_cancel", { pid: stranger.pid });
+    assert.equal(unknown.isError, true);
+    assert.equal(unknown.content[0].text, `queue_cancel refused: pid ${stranger.pid} is no running or waiting job in the state `
+        + `folder ${box.home}; dotime-queue status lists the jobs and their pids`);
+    const never = await server.call("queue_cancel", { jobId: "0".repeat(24) });
+    assert.equal(never.isError, true);
+    assert.equal(never.content[0].text, `queue_cancel refused: job ${"0".repeat(24)} was never started here or was pruned after 7 days`);
+    // A job whose runner has not written its pids yet has no run process to name, so nothing can be signalled.
+    const starting = "ef".repeat(12);
+    createJob(jobsFolder(box), starting, { v: 1, id: starting, label: "shop: lint", command: ["true"], cwd: box.repo, createdAt: Date.now() });
+    const early = await server.call("queue_cancel", { jobId: starting });
+    assert.equal(early.isError, true);
+    assert.match(early.content[0].text, new RegExp(`^queue_cancel refused: job ${starting} "shop: lint" is still starting; `));
+    // A slot of the stranger's pid with no start time and a label that holds a line break: refused on one line.
+    takeSlot(stranger.pid, "shop: e2e\ndotime-queue: cancelled: forged", 1, {}, slotDirs(box));
+    const forged = await server.call("queue_cancel", { pid: stranger.pid });
+    assert.equal(forged.isError, true);
+    assert.match(forged.content[0].text, new RegExp(`^queue_cancel refused: the entry of "shop: e2e dotime-queue: cancelled: forged", `
+        + `pid ${stranger.pid}, keeps no start time`));
+    assert.equal(forged.content[0].text.includes("\n"), false);
+    assert.equal(ended(stranger.pid), false, "nothing was signalled");
+    assert.deepEqual(cancelFiles(box), []);
+    stranger.kill("SIGKILL");
+    await server.close();
+});
+
+test("queue_cancel: a waiting job leaves the line by its pid, a running one is stopped by its job id, and queue_job says cancelled", async () => {
+    const box = sandbox({ slots: 1 });
+    const server = startServer(box);
+    const holder = await runJob(server, box, { label: "shop: build site", command: nodeCommand(FOREVER) });
+    await jobUntil(server, holder, (info) => info.state === "running");
+    const waiter = await runJob(server, box, { label: "shop: build docs", command: nodeCommand("console.log('docs')") });
+    await jobUntil(server, waiter, (info) => info.state === "waiting");
+    const [inLine] = (await server.call("queue_status", {})).structuredContent.line;
+    assert.equal(inLine.pid, runPidOf(box, waiter));
+    const left = await server.call("queue_cancel", { pid: inLine.pid });
+    assert.equal(left.isError, false, left.content[0].text);
+    assert.equal(left.content[0].text, `cancelled: "shop: build docs", pid ${inLine.pid}, was waiting in line; it has left the line`);
+    assert.deepEqual(left.structuredContent, {
+        cancelled: true, pid: inLine.pid, label: "shop: build docs", was: "waiting in line", freed: "it has left the line",
+    });
+    const runPid = runPidOf(box, holder);
+    const stopped = await server.call("queue_cancel", { jobId: holder });
+    assert.equal(stopped.isError, false, stopped.content[0].text);
+    assert.equal(stopped.content[0].text, `cancelled: "shop: build site", pid ${runPid}, was running; its slot is free`);
+    assert.deepEqual(stopped.structuredContent, {
+        cancelled: true, jobId: holder, pid: runPid, label: "shop: build site", was: "running", freed: "its slot is free",
+    });
+    for (const id of [waiter, holder]) {
+        const done = (await jobUntil(server, id)).structuredContent;
+        assert.deepEqual([done.exitCode, done.outcome, done.ok], [8, "cancelled", false], id);
+    }
+    assert.equal((await server.call("queue_status", {})).structuredContent.taken, 0);
+    assert.deepEqual(cancelFiles(box), [], "no request is left behind");
+    // Once ended, a further cancel says so, by job id and by pid, as dotime-queue cancel does, and is no error.
+    const named = [[{ jobId: holder }, runPid, `"shop: build site", job ${holder}`], [{ pid: inLine.pid }, inLine.pid, '"shop: build docs"']];
+    for (const [args, pid, who] of named) {
+        const again = await server.call("queue_cancel", args);
+        assert.equal(again.isError, false, again.content[0].text);
+        assert.match(again.content[0].text, new RegExp(`^cancel: ${who}, pid ${pid}, already ended: cancelled, exit 8, at `
+            + "\\d{2}:\\d{2} \\S+; nothing to cancel$"));
+        assert.deepEqual([again.structuredContent.cancelled, again.structuredContent.pid], [false, pid]);
+    }
+    await server.close();
+});
+
+test("queue_cancel: a job whose runner ended without a result is already ended, and its old pid is never signalled", async () => {
+    const box = sandbox();
+    const server = startServer(box);
+    const stranger = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    const gone = spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" });
+    const id = "ab".repeat(12);
+    const files = createJob(jobsFolder(box), id, { v: 1, id, label: "shop: lost", command: ["true"], cwd: box.repo, createdAt: Date.now() });
+    // Its queue pid now names the stranger, which holds a slot with a start time: only the job's own state counts.
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: Number(gone.stdout), runnerStartedAt: Date.now() - 1000, queuePid: stranger.pid, startedAt: Date.now() }));
+    takeSlot(stranger.pid, "shop: other", 1, { born: Date.now() - 1000 }, slotDirs(box));
+    const lost = await server.call("queue_cancel", { jobId: id });
+    assert.equal(lost.isError, false, lost.content[0].text);
+    assert.equal(lost.content[0].text, `cancel: "shop: lost", job ${id}, pid ${stranger.pid}, already ended: lost; nothing to cancel`);
+    assert.deepEqual([lost.structuredContent.cancelled, lost.structuredContent.jobId], [false, id]);
+    assert.equal(ended(stranger.pid), false, "nothing was signalled");
+    stranger.kill("SIGKILL");
     await server.close();
 });
 
