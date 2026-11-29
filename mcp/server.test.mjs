@@ -1133,6 +1133,24 @@ test("queue_job: a review that a signal ended has the journal's word for it as i
     await server.close();
 });
 
+test("queue_job: a review whose own queue process was killed has the journal's lost as its outcome, never ok", async () => {
+    const box = reviewSandbox({ plan: { write: false, hang: true } });
+    const server = startServer(box);
+    const { id } = await reviewJob(server, box, {});
+    await until(() => existsSync(`${box.planFile}.pid`), 10_000);
+    process.kill(JSON.parse(readFileSync(jobFiles(jobsFolder(box), id).pid, "utf8")).queuePid, "SIGKILL");
+    process.kill(Number(readFileSync(`${box.planFile}.pid`, "utf8")), "SIGKILL");
+    // queue_status finds the slot whose holder is gone and writes the lost line.
+    const done = await jobUntil(server, id, (info) => {
+        if (info.state === "finished" && info.outcome === null) server.call("queue_status", {});
+        return info.state === "finished" && info.outcome !== null;
+    });
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.signal, info.outcome, info.ok, info.reason?.class], [null, "SIGKILL", "lost", false, "lost"]);
+    assert.match(done.content[0].text, /, exit none \(signal SIGKILL\), outcome lost/);
+    await server.close();
+});
+
 test("queue_review: HEAD that moved while the review waited in line is not checked, exit 4, and queue_job says HEAD moved", async () => {
     const box = reviewSandbox({ config: { slots: 1 } });
     const server = startServer(box);
@@ -1547,9 +1565,10 @@ test("queue_review: each exit code of dotime-queue review has its outcome word, 
     assert.deepEqual([reviewOutcome(124, null), reviewOutcome(127, null)], ["timed-out", "could-not-start"]);
     assert.deepEqual([reviewOutcome(5, ran(5)), reviewOutcome(null, null)], [null, null]);
     // The list is closed: any other code has no word, unless its journal line ends with one of the queue's words.
-    const others = [reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "odd" }), reviewOutcome(9, { outcome: "ran" })];
+    const others = [reviewOutcome(null, { outcome: "odd" }), reviewOutcome(9, { outcome: "odd" }), reviewOutcome(9, { outcome: "ran" })];
     assert.deepEqual(others, [null, null, null]);
-    assert.deepEqual([reviewOutcome(9, { outcome: "left" }), reviewOutcome(9, { outcome: "timed-out" })], ["left", "timed-out"]);
+    const ends = [reviewOutcome(null, { outcome: "lost" }), reviewOutcome(9, { outcome: "left" }), reviewOutcome(9, { outcome: "timed-out" })];
+    assert.deepEqual(ends, ["lost", "left", "timed-out"]);
 });
 
 test("reviewFields: commandVerdict is passed on only as a verdict word, and the text names it", async () => {

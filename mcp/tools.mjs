@@ -258,7 +258,8 @@ export const TOOLS = Object.freeze([
             + "of the review instead: passed (exit 0), findings (1), not-checked (4, never a pass), refused (3: it "
             + "failed twice on unchanged code; call queue_review again with afterFix), gave-up (75), left (130), "
             + "cancelled (8), bad-input (2), timed-out (124), could-not-start (127), the journal's own word for a "
-            + "job that did not run to its end (stopped for one a signal ended, whatever its exit code), or null for "
+            + "job that did not run to its end (stopped for one a signal ended, whatever its exit code, lost for one "
+            + "whose queue process died), or null for "
             + "any other end; ok is "
             + "true only for passed. It carries review when the queue journal has it: the verdict, which follows "
             + "the exit code (pass only for exit 0, fail for 1, not-checked otherwise, so a verdict pass with a "
@@ -592,12 +593,13 @@ const REVIEW_OUTCOMES = Object.freeze({
     [REVIEW_EXIT.notChecked]: "not-checked", [EXIT.refused]: "refused", [EXIT.gaveUp]: "gave-up", [EXIT.left]: "left",
     [EXIT.cancelled]: "cancelled", [USAGE_EXIT]: "bad-input", [EXIT.timedOut]: "timed-out", [EXIT.noStart]: "could-not-start",
 });
-// The words a journal line of a job that did not run to its end has, as run writes them: a review job whose line
-// says one of them has that word, as a job of queue_run has, whatever code the review gave for it.
-const JOURNAL_END_WORDS = Object.freeze(["stopped", "left", "timed-out", "cancelled", "could-not-start", "refused", "gave-up"]);
+// The words a journal line of a job that did not run to its end has, as run writes them, and lost, which the queue
+// writes for a job whose queue process died: a review job whose line says one of them has that word, as a job of
+// queue_run has, whatever code the review gave for it.
+const JOURNAL_END_WORDS = Object.freeze(["stopped", "left", "timed-out", "cancelled", "could-not-start", "refused", "gave-up", "lost"]);
 /** The outcome word of a finished review job, or null. row: the journal line of its queue process, or null. A line
  *  that says the job did not run to its end gives its own word (JOURNAL_END_WORDS), such as stopped for a job a
- *  signal ended, which `review` gives as exit 4 or another code. Exit 0 and 1 are also what a process gives that
+ *  signal ended, which `review` gives as exit 4 or another code, or lost for one whose queue process died. Exit 0 and 1 are also what a process gives that
  *  never got to the review, so they count only with that line: passed when it ran or was skipped with exit 0,
  *  findings when it ran with exit 1. The words are a closed list: passed, findings, those of REVIEW_OUTCOMES and
  *  those of JOURNAL_END_WORDS; any other end has none. */
