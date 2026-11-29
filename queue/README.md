@@ -1942,7 +1942,7 @@ default. Only a missing file is silent.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `slots` | 2, or 1 with a CPU budget under 2 CPUs | Jobs that may run at once: the base slots, always there. Not set, it is 1 when the CPU budget (the cores, or on Linux the CPU limit of the control group when it is smaller; see [Extra slots](#extra-slots)) is under 2 CPUs, else 2. Set in this file without `maxSlots`, it is the exact number: no extra slots, and never lowered. At least 1; a fraction is rounded down. |
+| `slots` | 2 | Jobs that may run at once: the base slots, always there. Not set, it is 1 when the CPU budget (the cores, or on Linux the CPU limit of the control group when it is smaller; see [Extra slots](#extra-slots)) is under 2 CPUs, else 2. Set in this file without `maxSlots`, it is the exact number: no extra slots, and never lowered. At least 1; a fraction is rounded down. |
 | `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. A value that does not fit gives exactly `slots`, with a warning. |
 | `extraSlotCpuPct` | 60 | An extra slot is given only while the live CPU reading is below this percent busy. From 1 to 100. |
 | `extraSlotSettleSec` | 5 | An extra slot is given only when no job has started in this many seconds. |
