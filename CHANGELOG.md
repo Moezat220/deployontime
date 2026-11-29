@@ -14,6 +14,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   `cancelled`, exit 8.
 - The text `setup --write` puts in agent files names exit 8 and the `cancelled:` line among the queue's own codes.
   Run `dotime-queue setup --write` again to update it.
+- `release` gives the verify command `DOTIME_VERIFY_COMMIT`, the commit that should be live (the release commit after
+  the deploy, the previous release's commit after a rollback), and `DOTIME_VERIFY_AFTER` (`deploy` or `rollback`). A
+  verify that checks the live commit should check `DOTIME_VERIFY_COMMIT`: one that checked `DOTIME_RELEASE_COMMIT`
+  could not pass after a rollback that worked, so the release ended `not-restored` instead of `rolled-back`.
 
 ## 0.4.2
 

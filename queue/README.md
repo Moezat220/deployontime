@@ -734,9 +734,14 @@ default label `<project>: release`, that holds one slot; every step runs inside 
    way, but only while the `release` process lives (see below).
 8. **Verify**, when set: up to `tries` (1 to 20, default 3) runs of its command, `everySec` (1 to 300, default 10)
    seconds apart, each stopped after `timeoutSec` (1 to 600, default 60) seconds. The first exit 0 means verified.
+   Verify gets the deploy's two variables and two of its own: `DOTIME_VERIFY_COMMIT`, the commit that should be live
+   now, and `DOTIME_VERIFY_AFTER`, `deploy` or `rollback`. After the deploy `DOTIME_VERIFY_COMMIT` is the release
+   commit. A verify command that checks which commit the target serves should check `DOTIME_VERIFY_COMMIT`, not
+   `DOTIME_RELEASE_COMMIT`, or it can never pass after a rollback. The deploy and the rollback do not get these two.
 9. **Rollback**, only when the deploy failed, was cut off by its run limit or a signal, or verify never passed, and
    only when `rollback` is set and there is a previous release: the rollback command runs directly, with the same
-   environment and run limit as the deploy, and then verify again when set. The rollback never waits in line and is
+   environment and run limit as the deploy, and then verify again when set, with `DOTIME_VERIFY_COMMIT` set to the
+   previous release's commit and `DOTIME_VERIFY_AFTER` to `rollback`. The rollback never waits in line and is
    never refused for failing before. The deploy is never tried again. The rollback command must not wrap itself in
    `dotime-queue run`: inside the release that would make it a nested run again, under the skip rule and the
    repeated-failure stop it is kept out of.

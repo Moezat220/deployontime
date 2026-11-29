@@ -138,10 +138,14 @@ export function stepWatch(watch, orphaned) {
     };
 }
 
-/** Runs verify up to its tries, everySec apart: { ok, tries }, ok at the first exit 0. */
-async function verifyLoop(verify, deps, env, when) {
+/** Runs verify up to its tries, everySec apart: { ok, tries }, ok at the first exit 0. after is "deploy" or
+ *  "rollback", and expected the commit that should be live by then: verify alone gets both, as DOTIME_VERIFY_AFTER and
+ *  DOTIME_VERIFY_COMMIT, since after a rollback the commit to find is the previous release, not the release commit. */
+async function verifyLoop(verify, deps, env, after, expected) {
+    const when = `after the ${after}`;
+    const verifyEnv = { ...env, DOTIME_VERIFY_COMMIT: expected, DOTIME_VERIFY_AFTER: after };
     for (let n = 1; n <= verify.tries; n++) {
-        const ran = await deps.spawnStep(verify.command, { env, limitMs: verify.timeoutSec * 1000, name: "verify" });
+        const ran = await deps.spawnStep(verify.command, { env: verifyEnv, limitMs: verify.timeoutSec * 1000, name: "verify" });
         const failed = stepFailure("verify", ran);
         if (!failed) {
             deps.say(`release: verify ${when}: passed on try ${n} of ${verify.tries}`);
@@ -277,7 +281,7 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     let verified = null;
     if (!failure && config.verify) {
         phase = "verify after the deploy";
-        verified = await verifyLoop(config.verify, deps, env, "after the deploy");
+        verified = await verifyLoop(config.verify, deps, env, "deploy", commit);
         if (!verified.ok) failure = `verify failed ${verified.tries} times after the deploy`;
     }
     if (!failure) {
@@ -302,7 +306,7 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     if (backFailure) return notRestored(`${failure}; ${backFailure}`);
     if (config.verify) {
         phase = "verify after the rollback";
-        const again = await verifyLoop(config.verify, deps, env, "after the rollback");
+        const again = await verifyLoop(config.verify, deps, env, "rollback", previous.commit);
         if (!again.ok) return notRestored(`${failure}; the rollback ran, but verify failed ${again.tries} times after it`);
     }
     end("rolled-back", failure);

@@ -208,6 +208,59 @@ test("release flow: a rollback that fails, or verify failing after it, ends not-
     }
 });
 
+// A verify that checks what a real one would: the live target serves the commit it was told to find, and that commit
+// is not a broken one.
+const VERIFY_COMMIT = `const fs = require("node:fs"), path = require("node:path");
+const at = (f) => path.join(__dirname, f), read = (f) => { try { return fs.readFileSync(at(f), "utf8").trim(); } catch { return ""; } };
+fs.appendFileSync(at("calls"), "verify " + process.env.DOTIME_VERIFY_AFTER + " " + process.env.DOTIME_VERIFY_COMMIT + "\\n");
+const current = read("current.txt");
+if (!current || current !== process.env.DOTIME_VERIFY_COMMIT || read("bad.txt").split("\\n").includes(current)) process.exit(1);
+`;
+const VERIFY_KEYS = ["DOTIME_VERIFY_COMMIT", "DOTIME_VERIFY_AFTER"];
+const RELEASE_KEYS = ["DOTIME_RELEASE_COMMIT", "DOTIME_PREVIOUS_RELEASE", ...VERIFY_KEYS];
+// The flow with its spawnStep wrapped to keep the env the release hands each step.
+function envFlow(live, previous) {
+    writeFileSync(join(live, "verify-commit.cjs"), VERIFY_COMMIT);
+    const box = flow({ live, previous, raw: fullConfig(live, { verify: { command: [NODE, join(live, "verify-commit.cjs")], tries: 2, everySec: 1 } }) });
+    const spawn = box.deps.spawnStep, envs = [];
+    box.deps.spawnStep = (argv, opts) => {
+        envs.push([opts.name, Object.fromEntries(RELEASE_KEYS.filter((k) => k in opts.env).map((k) => [k, opts.env[k]]))]);
+        return spawn(argv, opts);
+    };
+    return { box, envs };
+}
+
+test("release flow: verify after the deploy gets the release commit as DOTIME_VERIFY_COMMIT and AFTER=deploy; the deploy gets neither", async () => {
+    const live = liveTarget();
+    const previous = "d".repeat(40);
+    const { box, envs } = envFlow(live, previous);
+    const commit = box.plan.commit;
+    assert.equal(await box.go(), 0);
+    assert.deepEqual(calls(live), [`deploy ${commit}`, `verify deploy ${commit}`]);
+    assert.deepEqual(envs, [
+        ["deploy", { DOTIME_RELEASE_COMMIT: commit, DOTIME_PREVIOUS_RELEASE: previous }],
+        ["verify", { DOTIME_RELEASE_COMMIT: commit, DOTIME_PREVIOUS_RELEASE: previous, DOTIME_VERIFY_COMMIT: commit, DOTIME_VERIFY_AFTER: "deploy" }],
+    ]);
+});
+
+test("release flow: after a failed verify and the rollback, verify checks the previous commit and the release ends rolled-back", async () => {
+    const live = liveTarget();
+    const previous = "e".repeat(40);
+    const { box, envs } = envFlow(live, previous);
+    const commit = box.plan.commit;
+    writeFileSync(join(live, "bad.txt"), `${commit}\n`);
+    assert.equal(await box.go(), RELEASE_EXIT.rolledBack);
+    assert.equal(current(live), previous);
+    assert.deepEqual(outcomeOf(box.seen), ["rolled-back"]);
+    assert.deepEqual(calls(live), [
+        `deploy ${commit}`, `verify deploy ${commit}`, `verify deploy ${commit}`, `rollback ${previous}`, `verify rollback ${previous}`,
+    ]);
+    const same = { DOTIME_RELEASE_COMMIT: commit, DOTIME_PREVIOUS_RELEASE: previous };
+    assert.deepEqual(envs.map(([name]) => name), ["deploy", "verify", "verify", "rollback", "verify"]);
+    assert.deepEqual(envs[3][1], same, "the rollback gets no verify variable");
+    assert.deepEqual(envs[4][1], { ...same, DOTIME_VERIFY_COMMIT: previous, DOTIME_VERIFY_AFTER: "rollback" });
+});
+
 // ---- the log, the claim, the config and redaction ----
 
 test("release log: a started line with no end line reads unknown, and only a released one is ever the previous release", () => {
@@ -483,6 +536,8 @@ test("release --dry-run: prints every step with the redacted commands and runs n
     assert.match(ran.stdout, /^release: 3\. build: would run, never skipped;/m);
     assert.match(ran.stdout, /deploy: run limit 30 min; command .*deploy\.cjs "--token=\*\*\*"$/m);
     assert.equal(`${ran.stdout}${ran.stderr}`.includes(token), false);
+    // The verify variables are set when verify runs; the dry run, which runs nothing, does not show them.
+    assert.equal(`${ran.stdout}${ran.stderr}`.includes("DOTIME_VERIFY_"), false);
     assert.deepEqual(calls(box.live), []);
     assert.deepEqual(journal(box), []);
     assert.equal(existsSync(join(box.home, "releases.jsonl")), false);
