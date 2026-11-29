@@ -350,9 +350,10 @@ function realHome(slots) {
     return { dir, env: cleanEnv(dir), files: paths({ DOTIME_HOME: dir }) };
 }
 
-// The members of a process group as `status` reads them before it records a run as lost: a zombie is left out. While
-// one is there, status stops it and holds the slot, and the lost line comes from a later look.
-const groupMembers = (pgid) => parseGroupUsers(probeGroupUsers()).filter((row) => row.pgid === pgid).map((row) => row.pid);
+// The process table as `status` reads it before it records a run as lost: this user's processes, a zombie left out.
+// While a member of a run's group is there, status stops it and holds the slot, and the lost line comes from a later look.
+const groupTable = () => parseGroupUsers(probeGroupUsers()).filter((row) => row.uid === process.getuid());
+const groupMembers = (pgid, table = groupTable()) => table.filter((row) => row.pgid === pgid).map((row) => row.pid);
 
 /** Starts a run of a job that sleeps for a minute and gives its slot file once the job has started: the slot names
  *  the wrapper's group as soon as the wrapper is spawned, so the wait goes on until the job is in that group too. */
@@ -380,8 +381,11 @@ function cutOff({ child, slot }) {
 }
 /** Waits until a restart that cut the runs off would be over: each run's queue process is gone, and its group has no
  *  member left that status would still stop. */
-const cutOffDone = (...runs) => until(() => runs.every((run) => spawnSync("kill", ["-0", String(run.child.pid)]).status !== 0
-    && groupMembers(run.slot.pgid).length === 0));
+const cutOffDone = (...runs) => until(() => {
+    const table = groupTable();
+    return runs.every((run) => spawnSync("kill", ["-0", String(run.child.pid)]).status !== 0
+        && groupMembers(run.slot.pgid, table).length === 0);
+}, 20_000);
 const runStatus = (box) => new Promise((done) => {
     const child = track(spawn(NODE, [CLI, "status"], { env: box.env, stdio: "ignore" }));
     child.on("exit", done);
