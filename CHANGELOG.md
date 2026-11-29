@@ -25,8 +25,11 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   could not pass after a rollback that worked, so the release ended `not-restored` instead of `rolled-back`.
 - Fixed: on a busy computer a `release` could be refused with `the release job ended with exit 2 before its first
   step`, and a `run` inside a job could wait in line as a run of its own, when the queue process was held for a
-  moment right after it started the job. A job's command now starts only once its slot names the job's process
-  group. If that takes more than 30 seconds, the command is not started and `run` prints `start failed:` and exits 127.
+  moment right after it started the job. A job's command now starts only once its slot file, or for a nested run its
+  nested note, names the job's process group. This changes one case you may notice: a job whose slot file or nested
+  note is gone or cannot be written when `run` notes the process group, as on a full disk, used to run anyway. It
+  now ends at once as `could-not-start`, with a `start failed:` line and exit 127, and its slot is freed. The same
+  end comes when the process group is still not in the slot file or nested note after 30 seconds.
 
 ## 0.4.2
 

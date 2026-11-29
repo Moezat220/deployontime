@@ -83,10 +83,12 @@ export function groupNoted(file, { queuePid, pgid, read = readJson }) {
     return held?.pid === queuePid && held?.pgid === pgid;
 }
 
-/** Resolves with "noted" once noted() is true, with "gone" once gone() is, and with "late" when limitMs have passed
- *  with neither. The first look is made at once, with no wait before it, and one more look is made after the limit
- *  has passed, so a note that came in the last moment still counts. now: a clock in ms that a change of the wall
- *  clock does not move; later(fn, ms): a timer. */
+/** Resolves with "gone" once gone() is true, with "noted" once noted() is, and with "late" when limitMs have passed
+ *  with neither. gone() is asked first at every look: a note counts only while the queue process that wrote it is
+ *  still there, as one that died right after writing it can stop nothing the command would start. The first look is
+ *  made at once, with no wait before it, and one more look is made after the limit has passed, so a note that came
+ *  in the last moment still counts. now: a clock in ms that a change of the wall clock does not move; later(fn, ms):
+ *  a timer. */
 export function waitForGroup({
     noted, gone, limitMs = GROUP_WAIT_MS, everyMs = GROUP_LOOK_MS, now = () => performance.now(), later = setTimeout,
 }) {
@@ -94,8 +96,8 @@ export function waitForGroup({
     return new Promise((resolve) => {
         const look = () => {
             const late = now() - from >= limitMs;
-            if (noted()) resolve("noted");
-            else if (gone()) resolve("gone");
+            if (gone()) resolve("gone");
+            else if (noted()) resolve("noted");
             else if (late) resolve("late");
             else later(look, everyMs);
         };

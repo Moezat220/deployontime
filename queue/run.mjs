@@ -10,6 +10,7 @@
 // killTree, and this process's own pid and node binary.
 import { spawn as spawnProcess } from "node:child_process";
 import { rmSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseRunArgs, USAGE, USAGE_EXIT } from "./args.mjs";
 import { minutesSince } from "./clock.mjs";
@@ -293,7 +294,8 @@ export async function waitForPlace(job, deps) {
  *  a slot and the marker of the outermost job's slot as slotMarker, so its job finds that slot in JOB_MARKER and the
  *  note in PARENT_MARKER, and the note gets the job's process group and is removed at the end the same way. The
  *  wrapper is told that file in GROUP_FILE and starts the command only once the process group is in it, so a run of
- *  the queue inside the job never reads a slot or note that does not name the group yet. With
+ *  the queue inside the job never reads a slot or note that does not name the group yet. When the process group
+ *  cannot be noted there, the wrapper is stopped at once and the job ends as could-not-start, with noNoteText(). With
  *  job.noSkip (given for --no-skip, and for a job that could not be skipped itself) the job finds "1" in
  *  NO_SKIP_MARKER, so the runs nested in it are never skipped; without it the variable is left out.
  *  deps: { now, spawn, say, after, later, kill, notify, addNotice, gitState, signals }: after(minutes, fn) is the long
@@ -344,7 +346,7 @@ export function runJob(job, slot, deps) {
     // The journal fields so far go into the slot, so a run cut off by a restart can still be recorded (lost.mjs).
     // The group leader's own start, so a finder can tell it from a later process given the same pid (slots.mjs).
     const leader = { born: Date.now(), ...startMarks(child.pid) };
-    updateSlot(slot, pid, { pgid: child.pid, leader, startedAt, ...(journal.draft ? { run: journal.draft() } : {}) });
+    const noted = updateSlot(slot, pid, { pgid: child.pid, leader, startedAt, ...(journal.draft ? { run: journal.draft() } : {}) });
     const signalJob = (signal) => {
         if (signalGroup(child.pid, signal, deps.kill).sent) return;
         try { child.kill(signal); } catch { /* already gone */ }
@@ -462,7 +464,16 @@ export function runJob(job, slot, deps) {
             } catch { /* a notice that fails must not disturb the job */ }
         });
     }
+    // Without the note the wrapper would wait for it, start no command and give up after its limit, with the slot
+    // held all that time. So it is stopped at once, and the job ends as one that could not start.
+    if (!noted && Number.isInteger(child.pid)) killJob("SIGKILL");
     wrapperEnd(child, child.stdio[3]).then(async ({ code, signal, report }) => {
+        if (!noted) {
+            if (ended) return;
+            journal.finish("could-not-start", EXIT.noStart, stamps());
+            say(`start failed: exit ${EXIT.noStart}, ${noNoteText(slot)}`);
+            return end(EXIT.noStart);
+        }
         if (stopping) return endStopped();
         // A wrapper that ended by a signal, as one killed with KILL, can leave the job's command running in the group
         // with nothing to stop it: what is left there is stopped before the slot is freed, so it never runs on outside
@@ -500,6 +511,10 @@ export function runJob(job, slot, deps) {
     });
     return result;
 }
+
+/** What `run` says when it could not note a job's process group in file, the job's slot or nested note. */
+export const noNoteText = (file) => `the job's process group could not be noted in ${basename(file)}: `
+    + "the file is gone, held by another process or could not be written; the command was not started";
 
 /** The line that says what stopLeftGroup() did with the processes a job left in its group. */
 export function leftText(left, label, graceMs) {
