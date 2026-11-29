@@ -333,12 +333,16 @@ const setConfig = (box, raw) => {
     writeFileSync(join(box.repo, "dotime.release.json"), JSON.stringify(raw));
     testGit(box.repo, "commit", "-q", "-am", "config");
 };
-function cli(box, args) {
+/** Runs the CLI. With limitMs, a run still going after that is stopped and ends with code null and a "still running" line,
+ *  so a release that should have been refused fails the test at once instead of waiting on a held deploy. */
+function cli(box, args, { limitMs = 0 } = {}) {
     const child = track(spawn(NODE, [CLI, ...args], { cwd: box.repo, env: box.env, stdio: ["ignore", "pipe", "pipe"] }));
     const seen = { stdout: "", stderr: "" };
     child.stdout.on("data", (t) => { seen.stdout += t; });
     child.stderr.on("data", (t) => { seen.stderr += t; });
-    return new Promise((resolve) => child.on("close", (code) => resolve({ code, ...seen })));
+    const stop = () => { seen.stderr += `\n(test: still running after ${limitMs} ms, stopped)`; child.kill("SIGKILL"); };
+    const limit = limitMs > 0 ? setTimeout(stop, limitMs) : null;
+    return new Promise((resolve) => child.on("close", (code) => { clearTimeout(limit); resolve({ code, ...seen }); }));
 }
 const read = (file) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
 const releaseLog = (box) => readReleases(join(box.home, "releases.jsonl"));
@@ -626,10 +630,15 @@ test("release: the release process killed during the deploy: unknown line and no
     const unknownEnd = () => releaseLog(box).find((r) => r.event === "end" && r.outcome === "unknown");
     await until(() => !!unknownEnd(), 30_000);
     assert.match(unknownEnd().reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    // The deploy step runs in its own session: stopping the job must leave it running, and the claim must name it.
+    const claim = releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key);
+    assert.ok(claim?.step?.pid, "the claim names the deploy step");
+    assert.equal(stepGone(claim.step), false, "the deploy step was stopped together with the release job");
     // The log line is written first and the notice just after it, so the notice may lag the line for a moment.
     await until(() => /release outcome unknown/.test(read(join(box.home, "notify.log"))), 10_000);
     assert.match(read(join(box.home, "notify.log")), /release outcome unknown/);
-    const second = await cli(box, ["release"]);
+    assert.equal(stepGone(claim.step), false, "the deploy step was stopped after the outcome was written");
+    const second = await cli(box, ["release"], { limitMs: 20_000 });
     assert.equal(second.code, RELEASE_EXIT.refused, second.stderr);
     assert.match(second.stderr, /another release of this repository is running: its deploy step pid \d+ \(node\)/);
     // The stop the queue sends once the release process is gone is not passed on: the deploy finishes on its own.
