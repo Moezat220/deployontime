@@ -14,6 +14,9 @@ const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PRODUCTION = readdirSync(HERE)
     .filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs") && name !== "testkit.mjs");
 const ALL_CODE = readdirSync(HERE).filter((name) => name.endsWith(".mjs"));
+// The code of the MCP server, its tests among it, by its path from the top folder of the repository.
+const MCP = fileURLToPath(new URL("../mcp/", import.meta.url));
+const MCP_CODE = readdirSync(MCP).filter((name) => name.endsWith(".mjs")).map((name) => `mcp/${name}`);
 const source = (name) => readFileSync(join(HERE, name), "utf8");
 const isEntryPoint = (text) => text.includes("isMainModule(import.meta.url)");
 // Comments may name the functions; only code counts.
@@ -60,10 +63,12 @@ test("layout: importing every module reads no config file", () => {
     assert.equal(ran.stderr, "");
 });
 
-test("layout: no line of code or tests is longer than 160 characters", () => {
+test("layout: no line of code or tests is longer than 160 characters, in queue/ and in mcp/", () => {
+    assert.equal(MCP_CODE.includes("mcp/tools.mjs") && MCP_CODE.includes("mcp/server.test.mjs"), true);
+    const files = [...ALL_CODE.map((name) => [name, join(HERE, name)]), ...MCP_CODE.map((name) => [name, join(MCP, "..", name)])];
     const long = [];
-    for (const name of ALL_CODE) {
-        source(name).split("\n").forEach((line, i) => {
+    for (const [name, file] of files) {
+        readFileSync(file, "utf8").split("\n").forEach((line, i) => {
             if (line.length > 160) long.push(`${name}:${i + 1} (${line.length})`);
         });
     }

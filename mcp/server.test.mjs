@@ -2241,7 +2241,9 @@ test("queue_cancel: a job whose runner ended without a result is already ended, 
     const id = "ab".repeat(12);
     const files = createJob(jobsFolder(box), id, { v: 1, id, label: "shop: lost", command: ["true"], cwd: box.repo, createdAt: Date.now() });
     // Its queue pid now names the stranger, which holds a slot with a start time: only the job's own state counts.
-    writeFileSync(files.pid, JSON.stringify({ runnerPid: Number(gone.stdout), runnerStartedAt: Date.now() - 1000, queuePid: stranger.pid, startedAt: Date.now() }));
+    writeFileSync(files.pid, JSON.stringify({
+        runnerPid: Number(gone.stdout), runnerStartedAt: Date.now() - 1000, queuePid: stranger.pid, startedAt: Date.now(),
+    }));
     takeSlot(stranger.pid, "shop: other", 1, { born: Date.now() - 1000 }, slotDirs(box));
     const lost = await server.call("queue_cancel", { jobId: id });
     assert.equal(lost.isError, false, lost.content[0].text);
