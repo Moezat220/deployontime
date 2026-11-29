@@ -3,6 +3,15 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+- **The MCP tool `queue_review`** starts `dotime-queue review` in a folder as a job, with `base`, `failOn`, `label`,
+  `maxWait`, `noSkip` and `afterFix` and no way to pass a command: the review command is `review.command` of the
+  committed `dotime.release.json`. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`,
+  `refused`, `gave-up`, `left`, `cancelled` or `bad-input`) and the verdict and counts as `review`, and `queue_passed`
+  with `match` set to `review` says whether the commit's review passed, when the `kind` it now gives for the stamp's
+  job is `review`.
+
 ## 0.5.0
 
 Two new commands, `review` and `cancel`, two new MCP tools, `queue_cancel` and `queue_release`, and two fixes to
@@ -27,12 +36,6 @@ repository (the last entry below says what that meant and what to do after an af
   `jobId` of a job the server started, and stops only this user's queue jobs; `queue_job` then shows the job as
   `cancelled`, exit 8, except a release job, which ends with its release's exit code: 5 while it waited, and 6 or 7
   once its deploy had begun.
-- **The MCP tool `queue_review`** starts `dotime-queue review` in a folder as a job, with `base`, `failOn`, `label`,
-  `maxWait`, `noSkip` and `afterFix` and no way to pass a command: the review command is `review.command` of the
-  committed `dotime.release.json`. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`,
-  `refused`, `gave-up`, `left`, `cancelled` or `bad-input`) and the verdict and counts as `review`, and `queue_passed`
-  with `match` set to `review` says whether the commit's review passed, when the `kind` it now gives for the stamp's
-  job is `review`.
 - **The MCP tool `queue_release`** starts `dotime-queue release` in a folder as a job, with `label`, `maxWait` and
   `dryRun` and no way to pass a command; `queue_job` gives its exit code and outcome (`released`, `refused`,
   `rolled-back`, `not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`). A lost release job says that its

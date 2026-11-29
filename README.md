@@ -33,6 +33,7 @@ Current release: **0.5.0** on npm, published with provenance. New in it:
 commit, [`dotime-queue cancel`](queue/README.md#cancel), and the MCP tools `queue_cancel` and `queue_release`. It also
 fixes `release` so that every step runs at the top folder of the released repository: upgrade if you start `release`
 with `--cwd` or from a subfolder. See the [changelog](CHANGELOG.md) for what you may notice when you upgrade.
+On main, for the next release: the MCP tool `queue_review`, which runs `review` for an MCP client.
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the
