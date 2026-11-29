@@ -16,7 +16,7 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and
   `commit` of that review and its counts: a review passed with these settings, which is not the whole tree at the
   committed level when the base is narrow.
-- **The manual and the README** say when a cancelled release exits 5, 6 or 7, that `tasks/cancel` of a waiting
+- **The manual and the README** say which exit code a cancelled release ends with at each step, that `tasks/cancel` of a waiting
   release exits 130, and that a lost release is not simply run again: look at `dotime-queue releases` and the live
   state first.
 
