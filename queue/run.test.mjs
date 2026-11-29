@@ -3,7 +3,9 @@
 // signals go only to processes started here, and a stand-in takes the signal handlers instead of this process.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+    appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
@@ -306,6 +308,26 @@ test("run: a job in a base slot is journalled without extraSlot", async () => {
     const box = sandbox({ slots: 1, maxSlots: 2 }), d = makeDeps(box, { readHealth: () => ({ ...CALM, busyCpuPct: 5 }) });
     assert.equal(await runCommand(["run", "--label", "shop-api: lint", "--", NODE, "-e", "process.exit(0)"], box.ctx, d.deps), 0);
     assert.equal("extraSlot" in journal(box)[0], false);
+});
+
+test("run: a folder handed to it is where the command starts, not the current folder", async () => {
+    const box = sandbox(), d = makeDeps(box), seen = join(box.home, "seen");
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.cwd())`;
+    assert.notEqual(realpathSync(box.work), process.cwd());
+    assert.equal(await runCommand(["run", "--label", "shop-api: lint", "--", NODE, "-e", script], box.ctx, d.deps), 0);
+    assert.equal(readFileSync(seen, "utf8"), realpathSync(box.work));
+    assert.equal(journal(box)[0].cwd, box.work);
+});
+
+test("run: a folder handed to it that is gone when the job starts: could-not-start, exit 127, the folder named and the slot freed", async () => {
+    const box = sandbox(), d = makeDeps(box), ran = join(box.home, "ran");
+    rmSync(box.work, { recursive: true });
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "")`;
+    assert.equal(await runCommand(["run", "--label", "shop-api: lint", "--", NODE, "-e", script], box.ctx, d.deps), EXIT.noStart);
+    assert.equal(existsSync(ran), false);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["could-not-start", 127]]);
+    assert.deepEqual(d.said.filter((line) => line.startsWith("start failed")), [`start failed: exit 127, the folder ${box.work} is gone`]);
+    assert.deepEqual([slots(box), d.clock.pending, d.signals.eventNames()], [[], [], []]);
 });
 
 test("status: with extra slots on and a job in line, an open gate says why an extra slot is free", () => {

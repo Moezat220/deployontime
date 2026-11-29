@@ -406,8 +406,8 @@ const setConfig = (box, raw) => {
 };
 /** Runs the CLI. With limitMs, a run still going after that is stopped and ends with code null and a "still running" line,
  *  so a release that should have been refused fails the test at once instead of waiting on a held deploy. */
-function cli(box, args, { limitMs = 0 } = {}) {
-    const child = track(spawn(NODE, [CLI, ...args], { cwd: box.repo, env: box.env, stdio: ["ignore", "pipe", "pipe"] }));
+function cli(box, args, { limitMs = 0, cwd = box.repo } = {}) {
+    const child = track(spawn(NODE, [CLI, ...args], { cwd, env: box.env, stdio: ["ignore", "pipe", "pipe"] }));
     const seen = { stdout: "", stderr: "" };
     child.stdout.on("data", (t) => { seen.stdout += t; });
     child.stderr.on("data", (t) => { seen.stderr += t; });
@@ -1146,4 +1146,93 @@ test("release job: started by hand it is refused with exit 2; an empty process l
     assert.equal(outsideReleaseText(3), refusal);
     assert.equal(outsideReleaseText(0), "release job: not inside a release job that holds this repository's claim, and the process "
         + "listing came back empty, so no process above this one was found; start it with dotime-queue release");
+});
+
+// ---- the folder and the commit each step of a release sees ----
+
+// A step that notes where it ran: the folder of its own file, the folder it was started in, and the top folder and
+// the commit git names there. It is committed as scripts/where.cjs and named in the config by that relative path, so
+// it also tells which repository's file a relative command found. As the fake gitleaks it notes every call.
+const WHERE = `const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
+const quiet = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
+const git = (...args) => { try { return execFileSync("git", args, quiet).trim(); } catch { return null; } };
+const tool = path.basename(process.argv[1]) === "gitleaks", args = process.argv.slice(2), file = process.env.STEPS_FILE;
+const step = tool ? "gitleaks " + (args[0] === "version" ? "version" : args[1].split("=")[0]) : args[0];
+const where = { step, script: __dirname, cwd: process.cwd(), top: git("rev-parse", "--show-toplevel"), head: git("rev-parse", "HEAD") };
+fs.appendFileSync(file, JSON.stringify(where) + "\\n");
+if (tool && args[0] === "version") console.log("8.30.1");
+else if (tool) fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]");
+if (step === "deploy" && fs.existsSync(file + ".deploy-fails")) process.exit(1);
+`;
+const whereStep = (step) => [NODE, "scripts/where.cjs", step];
+const WHERE_CONFIG = {
+    checks: [{ label: "tests", command: whereStep("tests") }, { label: "lint", command: whereStep("lint") }],
+    build: whereStep("build"), deploy: whereStep("deploy"),
+    verify: { command: whereStep("verify"), tries: 1, everySec: 1 }, rollback: whereStep("rollback"),
+};
+const SCANS = ["gitleaks version", "gitleaks --log-opts", "gitleaks --staged", "gitleaks --pre-commit"];
+const UNTIL_DEPLOY = ["tests", "lint", ...SCANS, "build", "deploy"];
+
+/** Two repositories that both hold scripts/where.cjs, "shop" with the release config and a folder sub, and "other"
+ *  with a commit of its own, and a state folder with the noting gitleaks first on PATH. */
+function folderBox() {
+    const home = tempDir("release-home"), bin = tempDir("release-bin"), steps = join(tempDir("release-steps"), "steps.jsonl");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60, slots: DEFAULTS.slots, health: WIDE_OPEN, limits: { killGraceMs: 250 } }));
+    const files = { "scripts/where.cjs": WHERE, "sub/keep.txt": "kept\n" };
+    const config = JSON.stringify(WHERE_CONFIG);
+    const repo = makeRepo(join(tempDir("release-repo"), "shop"), { ...files, "notes.txt": "shop\n", "dotime.release.json": config });
+    const other = makeRepo(join(tempDir("release-other"), "other"), { ...files, "notes.txt": "other\n" });
+    writeFileSync(join(bin, "gitleaks"), `#!${NODE}\n${WHERE}`);
+    chmodSync(join(bin, "gitleaks"), 0o755);
+    const env = cleanEnv(home, { PATH: [bin, dirname(NODE), "/usr/bin", "/bin"].join(":"), STEPS_FILE: steps });
+    const topOf = (dir) => testGit(dir, "rev-parse", "--show-toplevel").trim();
+    return { home, repo, other: topOf(other), env, steps, top: topOf(repo), topOf };
+}
+/** What the steps noted, in order. The fake gitleaks is no file of a repository, so its own folder is left out. */
+const noted = (box) => read(box.steps).split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .map((row) => (row.step.startsWith("gitleaks") ? { ...row, script: null } : row));
+/** What every step of a release must have noted: the released top folder and commit, and that repository's own file. */
+const stepsAt = (names, top, commit) => names.map((step) => ({
+    step, script: step.startsWith("gitleaks") ? null : join(top, "scripts"), cwd: top, top, head: commit,
+}));
+
+test("release --cwd from a folder of another repository: every step runs at the released top folder, on its commit", async () => {
+    const box = folderBox();
+    const first = head(box);
+    assert.notEqual(first, testGit(box.other, "rev-parse", "HEAD").trim());
+    const ran = await cli(box, ["release", "--cwd", box.repo], { cwd: box.other });
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(noted(box), stepsAt([...UNTIL_DEPLOY, "verify"], box.top, first));
+    // The pass stamp of a check names the folder and the commit the check ran in.
+    const stamped = journal(box).filter((row) => row.label === "shop: tests");
+    assert.deepEqual(stamped.map((row) => [row.cwd, row.head, row.outcome, row.exit]), [[box.top, first, "ran", 0]]);
+    assert.equal((await cli(box, ["passed", "--match", "shop: tests", "--cwd", box.repo], { cwd: box.other })).code, 0);
+    assert.equal((await cli(box, ["passed", "--match", "shop: tests"], { cwd: box.other })).code, 1, "no stamp for the other repository");
+    // A second release whose deploy fails: the rollback and verify after it run there too.
+    rmSync(box.steps);
+    const second = newCommit(box, "second\n");
+    writeFileSync(`${box.steps}.deploy-fails`, "");
+    const back = await cli(box, ["release", "--cwd", box.repo], { cwd: box.other });
+    assert.equal(back.code, RELEASE_EXIT.rolledBack, back.stderr);
+    assert.deepEqual(noted(box), stepsAt([...UNTIL_DEPLOY, "rollback", "verify"], box.top, second));
+});
+
+test("release from a folder below the top folder: the relative commands of the config run at the top folder", async () => {
+    const box = folderBox();
+    const ran = await cli(box, ["release"], { cwd: join(box.top, "sub") });
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(noted(box), stepsAt([...UNTIL_DEPLOY, "verify"], box.top, head(box)));
+});
+
+test("release --cwd of a linked worktree, from the main one at another commit: every step runs in the worktree", async () => {
+    const box = folderBox();
+    const wt = join(tempDir("release-wt"), "shop-wt");
+    testGit(box.repo, "worktree", "add", "-q", "-b", "wt", wt);
+    writeFileSync(join(wt, "notes.txt"), "in the worktree\n");
+    testGit(wt, "commit", "-q", "-am", "worktree");
+    const commit = testGit(wt, "rev-parse", "HEAD").trim();
+    assert.notEqual(commit, head(box));
+    const ran = await cli(box, ["release", "--cwd", wt], { cwd: box.repo });
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(noted(box), stepsAt([...UNTIL_DEPLOY, "verify"], box.topOf(wt), commit));
 });
