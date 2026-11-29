@@ -1699,8 +1699,9 @@ cannot be measured, a load above its limit holds the job as the load alone would
 
 ### Extra slots
 
-The `slots` base slots are always there. Beyond them, the first job in line may take an extra slot, up to the most
-slots the computer has, but only when at that moment:
+The base slots are always there: `slots` of them, or 1 where `slots` is not set and the CPU budget is under 2 CPUs
+(see below). Beyond them, the first job in line may take an extra slot, up to the most slots the computer has, but
+only when at that moment:
 
 - the live CPU reading, the same one the load check above takes and shares between waiting jobs, is below
   `extraSlotCpuPct` percent busy; and
@@ -1738,10 +1739,10 @@ may describe the host, so set `slots` (and `maxSlots`) yourself there.
 when the CPU limit of the control group, not the core count, made the base 1, and the line then names the budget.
 The rules live in `capacity.mjs`, which is handed only numbers, so the same answer holds for any computer.
 
-The base slots are the slot files numbered 0 to `slots` − 1, and the others are the extra slots. A base slot that
-frees while jobs hold extra slots is taken again at once, without the CPU check, as any base slot is. A job that took
-a slot file numbered `slots` or higher is journalled with `extraSlot`, and `status` names it `extra slot` while more
-jobs than the base slots run.
+The base slots are the slot files numbered from 0 up to one below the number of base slots, and the others are the
+extra slots. A base slot that frees while jobs hold extra slots is taken again at once, without the CPU check, as any
+base slot is. A job that took a slot file numbered at or above the number of base slots is journalled with
+`extraSlot`, and `status` names it `extra slot` while more jobs than the base slots run.
 When only the settle time holds the first job in line back, it looks again as soon as the settle time has passed,
 not only at its next poll. Two jobs that take a slot at the same moment never both start inside the settle time
 with one of them in an extra slot: a job that has just taken an extra slot looks at the slots again, and gives it
@@ -1749,7 +1750,7 @@ back and waits on when another job took a slot first inside the settle time.
 
 When the CPU reading is unknown, no extra slot is given. The health gate applies to a job in an extra slot exactly as
 to one in a base slot, and the line keeps its order: an extra slot goes to the first job in line. A job that holds an
-extra slot keeps it until it ends, also when the CPU gets busy later. `maxSlots` set to the same number as `slots`,
+extra slot keeps it until it ends, also when the CPU gets busy later. `maxSlots` set to the number of base slots,
 or `slots` set on its own, turns extra slots off. Isolated runs and the runs the schedule tick starts take extra slots
 like any other job: they wait in the same line.
 
@@ -1971,7 +1972,7 @@ default. Only a missing file is silent.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `slots` | 2 | Jobs that may run at once: the base slots, always there. Not set, it is 1 when the CPU budget (the cores, or on Linux the CPU limit of the control group when it is smaller; see [Extra slots](#extra-slots)) is under 2 CPUs, else 2. Set in this file without `maxSlots`, it is the exact number: no extra slots, and never lowered. At least 1; a fraction is rounded down. |
-| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. Where `slots` is not set and the CPU budget is under 2 CPUs, the base is 1, so 1 fits there. A value that does not fit gives exactly the base slots, with a warning. |
+| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The number of base slots turns extra slots off. A whole number, at least the base slots: `slots`, or 1 where `slots` is not set and the CPU budget is under 2 CPUs, so 1 fits there. A value that does not fit gives exactly the base slots, with a warning. |
 | `extraSlotCpuPct` | 60 | An extra slot is given only while the live CPU reading is below this percent busy. From 1 to 100. |
 | `extraSlotSettleSec` | 5 | An extra slot is given only when no job has started in this many seconds. |
 | `nestedPerJob` | 2 | Nested runs that one job may run at once; a further one waits for a place under that job. A whole number, at least 1. See nested runs under [`run`](#run). |
