@@ -111,8 +111,9 @@ export function journalFields(summary, end, facts) {
 
 /** The review of a journal line whose exit is lineExit (null for a job that did not run to its end): a verdict pass
  *  on a line that is not exit 0 becomes fail for exit 1 and not-checked for any other, and the command's pass is
- *  kept as commandVerdict. */
-function consistent(review, lineExit) {
+ *  kept as commandVerdict. Only a pass is turned: a verdict fail or not-checked stays as it is, whatever the line's
+ *  exit. The same rule is used when a line is written here and when queue_job reads one. */
+export function consistent(review, lineExit) {
     if (review.verdict !== "pass" || lineExit === REVIEW_EXIT.pass) return review;
     const { verdict, commandVerdict, ...rest } = review;
     return { verdict: exitVerdict(lineExit), commandVerdict: commandVerdict ?? verdict, ...rest };

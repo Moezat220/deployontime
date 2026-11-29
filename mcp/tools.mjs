@@ -25,7 +25,7 @@ import { DAY } from "../queue/units.mjs";
 import { folderProject } from "../queue/project.mjs";
 import { commandKey, hasSecret, oneLine, printable, redactArgs, redactedCommand } from "../queue/redact.mjs";
 import { RELEASE_EXIT } from "../queue/release.mjs";
-import { committedReview, reviewLabel } from "../queue/review.mjs";
+import { committedReview, consistent, reviewLabel } from "../queue/review.mjs";
 import { cleanText, DEFAULT_FAIL_ON, isCommit, LEVELS as REVIEW_LEVELS, REVIEW_EXIT, short, TEXT_MAX } from "../queue/review-run.mjs";
 import { EXIT } from "../queue/run.mjs";
 import { baseCommit, checkFolder, FAIL_ON_LEVELS, securityLabel, securityWords } from "../queue/security.mjs";
@@ -613,24 +613,28 @@ export function reviewOutcome(exit, row = null) {
 // The longest reason shown of a review that was not checked, as review.mjs keeps it in the journal.
 const REVIEW_REASON_MAX = 300;
 const REVIEW_VERDICTS = Object.freeze(["pass", "fail", "not-checked"]);
-/** The review of a journal line as fields, each picked by name: the verdict, which follows the exit code of the line,
- *  the review command's own word as commandVerdict where it differs, the counts by severity, the commit, base and
- *  fail-on level, and the reviewer and the reason when there is one. The
- *  journal is a file any process of this user can write, so nothing is passed on as it stands: a verdict or level
- *  that is none of a review's, and a commit or base that is no full hash, is null, a count that is no whole number is
- *  0, and the two texts are cleaned to one line and cut again. */
-export function reviewFields(r) {
+/** The review of a journal line as fields, each picked by name: the verdict, the review command's own word as
+ *  commandVerdict where it differs, the counts by severity, the commit, base and fail-on level, and the reviewer and
+ *  the reason when there is one. The journal is a file any process of this user can write, so nothing is passed on as
+ *  it stands: a verdict or level that is none of a review's, and a commit or base that is no full hash, is null, a
+ *  count that is no whole number is 0, and the two texts are cleaned to one line and cut again. line: the journal
+ *  line the review is of, when its verdict is shown: a verdict pass on a line that is not exit 0 of a job that ran
+ *  is then shown as review writes it now (see consistent), fail for exit 1 of a job that ran and not-checked for any
+ *  other, with the pass as commandVerdict, so a line written before that rule never shows a pass it did not have. */
+export function reviewFields(r, line = null) {
     const count = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
     const oneOf = (list, word) => (list.includes(word) ? word : null);
     const hash = (sha) => (isCommit(sha) ? sha : null);
     const reviewer = typeof r.reviewer === "string" ? cleanText(r.reviewer, TEXT_MAX.reviewer) : "";
     const reason = typeof r.reason === "string" ? cleanText(r.reason, REVIEW_REASON_MAX) : "";
     const given = oneOf(["pass", "fail"], r.commandVerdict);
-    return {
-        verdict: oneOf(REVIEW_VERDICTS, r.verdict), ...(given ? { commandVerdict: given } : {}), critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
+    const fields = {
+        verdict: oneOf(REVIEW_VERDICTS, r.verdict), ...(given ? { commandVerdict: given } : {}),
+        critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
         commit: hash(r.commit), base: hash(r.base), failOn: oneOf(REVIEW_LEVELS, r.failOn),
         ...(reviewer ? { reviewer } : {}), ...(reason ? { reason } : {}),
     };
+    return line ? consistent(fields, line.outcome === "ran" ? line.exit : null) : fields;
 }
 /** { from, to } when the review job was of another commit than the one queue_review was called on, or null: from is
  *  the commit the request keeps, to the other commit that the journal line ran on or its review names. The level
@@ -927,7 +931,7 @@ function queueJob(args, ctx) {
                 : row?.outcome ?? (job.exit.exit === USAGE_EXIT ? "usage-error" : null);
         const passed = release ? outcome === "released" || outcome === "dry-run"
             : review ? outcome === "passed" : outcome === "ran" || outcome === "skipped";
-        const reviewed = review && isPlain(row?.review) ? reviewFields(row.review) : null;
+        const reviewed = review && isPlain(row?.review) ? reviewFields(row.review, row) : null;
         const skipped = review && outcome === "passed" && row.outcome === "skipped";
         const stamp = row && Object.hasOwn(row, "stamp") ? stampFields(row.stamp) : undefined;
         const headMoved = review ? movedHead(request, row, reviewed) : null;
