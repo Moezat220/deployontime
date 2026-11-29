@@ -30,6 +30,11 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   note is gone or cannot be written when `run` notes the process group, as on a full disk, used to run anyway. It
   now ends at once as `could-not-start`, with a `start failed:` line and exit 127, and its slot is freed. The same
   end comes when the process group is still not in the slot file or nested note after 30 seconds.
+- Fixed: a `release` ran its checks, its security check and its build in the folder it was started in, not at the top
+  folder of the released repository. With `--cwd` from a folder of another repository, or of another worktree, they
+  ran on that one's files and commit, the secrets check read that one's history, and the release could pass and
+  deploy a commit none of them had seen, with a pass stamp that named it; from a folder below the top folder a
+  relative command was not found. Every step of a release now starts at the top folder of the released repository.
 
 ## 0.4.2
 

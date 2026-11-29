@@ -9,7 +9,7 @@
 // by files, the git calls for the project name and the code fingerprint, the process table read by snapshot and
 // killTree, and this process's own pid and node binary.
 import { spawn as spawnProcess } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseRunArgs, USAGE, USAGE_EXIT } from "./args.mjs";
@@ -503,10 +503,11 @@ export function runJob(job, slot, deps) {
         }
         end(exit);
     });
-    // The wrapper is node itself, so this happens only when the system cannot start a process at all.
+    // The wrapper is node itself, so this happens only when the folder to start in is gone, which the system's own
+    // message does not name, or when the system cannot start a process at all.
     child.on("error", (e) => {
         journal.finish("could-not-start", EXIT.noStart);
-        say(`start failed: exit ${EXIT.noStart}, ${e.message}`);
+        say(`start failed: exit ${EXIT.noStart}, ${runIn && !existsSync(runIn) ? `the folder ${runIn} is gone` : e.message}`);
         end(EXIT.noStart);
     });
     return result;
@@ -648,8 +649,8 @@ export function judgeFromJournal(request, skipAsk, { check, flakyOptions }, ctx,
  *  jobEnv, endFields }, where jobEnv and endFields are handed to runJob as extraEnv and endFields;
  *  capacity is the plan of capacityPlan(), capacityOf(settings) when not given; without
  *  cwd the current folder is read, and only after the arguments were found valid, so a usage error is reported the
- *  same way in a folder that was removed; runIn, when given, is the folder the command starts in, when that is not
- *  the current one. A signal while the job waits takes it out of the line and resolves with 130
+ *  same way in a folder that was removed; a cwd that is given is also the folder the command starts in, whatever the
+ *  current folder is, unless runIn names another one. A signal while the job waits takes it out of the line and resolves with 130
  *  instead of ending the process. A run whose deps.env holds a genuine marker of the job it runs in, in
  *  PARENT_MARKER or JOB_MARKER, is nested: once past the refusal check it runs with no slot, no place in line and no
  *  health gate, as soon as a place under that job is free. A test or lint check that already passed on the same clean
@@ -759,7 +760,8 @@ export async function runCommand(args, ctx, deps) {
         // Nothing nested in a job that could not be skipped itself, such as a build, is ever skipped: the job may
         // need what its steps make.
         noSkip: noSkip || !canSkip(skipCheck),
-        ...(ctx.runIn ? { runIn: ctx.runIn } : {}),
+        // A folder handed to run is the one the command starts in: the current folder may be in another repository.
+        ...(ctx.runIn ?? ctx.cwd ? { runIn: ctx.runIn ?? ctx.cwd } : {}),
         ...(ctx.capacity ? { capacity: ctx.capacity } : {}),
         ...(ctx.jobEnv ? { extraEnv: ctx.jobEnv } : {}),
         ...(ctx.endFields ? { endFields: ctx.endFields } : {}),

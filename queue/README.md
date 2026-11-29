@@ -818,9 +818,11 @@ release: 7. rollback, only after a failed deploy or verify and with a previous r
 
 **The config file.** `dotime.release.json` lives at the git top folder and must be tracked, so a change to it shows in
 review like any code: a file git does not track, such as one it ignores, refuses the release with exit 5. Each command
-is a list of words, never a shell string: it is started without a shell. Only `deploy` is required; `checks` is a list
-of `{ "label", "command" }` with labels unique and without a colon; an unknown field anywhere is refused, so a
-misspelled `rollback` is never dropped without a word.
+is a list of words, never a shell string: it is started without a shell. Every step, the checks, the security check
+and the build as well as the deploy, verify and the rollback, starts at the top folder of the released repository,
+whichever folder `release` was started in, so a relative path in a command is read from there. Only `deploy` is
+required; `checks` is a list of `{ "label", "command" }` with labels unique and without a colon; an unknown field
+anywhere is refused, so a misspelled `rollback` is never dropped without a word.
 
 ```json
 { "checks": [{ "label": "tests", "command": ["npm", "test"] }],
