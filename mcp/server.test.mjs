@@ -105,6 +105,7 @@ test("handshake: initialize answers with the client's version or the newest it s
     assert.equal(init.result.protocolVersion, "2025-11-25");
     assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
     assert.equal(init.result.serverInfo.name, "dotime-mcp");
+    assert.match(init.result.instructions, /queue_review runs the project's own review command/);
     assert.equal(init.result.resultType, undefined);
     server.send({ jsonrpc: "2.0", method: "notifications/initialized" });
     const ping = await server.request("ping");
@@ -114,7 +115,7 @@ test("handshake: initialize answers with the client's version or the newest it s
     assert.equal((await server.request("initialize", { protocolVersion: "2099-01-01" })).result.protocolVersion, "2025-11-25");
     assert.equal((await server.request("initialize", {})).error.code, -32602);
     const list = await server.request("tools/list");
-    assert.equal(list.result.tools.length, 8);
+    assert.equal(list.result.tools.length, 9);
     assert.equal((await server.close()).code, 0);
 });
 
@@ -122,7 +123,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const box = sandbox();
     const server = startServer(box);
     const plain = await server.request("tools/list");
-    assert.equal(plain.result.tools.length, 8);
+    assert.equal(plain.result.tools.length, 9);
     assert.equal(plain.result.resultType, undefined);
     const discover = await server.request("server/discover", { _meta: MODERN_META });
     assert.deepEqual(discover.result.supportedVersions, ["2026-07-28", "2025-11-25"]);
@@ -133,7 +134,7 @@ test("no handshake: a request that names its version in _meta is served stateles
     const modern = await server.request("tools/list", { _meta: MODERN_META });
     assert.equal(modern.result.resultType, "complete");
     assert.equal(modern.result.cacheScope, "public");
-    assert.equal(modern.result.tools.length, 8);
+    assert.equal(modern.result.tools.length, 9);
     const status = await server.call("queue_status", {}, MODERN_META);
     assert.equal(status.resultType, "complete");
     assert.equal(status.isError, false);
@@ -150,12 +151,13 @@ test("no handshake: a request that names its version in _meta is served stateles
     await server.close();
 });
 
-test("tools/list: the eight tools in a fixed order, each with a strict object schema", async () => {
+test("tools/list: the nine tools in a fixed order, each with a strict object schema", async () => {
     const box = sandbox();
     const server = startServer(box);
     const { tools } = (await server.request("tools/list")).result;
     assert.deepEqual(tools.map((t) => t.name), [
-        "queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_release", "queue_job", "queue_cancel",
+        "queue_status", "queue_passed", "queue_history", "queue_run", "queue_security", "queue_review", "queue_release", "queue_job",
+        "queue_cancel",
     ]);
     for (const tool of tools) {
         assert.equal(tool.inputSchema.type, "object", tool.name);
@@ -194,6 +196,23 @@ test("tools/list: the eight tools in a fixed order, each with a strict object sc
     assert.match(release.description, /one commit of the folder after its checks/);
     assert.match(release.description, /deploy, verify and rollback commands from dotime\.release\.json/);
     assert.match(release.description, /exit 7 means a person must look at the live state/i);
+    // No way to pass a command here either: a review runs only the review.command the commit holds.
+    assert.deepEqual(Object.keys(byName.queue_review.properties), ["cwd", "base", "failOn", "label", "maxWait", "noSkip", "afterFix"]);
+    assert.deepEqual(byName.queue_review.required, ["cwd"]);
+    assert.deepEqual(byName.queue_review.properties.failOn.enum, ["low", "medium", "high", "critical"]);
+    const reviewWait = byName.queue_review.properties.maxWait;
+    assert.deepEqual([reviewWait.type, reviewWait.minimum, reviewWait.maximum], ["integer", 0, 10080]);
+    assert.deepEqual([byName.queue_review.properties.noSkip.type, byName.queue_review.properties.afterFix.type], ["boolean", "string"]);
+    const review = tools.find((t) => t.name === "queue_review");
+    assert.deepEqual([review.annotations.readOnlyHint, review.annotations.destructiveHint], [false, true]);
+    assert.match(review.description, /the project's own review command/);
+    assert.match(review.description, /the queue brings no reviewer/);
+    assert.match(review.description, /that command's word and not a boundary/);
+    assert.match(review.description, /4: not checked, which is never a pass/);
+    assert.match(review.description, /untrusted text written by the review command/);
+    assert.match(review.description, /queue_passed with match "review"/);
+    assert.match(tools.find((t) => t.name === "queue_passed").description, /a review that queue_review started and that passed/);
+    assert.match(tools.find((t) => t.name === "queue_job").description, /A job of queue_review has the outcome of the review/);
     await server.close();
 });
 
@@ -929,6 +948,347 @@ test("queue_release: bad input is refused before anything starts, and no command
     }
     assert.deepEqual(jobFilesOf(box), [], "nothing was started");
     await server.close();
+});
+
+// ---- queue_review ----
+
+// The review command of the sandbox: the queue brings no reviewer. It is committed as scripts/review.cjs and reads
+// what to do from a plan file outside the repository, named in FAKE_REVIEW_PLAN, so another plan never changes the
+// commit or the tree. plan.write: an object merged into a pass verdict for the commit it was handed, or false for no
+// verdict file at all. Each call is logged beside the plan.
+const REVIEW_COMMAND = `const fs = require("node:fs");
+const planFile = process.env.FAKE_REVIEW_PLAN;
+const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
+fs.appendFileSync(planFile + ".calls", JSON.stringify({ argv: process.argv.slice(2), base: process.env.DOTIME_REVIEW_BASE }) + "\\n");
+const verdict = { commit: process.env.DOTIME_REVIEW_COMMIT, verdict: "pass", findings: [], ...plan.write };
+if (plan.write) fs.writeFileSync(process.env.DOTIME_REVIEW_VERDICT, JSON.stringify(verdict));
+`;
+
+/** A state folder and a repository "shop" that holds the review command and, as its commit, dotime.release.json with
+ *  review.command. plan: the first plan; words: more words of review.command; release: the whole committed file in
+ *  place of that one, or null for none. */
+function reviewSandbox({ plan = { write: {} }, config = {}, words = [], release } = {}) {
+    const home = tempDir("mcp-review-home");
+    writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60, ...config, health: WIDE_OPEN, limits: { killGraceMs: 250 } }));
+    const planFile = join(tempDir("mcp-review-plan"), "plan.json");
+    writeFileSync(planFile, JSON.stringify(plan));
+    const committed = release === undefined ? { deploy: ["true"], review: { command: [NODE, "scripts/review.cjs", ...words] } } : release;
+    const repo = makeRepo(join(tempDir("mcp-review-repo"), "shop"), {
+        "notes.txt": "first\n", "scripts/review.cjs": REVIEW_COMMAND, ...(committed ? { "dotime.release.json": JSON.stringify(committed) } : {}),
+    });
+    return { home, repo, planFile, env: cleanEnv(home, { FAKE_REVIEW_PLAN: planFile }) };
+}
+const setReviewPlan = (box, plan) => writeFileSync(box.planFile, JSON.stringify(plan));
+const reviewCalls = (box) => {
+    try { return readFileSync(`${box.planFile}.calls`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+};
+
+/** Starts queue_review, registers its runner's process group for cleanup, and gives its id. */
+async function reviewJob(server, box, args, meta) {
+    const started = await server.call("queue_review", { cwd: box.repo, ...args }, meta);
+    assert.equal(started.isError ?? false, false, JSON.stringify(started));
+    const id = started.structuredContent?.jobId ?? started.taskId;
+    await trackRunner(box, id);
+    return { id, started };
+}
+/** Starts queue_review and waits for its end: { id, done, info } with the queue_job result and its fields. */
+async function reviewDone(server, box, args) {
+    const { id } = await reviewJob(server, box, args);
+    const done = await jobUntil(server, id);
+    return { id, done, info: done.structuredContent };
+}
+
+test("queue_review: a passing review is passed, with its counts and commit, and queue_passed with match review finds it", async () => {
+    const finding = { severity: "low", title: "a small thing", file: "notes.txt", line: 1 };
+    const box = reviewSandbox({ plan: { write: { reviewer: "example-reviewer", findings: [finding] } } });
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const before = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.equal(before.structuredContent.stamp, false);
+    const { id, started } = await reviewJob(server, box, {});
+    assert.deepEqual(started.structuredContent, {
+        jobId: id, state: "starting", label: "shop: review", command: ["dotime-queue", "review"], cwd: started.structuredContent.cwd,
+    });
+    assert.match(started.content[0].text, /^started job [0-9a-f]{24}: "shop: review", the project's own review command, on the commit of /);
+    // No label given: the command makes its own default, so the words name none.
+    const request = requestOf(box, id);
+    assert.deepEqual([request.queueArgs, request.kind, request.label], [["review"], "review", "shop: review"]);
+    const done = await jobUntil(server, id);
+    const info = done.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.skipped], [0, "passed", true, undefined]);
+    assert.deepEqual(info.review, {
+        verdict: "pass", critical: 0, high: 0, medium: 0, low: 1, commit: head, base: null, failOn: "high", reviewer: "example-reviewer",
+    });
+    assert.match(info.tail, /^finding: low, a small thing, notes\.txt:1$/m);
+    assert.match(info.tail, /^review: pass; findings: critical 0, high 0, medium 0, low 1; fail-on high; commit [0-9a-f]{8}; base none; /m);
+    assert.match(done.content[0].text, /, exit 0, outcome passed; review: verdict pass, critical 0, high 0, medium 0, low 1, fail-on high, /);
+    assert.match(done.content[0].text, /, fail-on high, commit [0-9a-f]{8}, base none, reviewer example-reviewer\n/);
+    const passed = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.equal(passed.structuredContent.stamp, true, passed.content[0].text);
+    assert.deepEqual([passed.structuredContent.head, passed.structuredContent.label, passed.structuredContent.kind], [head, "shop: review", "review"]);
+    assert.deepEqual(reviewCalls(box), [{ argv: [], base: "" }]);
+    await server.close();
+});
+
+test("queue_review: a failing review is findings, exit 1, an error for a task, and queue_passed does not find it", async () => {
+    const box = reviewSandbox({ plan: { write: { verdict: "fail", findings: [{ severity: "high", title: "an open door" }] } } });
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const { id, started } = await reviewJob(server, box, {}, TASKS_META);
+    assert.equal(started.resultType, "task", JSON.stringify(started));
+    const done = await taskUntil(server, id);
+    assert.deepEqual([done.status, done.result.isError, done.statusMessage], ["completed", true, "finished, exit 1, outcome findings"]);
+    const info = done.result.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.reason], [1, "findings", false, { class: "review" }]);
+    assert.deepEqual(info.review, { verdict: "fail", critical: 0, high: 1, medium: 0, low: 0, commit: head, base: null, failOn: "high" });
+    assert.match(info.tail, /^finding: high, an open door$/m);
+    const stamp = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.equal(stamp.structuredContent.stamp, false);
+    assert.match(stamp.content[0].text, /^no stamp: newest clean run failed, "shop: review", exit 1/);
+    // The verdict is the command's word, the outcome the queue's: a pass verdict with a finding at failOn is findings.
+    setReviewPlan(box, { write: { findings: [{ severity: "medium", title: "a loose end" }] } });
+    const strict = await reviewDone(server, box, { failOn: "medium", label: "shop: strict review", maxWait: 5 });
+    assert.deepEqual(requestOf(box, strict.id).queueArgs, ["review", "--label=shop: strict review", "--fail-on=medium", "--max-wait=5"]);
+    assert.deepEqual([strict.info.exitCode, strict.info.outcome, strict.info.ok, strict.info.label], [1, "findings", false, "shop: strict review"]);
+    assert.deepEqual([strict.info.review.verdict, strict.info.review.medium, strict.info.review.failOn], ["pass", 1, "medium"]);
+    await server.close();
+});
+
+test("queue_review: a review that left no verdict is not-checked, exit 4, never a pass, and queue_passed does not find it", async () => {
+    const box = reviewSandbox({ plan: { write: false } });
+    const server = startServer(box);
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const { done, info } = await reviewDone(server, box, {});
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.reason], [4, "not-checked", false, { class: "not-checked" }]);
+    assert.deepEqual(info.review, {
+        verdict: "not-checked", critical: 0, high: 0, medium: 0, low: 0, commit: head, base: null, failOn: "high", reason: "no verdict file was written",
+    });
+    assert.match(info.tail, /^review: not checked: no verdict file was written; fail-on high; commit [0-9a-f]{8}; base none$/m);
+    assert.match(done.content[0].text, /, exit 4, outcome not-checked; review: verdict not-checked, .*, not checked: no verdict file was written\n/);
+    const stamp = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.equal(stamp.structuredContent.stamp, false);
+    assert.match(stamp.content[0].text, /^no stamp: newest clean run failed, "shop: review", exit 4/);
+    await server.close();
+});
+
+test("queue_review: the same review on the same commit is skipped on its stamp; noSkip and another base run it", async () => {
+    const box = reviewSandbox();
+    const first = git(box.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(box.repo, "notes.txt"), "second\n");
+    git(box.repo, "commit", "-q", "-am", "second");
+    const head = git(box.repo, "rev-parse", "HEAD").trim();
+    const server = startServer(box);
+    assert.deepEqual([(await reviewDone(server, box, {})).info.outcome, reviewCalls(box).length], ["passed", 1]);
+    const again = await reviewDone(server, box, {});
+    assert.deepEqual([again.info.exitCode, again.info.outcome, again.info.ok, again.info.skipped], [0, "passed", true, true]);
+    assert.deepEqual([again.info.stamp.head, again.info.review], [head, undefined]);
+    assert.match(again.done.content[0].text, /, exit 0, outcome passed; skipped: the same review already passed on commit [0-9a-f]{8}\n/);
+    assert.match(again.info.tail, /^dotime-queue: skipped: "shop: review" already passed on commit [0-9a-f]{8}/);
+    assert.equal(reviewCalls(box).length, 1, "the skipped review ran nothing");
+    const forced = await reviewDone(server, box, { noSkip: true });
+    assert.deepEqual(requestOf(box, forced.id).queueArgs, ["review", "--no-skip"]);
+    assert.deepEqual([forced.info.outcome, forced.info.skipped, forced.info.review.commit], ["passed", undefined, head]);
+    assert.equal(reviewCalls(box).length, 2, "noSkip runs it");
+    // The base is a ref as given; the command and the result get the full commit it names.
+    const based = await reviewDone(server, box, { base: "HEAD~1" });
+    assert.deepEqual(requestOf(box, based.id).queueArgs, ["review", "--base=HEAD~1"]);
+    assert.deepEqual([based.info.outcome, based.info.skipped, based.info.review.base], ["passed", undefined, first]);
+    assert.deepEqual(reviewCalls(box).at(-1), { argv: [], base: first });
+    await server.close();
+});
+
+test("queue_review: with no review.command in the committed dotime.release.json it ends exit 2, bad-input", async () => {
+    const box = reviewSandbox({ release: { deploy: ["true"] } });
+    // Only the commit counts: a review.command in the working copy is not read.
+    const working = { deploy: ["true"], review: { command: [NODE, "scripts/review.cjs"] } };
+    writeFileSync(join(box.repo, "dotime.release.json"), JSON.stringify(working));
+    const server = startServer(box);
+    const { done, info } = await reviewDone(server, box, {});
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.review], [2, "bad-input", false, undefined]);
+    assert.match(info.tail, /^dotime-queue: review: no review command: give one after --, or set review\.command in dotime\.release\.json and commit it$/m);
+    assert.match(done.content[0].text, /, exit 2, outcome bad-input\n/);
+    assert.deepEqual(reviewCalls(box), []);
+    await server.close();
+});
+
+test("queue_review: bad input is refused before anything starts, and no command can be passed", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const plain = tempDir("mcp-review-plain");
+    const refusals = [
+        [{}, /^invalid arguments for queue_review: cwd is required$/],
+        [{ cwd: "shop" }, /^invalid arguments for queue_review: cwd must be an absolute path, got "shop"$/],
+        [{ cwd: box.repo, command: [NODE, "scripts/review.cjs"] }, /^invalid arguments for queue_review: unknown argument "command"$/],
+        [{ cwd: box.repo, verdict: "pass" }, /^invalid arguments for queue_review: unknown argument "verdict"$/],
+        [{ cwd: box.repo, base: "--output=planted" }, /^invalid arguments for queue_review: base "--output=planted" names no commit in this repository$/],
+        [{ cwd: box.repo, base: "-n" }, /base "-n" names no commit in this repository$/],
+        [{ cwd: box.repo, base: "no-such-branch" }, /base "no-such-branch" names no commit in this repository$/],
+        [{ cwd: box.repo, base: "" }, /base must not be empty/],
+        [{ cwd: box.repo, failOn: "moderate" }, /failOn must be one of low, medium, high, critical/],
+        [{ cwd: box.repo, label: "no colon here" }, /label must look like "<project>: <task>"/],
+        [{ cwd: box.repo, label: "shop: review\nmore" }, /control characters/],
+        [{ cwd: box.repo, maxWait: -1 }, /maxWait must be at least 0/],
+        [{ cwd: box.repo, maxWait: 10081 }, /maxWait must be at most 10080/],
+        [{ cwd: box.repo, noSkip: "yes" }, /noSkip must be a boolean/],
+        [{ cwd: box.repo, afterFix: "" }, /afterFix must not be empty/],
+        [{ cwd: box.repo, afterFix: "fixed\nit" }, /afterFix must be one line/],
+        [{ cwd: plain }, /^invalid arguments for queue_review: this folder is not in a git repository/],
+    ];
+    for (const [args, expected] of refusals) {
+        const out = await server.call("queue_review", args, TASKS_META);
+        assert.equal(out.isError, true, JSON.stringify(args));
+        assert.match(out.content[0].text, expected, JSON.stringify(args));
+    }
+    assert.deepEqual(jobFilesOf(box), [], "nothing was started");
+    assert.deepEqual(reviewCalls(box), []);
+    await server.close();
+});
+
+test("queue_review: a waiting review leaves the line by its job id, ends cancelled, and its command never starts", async () => {
+    const box = reviewSandbox({ config: { slots: 1 } });
+    const server = startServer(box);
+    const holder = await runJob(server, box, { label: "shop: build site", command: nodeCommand(FOREVER) });
+    await jobUntil(server, holder, (info) => info.state === "running");
+    const { id } = await reviewJob(server, box, {});
+    await jobUntil(server, id, (info) => info.state === "waiting");
+    const left = await server.call("queue_cancel", { jobId: id });
+    assert.equal(left.isError, false, left.content[0].text);
+    assert.deepEqual([left.structuredContent.cancelled, left.structuredContent.jobId, left.structuredContent.was], [true, id, "waiting in line"]);
+    const info = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.review], [8, "cancelled", false, undefined]);
+    assert.deepEqual(reviewCalls(box), []);
+    // Nothing is stranded: the line is empty, no cancel request is left, and the review's private folders are gone.
+    assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);
+    assert.deepEqual(cancelFiles(box), []);
+    assert.deepEqual(readdirSync(join(box.home, "review")), []);
+    await server.call("queue_cancel", { jobId: holder });
+    await jobUntil(server, holder);
+    await server.close();
+});
+
+test("queue_review: a review that failed twice on unchanged code is refused, and the text names afterFix, which runs it", async () => {
+    const box = reviewSandbox({ plan: { write: { verdict: "fail" } } });
+    const server = startServer(box);
+    for (let i = 0; i < 2; i++) assert.equal((await reviewDone(server, box, {})).info.outcome, "findings");
+    const third = await reviewDone(server, box, {});
+    assert.deepEqual([third.info.exitCode, third.info.outcome, third.info.ok, third.info.review], [3, "refused", false, undefined]);
+    assert.match(third.done.content[0].text, /, exit 3, outcome refused; the review failed twice on unchanged code: change the code, or call /);
+    assert.match(third.done.content[0].text, /or call queue_review again with afterFix, a note on what was fixed\n/);
+    assert.equal(reviewCalls(box).length, 2, "the refused review ran nothing");
+    const noted = await reviewDone(server, box, { afterFix: "  the reviewer was updated " });
+    assert.deepEqual(requestOf(box, noted.id).queueArgs, ["review", "--after-fix=the reviewer was updated"]);
+    assert.deepEqual([noted.info.exitCode, noted.info.outcome], [1, "findings"]);
+    assert.equal(reviewCalls(box).length, 3, "afterFix ran the review");
+    assert.equal(journalOf(box).at(-1).afterFix, "the reviewer was updated");
+    await server.close();
+});
+
+test("queue_review: a review whose committed command has a hidden value passes, is never skipped, and is no stamp for queue_passed", async () => {
+    const hidden = ["--token", ["made", "up", "value"].join("-")];
+    const box = reviewSandbox({ words: hidden });
+    const server = startServer(box);
+    for (const run of [1, 2]) {
+        const { info } = await reviewDone(server, box, {});
+        assert.deepEqual([info.exitCode, info.outcome, info.ok, info.skipped], [0, "passed", true, undefined], `run ${run}`);
+        assert.equal(reviewCalls(box).length, run, "never skipped");
+    }
+    assert.deepEqual(reviewCalls(box).at(-1).argv, hidden, "the command gets the value itself");
+    const stamp = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.equal(stamp.structuredContent.stamp, false, stamp.content[0].text);
+    // The value is in the commit, where the project put it, and nowhere in the state folder.
+    for (const name of readdirSync(box.home, { recursive: true })) {
+        const file = join(box.home, name);
+        if (statSync(file).isFile()) assert.equal(readFileSync(file, "utf8").includes(hidden[1]), false, name);
+    }
+    await server.close();
+});
+
+test("queue_passed: a plain run whose label says review is a stamp of its own kind, which only queue_review makes review", async () => {
+    const box = sandbox();
+    const server = startServer(box);
+    const id = await runJob(server, box, { label: "shop: review notes", command: nodeCommand("") });
+    await jobUntil(server, id);
+    const stamp = await server.call("queue_passed", { match: "review", cwd: box.repo });
+    assert.deepEqual([stamp.structuredContent.stamp, stamp.structuredContent.label, stamp.structuredContent.kind], [true, "shop: review notes", "other"]);
+    const refused = await server.call("queue_run", { label: "shop: review", command: nodeCommand(""), cwd: box.repo, kind: "review" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /kind must be one of test, lint, build, deploy, security, debug, other/);
+    await server.close();
+});
+
+test("queue_review: a lost review says the run was cut off, as a lost check does, and is not started again by itself", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const lost = "3c".repeat(12);
+    const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
+    const at = Date.now() - 60_000;
+    const words = ["review"];
+    const files = createJob(jobsFolder(box), lost, {
+        v: 1, id: lost, label: "shop: review", command: ["dotime-queue", ...words], cwd: box.repo, queueArgs: words, kind: "review", createdAt: at,
+    });
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
+    const cutOff = "the run was cut off: the machine restarted or the queue process died; nothing ran to the end";
+    const job = await server.call("queue_job", { jobId: lost });
+    assert.equal(job.structuredContent.state, "lost");
+    assert.ok(job.content[0].text.includes(`"shop: review": lost; ${cutOff}`), job.content[0].text);
+    assert.equal(job.content[0].text.includes("deploy"), false, "a review has no deploy to warn of");
+    const task = (await server.request("tasks/get", { taskId: lost, _meta: MODERN_META })).result;
+    assert.deepEqual([task.status, task.error.message], ["failed", cutOff]);
+    // queue_review takes no rerunIfLost, so the calls that start lost jobs again leave this one: call the tool again.
+    assert.equal((await reviewDone(server, box, {})).info.outcome, "passed");
+    assert.equal(existsSync(files.rerun), false, "the lost review is not started again");
+    assert.equal(jobFilesOf(box).filter((name) => name.endsWith(".json")).length, 2, "no new job besides the one queue_review started");
+    await server.close();
+});
+
+test("rerunLost: a stored review request that asks for it is started again with its own review words, as a security check is", () => {
+    const stored = { label: "shop: review", kind: "review", command: ["dotime-queue", "review", "--fail-on=medium"], queueArgs: ["run", "--", "x"] };
+    assert.deepEqual(rerunWords(stored), ["review", "--fail-on=medium"]);
+    const box = lostJob();
+    const files = jobFiles(box.dir, box.id);
+    const request = JSON.parse(readFileSync(files.request, "utf8"));
+    writeFileSync(files.request, JSON.stringify({ ...request, ...stored, label: request.label }));
+    writeFileSync(box.files.journal, box.row("lost"));
+    const [id] = rerunLost(box.ctx, box.now);
+    const again = JSON.parse(readFileSync(jobFiles(box.dir, id).request, "utf8"));
+    assert.deepEqual([again.queueArgs, again.kind, again.rerunOf], [["review", "--fail-on=medium"], "review", box.id]);
+});
+
+test("queue_review: each exit code of dotime-queue review has its outcome word, and a pass or findings needs the job's journal line", async () => {
+    const { reviewOutcome } = await import("./tools.mjs");
+    const ran = (exit) => ({ outcome: "ran", exit });
+    const words = [
+        [0, ran(0), "passed"], [0, { outcome: "skipped", exit: 0 }, "passed"], [1, ran(1), "findings"], [4, ran(4), "not-checked"],
+        [4, null, "not-checked"], [3, { outcome: "refused" }, "refused"], [75, { outcome: "gave-up" }, "gave-up"], [130, { outcome: "left" }, "left"],
+        [8, { outcome: "cancelled" }, "cancelled"], [2, null, "bad-input"],
+    ];
+    for (const [exit, row, word] of words) assert.equal(reviewOutcome(exit, row), word, `exit ${exit}`);
+    // Exit 0 or 1 of a process that left no line of its own, or another line, is no result of a review.
+    for (const [exit, row] of [[0, null], [1, null], [0, ran(1)], [1, ran(0)], [1, { outcome: "stopped", exit: 1 }]]) {
+        assert.equal(reviewOutcome(exit, row), null, `exit ${exit} with ${JSON.stringify(row)}`);
+    }
+    // Any other code has the word of the journal line, when that says more than ran.
+    assert.deepEqual([reviewOutcome(124, { outcome: "timed-out" }), reviewOutcome(127, { outcome: "could-not-start" })], ["timed-out", "could-not-start"]);
+    assert.deepEqual([reviewOutcome(5, ran(5)), reviewOutcome(null, null)], [null, null]);
+});
+
+test("queue_review: its words are read back by dotime-queue review as the same label, base, fail-on, wait, skip and note", async () => {
+    const { reviewWords } = await import("./tools.mjs");
+    const { parseReviewArgs } = await import("../queue/review.mjs");
+    const settings = { maxWaitMin: 60 };
+    // Each value is joined to its flag, so one that looks like a flag is never read as one.
+    const words = reviewWords({ label: "shop: --no-skip", base: "main", failOn: "medium", maxWait: 0, noSkip: false, afterFix: "--base=other" });
+    assert.deepEqual(words, ["review", "--label=shop: --no-skip", "--base=main", "--fail-on=medium", "--max-wait=0", "--after-fix=--base=other"]);
+    assert.deepEqual(parseReviewArgs(words, settings), {
+        label: "shop: --no-skip", base: "main", failOn: "medium", maxWait: 0, noSkip: false, afterFix: "--base=other", command: null,
+    });
+    const bare = reviewWords({ label: null, noSkip: true });
+    assert.deepEqual(bare, ["review", "--no-skip"]);
+    assert.deepEqual(parseReviewArgs(bare, settings), {
+        label: null, base: null, failOn: null, maxWait: 60, noSkip: true, afterFix: null, command: null,
+    });
+    // Never a command of its own: the words hold no "--", so the review command is the committed one.
+    assert.equal([...words, ...bare].includes("--"), false);
 });
 
 test("tasks: a failed command is completed with isError, and a lost job is failed", async () => {
