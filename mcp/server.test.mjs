@@ -747,11 +747,12 @@ test("queue_release: dryRun is a job of dotime-queue release --dry-run; queue_jo
     const server = startServer(box);
     const { id, started } = await releaseJob(server, box, { dryRun: true });
     assert.deepEqual(started.structuredContent, {
-        jobId: id, state: "starting", label: "shop: release", command: ["dotime-queue", "release", "--label=shop: release", "--dry-run"],
+        jobId: id, state: "starting", label: "shop: release", command: ["dotime-queue", "release", "--dry-run"],
         cwd: started.structuredContent.cwd, dryRun: true,
     });
     const request = requestOf(box, id);
-    assert.deepEqual([request.queueArgs, request.kind, request.dryRun], [["release", "--label=shop: release", "--dry-run"], "release", true]);
+    // No label given: the command makes its own default, so the words name none.
+    assert.deepEqual([request.queueArgs, request.kind, request.dryRun, request.label], [["release", "--dry-run"], "release", true, "shop: release"]);
     const done = await jobUntil(server, id);
     const info = done.structuredContent;
     assert.deepEqual([info.exitCode, info.outcome, info.ok], [0, "dry-run", true]);
@@ -806,10 +807,86 @@ test("queue_release: a waiting release leaves the line by its job id, and nothin
     assert.deepEqual([left.structuredContent.cancelled, left.structuredContent.jobId, left.structuredContent.was], [true, id, "waiting in line"]);
     const info = (await jobUntil(server, id)).structuredContent;
     assert.deepEqual([info.exitCode, info.outcome, info.ok], [5, "refused", false]);
-    assert.match(info.tail, /nothing was deployed/);
+    assert.match(info.tail, /^dotime-queue: release: refused: exit 5; the release job ended with exit 8 before its first step; nothing was deployed$/m);
     assert.equal(liveCommit(box), null);
+    // Nothing is stranded: the line is empty, no cancel request is left, and the release claim is let go of.
+    assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);
+    assert.deepEqual(cancelFiles(box), []);
+    assert.deepEqual(readdirSync(join(box.home, "release-locks")), []);
     await server.call("queue_cancel", { jobId: holder });
     await jobUntil(server, holder);
+    await server.close();
+});
+
+test("queue_release: a repository without dotime.release.json ends exit 2, bad-config, and its task is an error", async () => {
+    const box = releaseSandbox();
+    git(box.repo, "rm", "-q", "dotime.release.json");
+    git(box.repo, "commit", "-q", "-m", "no release config");
+    const server = startServer(box);
+    const { id, started } = await releaseJob(server, box, {}, TASKS_META);
+    assert.equal(started.resultType, "task", JSON.stringify(started));
+    const done = await taskUntil(server, id);
+    assert.deepEqual([done.status, done.result.isError, done.statusMessage], ["completed", true, "finished, exit 2, outcome bad-config"]);
+    const info = done.result.structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [2, "bad-config", false]);
+    assert.match(info.tail, /^dotime-queue: dotime\.release\.json: not found at the git top folder /m);
+    assert.equal(liveCommit(box), null);
+    await server.close();
+});
+
+test("queue_release: with no label, an odd folder name is left to the command's own default label, so a dry run works", async () => {
+    const box = releaseSandbox();
+    // A direction mark is refused in a given --label, but the command's own default label of a dry run takes it.
+    const odd = join(dirname(box.repo), "shop‎web");
+    git(box.repo, "clone", "-q", box.repo, odd);
+    const server = startServer(box);
+    const { id } = await releaseJob(server, { ...box, repo: odd }, { dryRun: true });
+    const request = requestOf(box, id);
+    assert.deepEqual([request.queueArgs, request.label], [["release", "--dry-run"], "shop‎web: release"]);
+    const info = (await jobUntil(server, id)).structuredContent;
+    assert.deepEqual([info.exitCode, info.outcome, info.ok], [0, "dry-run", true]);
+    await server.close();
+});
+
+/** A release job of this server whose runner and queue process are gone, as after a restart. more: fields of the
+ *  request, and exit: the exit file to write, for one that ended without a release exit code. */
+function goneReleaseJob(box, id, { exit = null, ...more } = {}) {
+    const gone = Number(spawnSync(NODE, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout);
+    const at = Date.now() - 60_000;
+    const words = ["release"];
+    const files = createJob(jobsFolder(box), id, {
+        v: 1, id, label: "shop: release", command: ["dotime-queue", ...words], cwd: box.repo, queueArgs: words, kind: "release", createdAt: at, ...more,
+    });
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: gone, runnerStartedAt: at, queuePid: gone, startedAt: at }));
+    if (exit) writeFileSync(files.exit, JSON.stringify({ ...exit, endedAt: Date.now() }));
+    return files;
+}
+
+test("queue_release: a lost release, or one that ended with no release exit code, says the deploy may have run", async () => {
+    const box = releaseSandbox();
+    const server = startServer(box);
+    const lost = "1a".repeat(12), killed = "2b".repeat(12);
+    // rerunIfLost is never given by queue_release; a request that holds it anyway is still never started again.
+    const lostFiles = goneReleaseJob(box, lost, { rerunIfLost: true });
+    goneReleaseJob(box, killed, { exit: { exit: null, signal: "SIGKILL" } });
+    const mayHaveRun = "the deploy may have run, and may still be running if only the runner died; check dotime-queue releases and "
+        + "the live state before releasing again";
+    const job = await server.call("queue_job", { jobId: lost });
+    assert.equal(job.structuredContent.state, "lost");
+    assert.ok(job.content[0].text.includes(`lost; the release was cut off: the machine restarted or the queue process died; ${mayHaveRun}`),
+        job.content[0].text);
+    for (const said of ["nothing ran to the end", "run it again", "started again"]) assert.equal(job.content[0].text.includes(said), false, said);
+    const task = (await server.request("tasks/get", { taskId: lost, _meta: MODERN_META })).result;
+    assert.equal(task.status, "failed");
+    assert.ok(task.error.message.includes(mayHaveRun), task.error.message);
+    const ended = await server.call("queue_job", { jobId: killed });
+    assert.deepEqual([ended.structuredContent.exitCode, ended.structuredContent.outcome, ended.structuredContent.ok], [null, null, false]);
+    assert.ok(ended.content[0].text.includes(`, exit none (signal SIGKILL), outcome unknown; ${mayHaveRun}`), ended.content[0].text);
+    // The calls that start lost jobs again, queue_run and tasks/get above among them, never start a release again.
+    const quick = await runJob(server, box, { label: "shop: lint", command: nodeCommand("") });
+    await jobUntil(server, quick);
+    assert.equal(existsSync(lostFiles.rerun), false, "the lost release is not started again");
+    assert.equal(jobFilesOf(box).filter((name) => name.endsWith(".json")).length, 3, "no new job besides the one queue_run started");
     await server.close();
 });
 
@@ -985,6 +1062,17 @@ test("rerunLost: a lost job with a pid file and no journal line, or a lost one, 
     assert.deepEqual(box.started, ids);
     assert.equal(JSON.parse(readFileSync(jobFiles(box.dir, ids[0]).request, "utf8")).rerunOf, box.id);
     assert.deepEqual(rerunLost(box.ctx, box.now), [], "never twice");
+});
+
+test("rerunLost: a lost release job is never started again, even when its request asks for it", () => {
+    const box = lostJob();
+    const files = jobFiles(box.dir, box.id);
+    const request = JSON.parse(readFileSync(files.request, "utf8"));
+    writeFileSync(files.request, JSON.stringify({ ...request, kind: "release", command: ["dotime-queue", "release"] }));
+    writeFileSync(box.files.journal, box.row("lost"));
+    assert.deepEqual(rerunLost(box.ctx, box.now), []);
+    assert.deepEqual(box.started, []);
+    assert.equal(existsSync(files.rerun), false);
 });
 
 test("rerunLost: a job without a pid file is never started again, as its first copy may still run", () => {
