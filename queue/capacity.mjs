@@ -5,12 +5,14 @@
 // A plan has the base slots, which are always there, and a maximum. Slots beyond the base, up to the maximum, are
 // extra slots: one is given only while the live CPU reading shows room and no job has just started. Where the
 // maximum comes from, in this order:
-//   - maxSlots set by the user: that number; a maxSlots the settings ignored gives no extra slots;
+//   - maxSlots set by the user: that number; a maxSlots the settings ignored, or one below the base, gives no extra
+//     slots;
 //   - slots set by the user and maxSlots not: exactly slots, so no extra slots;
 //   - neither: half the cores, at least 2, and never below slots. With 5 cores or fewer that is 2, so no extra slots.
 // The CPU budget is the smaller of the cores and the CPU limit of the control group, when one is known. While it is
 // under 2 CPUs and the user did not set slots, the base is 1 instead of slots, and nothing but a maxSlots the user set
-// raises the maximum above it.
+// raises the maximum above it. baseSlots() is the one place that decides the base: the plan takes it from there, and
+// so do the settings when they judge whether a maxSlots is below it.
 
 /** The fewest slots the automatic maximum gives, the default of slots. */
 export const AUTO_FLOOR = 2;
@@ -31,6 +33,15 @@ export function cpuBudget(cores, cpuLimit = null) {
     return known.length ? Math.min(...known) : null;
 }
 
+/** True when the budget lowers the default: the user did not set slots, and the budget is known and under 2 CPUs. */
+const lowered = (slotsSet, budget) => !slotsSet && budget !== null && budget < SMALL_BUDGET_CPUS;
+
+/** The base slots: 1 while the user did not set slots (slotsSet) and the CPU budget of cores and cpuLimit is known and
+ *  under SMALL_BUDGET_CPUS, else slots. */
+export function baseSlots({ slots, slotsSet = false, cores, cpuLimit = null }) {
+    return lowered(slotsSet, cpuBudget(cores, cpuLimit)) ? 1 : slots;
+}
+
 const budgetText = (cpus) => {
     const n = Number(cpus.toFixed(2));
     return `the CPU budget is ${n} CPU${n === 1 ? "" : "s"}, under ${SMALL_BUDGET_CPUS}; set slots in config.json for more`;
@@ -45,8 +56,8 @@ const budgetText = (cpus) => {
  *  a few words on it for `status`, and cpuPct and settleSec the extra-slot rules, for extraSlotVerdict(). */
 export function capacityPlan({ settings, userSet = {}, cores, cpuLimit = null }) {
     const budget = cpuBudget(cores, cpuLimit);
-    const small = !userSet.slots && budget !== null && budget < SMALL_BUDGET_CPUS;
-    const base = small ? 1 : settings.slots;
+    const small = lowered(userSet.slots, budget);
+    const base = baseSlots({ slots: settings.slots, slotsSet: userSet.slots, cores, cpuLimit });
     const rules = { cores, cpuPct: settings.extraSlotCpuPct, settleSec: settings.extraSlotSettleSec };
     const plan = (max, source, reason) => ({ base, max, source, reason, ...rules });
     const extra = (max, why) => `up to ${max} while the CPU has room (${why})`;
@@ -57,6 +68,8 @@ export function capacityPlan({ settings, userSet = {}, cores, cpuLimit = null })
         return plan(max, "maxSlots", max > base ? extra(max, "maxSlots set in settings") : `${max}, set in settings`);
     }
     if (userSet.slots) return plan(base, "slots", `${base}, set in settings`);
+    // A maxSlots the user set that is below the base, as one read for a smaller computer is: never the automatic number.
+    if (userSet.maxSlots) return plan(base, "maxSlots", kept());
     if (small) return plan(base, "cores", `${base}, ${budgetText(budget)}`);
     const known = Number.isInteger(cores) && cores >= 1;
     const max = Math.max(base, autoMax(cores));
