@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cleanEnv, feedCpuReading, git, isolateProcess, makeRepo, tempDir, track } from "./testkit.mjs";
 
@@ -18,10 +18,10 @@ const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
 const LINES = "one\ntwo\nthree\nfour\nfive\n";
 
-function sandbox({ config = {}, files = { "notes.txt": LINES }, env = {} } = {}) {
+function sandbox({ config = {}, files = { "notes.txt": LINES }, env = {}, folder = "shop-api" } = {}) {
     const home = tempDir("iso-home");
     writeFileSync(join(home, "config.json"), JSON.stringify({ pollMs: 60, ...config, health: WIDE_OPEN, limits: { killGraceMs: 250 } }));
-    const repo = makeRepo(join(tempDir("iso-repo"), "shop-api"), files);
+    const repo = makeRepo(join(tempDir("iso-repo"), folder), files);
     return { home, repo, env: cleanEnv(home, env) };
 }
 function start(box, args, { cwd = box.repo, env = box.env } = {}) {
@@ -221,6 +221,22 @@ test("run --isolate: without a git name and e-mail the changes stay uncommitted,
         + `git -C ${top} config user.email "<e-mail>"; 2. commit the change in ${iso.worktree} on branch ${iso.branch}; `
         + `3. dotime-queue integrate ${iso.id} -- <check>\n`);
     assert.equal(status(iso.worktree), " M notes.txt\n");
+});
+
+test("run --isolate: the printed git commands work when pasted, also for a folder with a space and a single quote", async () => {
+    const box = sandbox({ folder: "shop api's" });
+    const env = Object.fromEntries(Object.entries(box.env).filter(([name]) => !/^GIT_(AUTHOR|COMMITTER)_/.test(name) && name !== "EMAIL"));
+    const ran = await start(box, ["run", "--isolate", "--label", "shop-api: edit", "--", ...editLine(1, "x")], { env });
+    assert.equal(ran.code, 0);
+    const top = realpathSync(box.repo);
+    const steps = /: 1\. (git -C .+ config user\.name) "<name>" and (git -C .+ config user\.email) "<e-mail>"; 2\. /.exec(ran.stderr);
+    assert.ok(steps, ran.stderr);
+    // Each command is pasted into a POSIX shell with a value in place of its placeholder, and git then holds the value.
+    for (const [command, key, value] of [[steps[1], "user.name", "build bot"], [steps[2], "user.email", "bot@example.com"]]) {
+        const pasted = spawnSync("sh", ["-c", `${command} "${value}"`], { env, encoding: "utf8" });
+        assert.deepEqual([pasted.status, pasted.stderr], [0, ""], command);
+        assert.equal(git(top, "config", "--local", key), `${value}\n`);
+    }
 });
 
 test("makeWorktree: a branch, folder or state file that is already there makes it pick a new id", () => {
