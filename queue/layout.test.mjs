@@ -85,11 +85,25 @@ test("layout: no line of prose in the README is longer than 120 characters; tabl
     assert.deepEqual(long, []);
 });
 
+/** The text under the "## Unreleased" heading of a CHANGELOG, up to the next "## " heading. A CHANGELOG without that
+ *  heading throws, so the check of its lines never passes on nothing. */
+function unreleasedOf(text) {
+    const unreleased = text.split(/^## /m).find((part) => part.startsWith("Unreleased\n"));
+    if (unreleased === undefined) throw new Error("CHANGELOG.md has no \"## Unreleased\" heading; add it above the released versions");
+    return unreleased;
+}
+
 test("layout: no line of prose under Unreleased in the CHANGELOG is longer than 120 characters", () => {
-    const text = readFileSync(join(HERE, "..", "CHANGELOG.md"), "utf8");
-    const unreleased = text.split(/^## /m).find((part) => part.startsWith("Unreleased\n")) ?? "";
+    const unreleased = unreleasedOf(readFileSync(join(HERE, "..", "CHANGELOG.md"), "utf8"));
     const long = unreleased.split("\n").filter((line) => !line.startsWith("|") && line.length > 120).map((line) => line.length);
     assert.deepEqual(long, []);
+});
+
+test("layout: a CHANGELOG without an Unreleased heading fails the CHANGELOG check with a message that says so", () => {
+    assert.throws(() => unreleasedOf("# Changelog\n\n## 1.2.0\n\n- A line.\n"), {
+        message: "CHANGELOG.md has no \"## Unreleased\" heading; add it above the released versions",
+    });
+    assert.equal(unreleasedOf("# Changelog\n\n## Unreleased\n\n- New.\n\n## 1.2.0\n\n- Old.\n"), "Unreleased\n\n- New.\n\n");
 });
 
 test("layout: no file has two blank lines in a row", () => {
