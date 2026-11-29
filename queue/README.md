@@ -422,8 +422,8 @@ already ended: its run process is gone and pid 4120 belongs to another process n
 exits 0, and the entry is freed once what the job left in its process group has ended. An entry that keeps no start
 time is refused with exit 2.
 
-Each `cancel` also removes the requests in `cancel/` that are named for a pid no process has any more, without
-reading them. A request named for a live pid stays: a `run` removes its own request when it ends.
+A `cancel` that signals a run also removes the requests in `cancel/` that are named for a pid no process has any
+more, without reading them. A request named for a live pid stays: a `run` removes its own request when it ends.
 
 - A `run` of an older release of the queue that shares the state folder does not read the request: it takes the TERM
   as a plain stop, so the journal says `left` or `stopped`, and `cancel` may exit 1 after `limits.killGraceMs` plus
@@ -2008,7 +2008,7 @@ modes, and only the private state folder around them keeps other users out.
 | `places/` | One small file per place a running nested run holds under its parent job, named after that job's marker and start time and the place number. Claimed and freed the same way as a slot, and the file of a run that died goes the same way as one in `slots/`. |
 | `slots/`, `line/` | One small file per running and per waiting job. The files of ended processes are removed by a `run` that waits in line and by the reaper (not with `--dry`); `status` leaves them, except the slot of a [cut-off run](#cut-off-runs), which any of them journals as `lost` and removes. |
 | `journal.jsonl` | One line per job. |
-| `cancel/` | One small file per job that [`cancel`](#cancel) asked to stop, `<pid>.json`, naming the `run` process by its pid and start, so a later process given the same pid never takes it for its own. Removed by that run when it ends and by `cancel` once the run has ended; `cancel` also removes the files of processes that are gone. |
+| `cancel/` | One small file per job that [`cancel`](#cancel) asked to stop, `<pid>.json`, naming the `run` process by its pid and start, so a later process given the same pid never takes it for its own. Removed by that run when it ends, and by `cancel` once the run has ended or when it gives up with exit 1; a `cancel` that signals a run also removes, unread, the files named for a pid that no longer runs. |
 | `lost/` | A slot file of a [cut-off run](#cut-off-runs) for the moment between its claim and its `lost` line, `<pid>-<slot>-<finder pid>-<random>.claim`. A claim older than a minute was left by a finder that died, and the next one finishes it. While what a cut-off run left in its group is stopped, a `.group` note under the run's claim name keeps when TERM and KILL were sent. |
 | `notices/` | Long-run and idle-slot notices, one file each. |
 | `review/` | Per [`review`](#review) that runs now, two folders with mode 700, named for the pid of its `review` process: `verdict-<pid>-<random>`, where the review command writes its verdict file, and `summary-<pid>-<random>`, which the review job makes only once the command has ended, for the counts of the journal line. Both are removed when the review ends; what a killed `review` process left is removed by the next review once that pid is gone. |
