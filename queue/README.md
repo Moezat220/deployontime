@@ -826,9 +826,11 @@ journal. Exit 4 never counts toward that [repeated-failure stop](#repeated-failu
 
 The journal line gets `review`: `{ "verdict": "fail", "critical": 0, "high": 1, "medium": 0, "low": 0, "commit":
 "<full>", "base": "<full or null>", "failOn": "high", "reviewer": "example-reviewer" }`, with `reason` for exit 4 and
-the verdict `not-checked` then. Its `verdict` follows the exit code of the line: `pass` only on exit 0 of a job that
-ran, `fail` on exit 1, `not-checked` on any other end. Where the review command's own word differs, as for a verdict
-`pass` with a finding at or above `--fail-on`, which is `fail` on exit 1, that word is kept as `commandVerdict`. It
+the verdict `not-checked` then. Its `verdict` is `pass` only on exit 0 of a job that ran: on any other line a `pass`
+is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end, and the `pass` is
+kept as `commandVerdict`. So a verdict `pass` with a finding at or above `--fail-on`, which is exit 1, says `fail`
+with the command's own word as `commandVerdict`. A `fail` or `not-checked` is kept as it is: a job that was stopped
+after its review said `fail` keeps `fail` on a line that is not exit 1. It
 keeps counts only, never the text of a finding. On a pass and on a fail its
 `commit` is the `head` of the line; a line where the two differ is always `not-checked`. Exit 1 has the
 [failure reason](#failure-reasons) class `review`, exit 4 the class `not-checked`.
@@ -853,14 +855,19 @@ keeps `--fail-on` as it is. `queue_job` reports the job: the exit code, the outc
 `bad-input` (2), `timed-out` (124) or `could-not-start` (127); the journal's own word for a job that did not run to
 its end, such as `stopped` for one a signal ended, whatever exit code `review` gave for it, and `lost` for one whose
 queue process died; and `null` for any other end; `ok`, which is true only
-for `passed`; and the `review` of the journal line as fields. The verdict in it follows the exit code, so a verdict
-`pass` with a finding at or above `failOn` says `fail`, has the outcome `findings`, and keeps the command's `pass` as
-`commandVerdict`. A review
+for `passed`; and the `review` of the journal line as fields. The verdict in it is `pass` only for exit 0 of a job
+that ran: the rule the journal line is written by is applied again when the line is read, so a line an earlier version
+wrote never shows a `pass` it did not have. A verdict `pass` with a finding at or above `failOn` says `fail`, has the
+outcome `findings`, and keeps the command's `pass` as `commandVerdict`. A review
 skipped on its pass stamp has `skipped: true` and `stamp`, and no `review`. A pass or findings counts there only with
 the journal line of the job's own queue process. The tool keeps the commit on HEAD when it is called, which `failOn` is
-checked against: a job whose journal line ran on, or whose review names, another commit, because HEAD moved in
-between, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false. A job that waited in line while
-HEAD moved is not checked anyway (exit 4): the review job compares HEAD with the commit `review` read. The finding
+checked against: a job whose journal line ran on, or whose review names, another commit, because HEAD moved before
+the review job started, gets `headMoved` (`from`, `to`), a text that says HEAD moved, and `ok` false. A job that
+waited in line while HEAD moved is not checked anyway (exit 4): the review job compares HEAD with the commit `review`
+read. When HEAD moves while the review command runs, the review is not checked (exit 4), never a pass, with the reason
+in `review`, and there is no `headMoved`: the job started on the commit the tool was called on, and its review names
+that commit. When HEAD moves after the job has ended, the result of `queue_job` stays that of the commit in `review`;
+`queue_passed` answers for the commit on HEAD now. The finding
 lines in its output are untrusted text written by the review command. A lost review job says what a lost check says
 and is never started again, whatever its stored request holds: it changed nothing live, so call the tool again.
 

@@ -8,7 +8,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 - **The MCP tool `queue_review`** keeps the commit on HEAD it was called on, which `failOn` is checked against.
   `queue_job` then gives `headMoved` (`from`, `to`), says that HEAD moved, and gives `ok` false when the job ran on,
   or reviewed, another commit: one that waited in line while HEAD moved (not checked, exit 4), or one that started
-  after HEAD moved, which `review` itself cannot tell.
+  after HEAD moved, which `review` itself cannot tell. A review whose command was running when HEAD moved is not
+  checked (exit 4), as before, and has no `headMoved`; HEAD that moves after the job has ended changes nothing in
+  `queue_job`.
 - **The MCP tool `queue_job`** gives a review job that did not run to its end the word its journal line has, such
   as `stopped` for one a signal ended and `lost` for one whose queue process died, where it gave `not-checked` or
   `null` by the exit code; `ok` stays false.
@@ -19,10 +21,11 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   a test or lint run. Run `dotime-queue setup --write` again to put the new sentence into a project's agent files.
 - **`dotime-queue review`** also removes the private folders an earlier version left in the state folder's
   `review/` without a pid in their names (`verdict-<random>`, `summary-<random>`), once they are more than a day old.
-- **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0: the `verdict` of the
-  line's `review` follows its exit code, `fail` on exit 1 and `not-checked` on any other end. A verdict `pass` with a
-  finding at or above `--fail-on` is now `fail` there, and the command's own word is kept as `commandVerdict` where it
-  differs. The MCP tool `queue_job` gives `commandVerdict` too and names it in its text.
+- **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0 of a job that ran: such a
+  `pass` is written as `fail` when the job ran and ended with exit 1, and as `not-checked` for any other end, with the
+  `pass` kept as `commandVerdict`. So a verdict `pass` with a finding at or above `--fail-on` is now `fail` there. A
+  verdict `fail` or `not-checked` is kept as it is. The MCP tool `queue_job` gives `commandVerdict` too, names it in
+  its text, and reads a line written before this change by the same rule, so it never shows `pass` for such a line.
 - **`dotime-queue setup`** (not with `--mcp`) reads the health gate once and, only when it is shut now, says why,
   that jobs wait until it opens, and the hint a waiting `run` prints: which limit to lower in which `config.json`.
   It still never writes the state folder, and a reading that fails prints nothing. It reads `config.json` for the
