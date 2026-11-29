@@ -7,10 +7,15 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 - **The MCP tool `queue_review`** starts `dotime-queue review` in a folder as a job, with `base`, `failOn`, `label`,
   `maxWait`, `noSkip` and `afterFix` and no way to pass a command: the review command is `review.command` of the
-  committed `dotime.release.json`. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`,
-  `refused`, `gave-up`, `left`, `cancelled` or `bad-input`) and the verdict and counts as `review`, and `queue_passed`
-  with `match` set to `review` says whether the commit's review passed, when the `kind` it now gives for the stamp's
-  job is `review`.
+  committed `dotime.release.json`, and a `failOn` weaker than the committed `review.failOn` (`high` when the file gives
+  none) is refused. `queue_job` gives its exit code, its outcome (`passed`, `findings`, `not-checked`, `refused`,
+  `gave-up`, `left`, `cancelled`, `bad-input`, `timed-out` or `could-not-start`) and the verdict and counts as
+  `review`. A lost review job is never started again.
+- **The MCP tool `queue_passed`** names the `kind` of a stamp's job and takes `kind` as an input that keeps only the
+  runs of that kind. With `match` `review` and `kind` `review` it finds the stamp of a review that passed, which a
+  later plain run labelled review can neither hide nor stand in for, and gives as `review` the `failOn`, `base` and
+  `commit` of that review and its counts: a review passed with these settings, which is not the whole tree at the
+  committed level when the base is narrow.
 
 ## 0.5.0
 

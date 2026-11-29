@@ -427,17 +427,16 @@ time is refused with exit 2.
 The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or by
 the `jobId` of a job that `queue_run`, `queue_security`, `queue_review` or `queue_release` started, and stops only this
 user's queue jobs. Its result has the line `cancel` prints, with `cancelled`, `pid`, `label`, `was` and `freed` as
-fields, once the
-run has ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not be stopped one
-that starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files,
-and the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
-run has not started yet is refused, and can be cancelled again a moment later. A refusal of `queue_cancel` points to
-`queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`; a job of
-`queue_release` ends with the exit code of its release instead. One still waiting ends 5, `refused`, with nothing
-deployed. A running one is stopped as at its run limit, TERM to the whole tree and KILL after `limits.killGraceMs`, so
-a deploy is cut off and a rollback that needs longer than the grace is killed too (exit 7). `tasks/cancel` is a plain
-TERM instead: the deploy is stopped and the rollback runs, so it ends 6 or 7. Cancel a release only while it waits,
-unless stopping a deploy halfway is what you want.
+fields, once the run has ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not
+be stopped one that starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the
+job's own files, and the pid it once had is never signalled, nor is a later process that holds that pid now with another
+start. One whose run has not started yet is refused, and can be cancelled again a moment later. A refusal of
+`queue_cancel` points to `queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and
+outcome `cancelled`; a job of `queue_release` ends with the exit code of its release instead. One still waiting ends 5,
+`refused`, with nothing deployed. A running one is stopped as at its run limit, TERM to the whole tree and KILL after
+`limits.killGraceMs`, so a deploy is cut off and a rollback that needs longer than the grace is killed too (exit 7).
+`tasks/cancel` is a plain TERM instead: the deploy is stopped and the rollback runs, so it ends 6 or 7. Cancel a release
+only while it waits, unless stopping a deploy halfway is what you want.
 
 ### `passed`
 
@@ -811,17 +810,29 @@ formed and for this commit, and that a failing verdict stops a release; it does 
 It is no boundary against an agent that can change the review command, write the verdict file itself, or edit
 `dotime.release.json`.
 
-The MCP tool `queue_review` (see "Use with an MCP client" in the README) starts this same command in a folder, with
-`base`, `failOn`, `label`, `maxWait`, `noSkip` and `afterFix`, and with no command of its own: it never passes words
-after `--`, so the review command is always `review.command` of the committed `dotime.release.json`. `queue_job`
-reports the job: the exit code, the outcome word `passed` (0), `findings` (1), `not-checked` (4), `refused` (3, and
-its text names `afterFix`), `gave-up` (75), `left` (130), `cancelled` (8) or `bad-input` (2), `ok`, which is true only
-for `passed`, the `review` of the journal line as fields, and `skipped: true` for a review skipped on its pass stamp.
-A pass or findings counts there only with the journal line of the job's own queue process. The finding lines in its
-output are untrusted text written by the review command. A lost review job says what a lost check says and is not
-started again by itself: it changed nothing live, so call the tool again. `queue_passed` with `match` set to `review`
-answers whether the commit is reviewed, by the rules of [`passed`](#passed) above: only a review that passed stamps,
-and its result names the `kind` of the stamp's job, which is `review` for this command's job alone.
+The MCP tool `queue_review` (on main, for the next release; see "Use with an MCP client" in the README) starts this
+same command in a folder, with `base`, `failOn`, `label`, `maxWait`, `noSkip` and `afterFix`, and with no command of
+its own: it never passes words after `--`, so the review command is always `review.command` of the committed
+`dotime.release.json`. That file is also its level: a `failOn` weaker than the committed `review.failOn`, `high` when
+the file gives none, is refused before anything starts, and the same or a stricter one is taken. The command line
+keeps `--fail-on` as it is. `queue_job` reports the job: the exit code, the outcome word `passed` (0), `findings` (1),
+`not-checked` (4), `refused` (3, and its text names `afterFix`), `gave-up` (75), `left` (130), `cancelled` (8),
+`bad-input` (2), `timed-out` (124) or `could-not-start` (127), and `null` for any other end; `ok`, which is true only
+for `passed`; and the `review` of the journal line as fields. The verdict in it is the review command's word and the
+outcome the queue's, so a verdict `pass` with a finding at or above `failOn` has the outcome `findings`. A review
+skipped on its pass stamp has `skipped: true` and `stamp`, and no `review`. A pass or findings counts there only with
+the journal line of the job's own queue process. The finding lines in its output are untrusted text written by the
+review command. A lost review job says what a lost check says and is never started again, whatever its stored request
+holds: it changed nothing live, so call the tool again.
+
+`queue_passed` answers whether the commit is reviewed, by the rules of [`passed`](#passed) above, when it is given
+`match` `review` and `kind` `review`. Its input `kind` keeps only the runs of that kind, and only a stamp whose `kind`
+is `review` is one of a review: the job of this command, from `queue_review` or from the command line, where the review
+command may also be given after `--`. Without `kind`, a later plain run whose label or command says review is found in
+its place. A stamp of kind `review` carries `review`, the `failOn`, `base` and `commit` of that review and its counts,
+and `command`, the review command that ran. It says that a review passed with these settings, not that the whole tree
+passed at the committed level: compare `base` with what you need reviewed, where `null` is the whole tree, and `failOn`
+with the level you need.
 
 ### `release`
 
@@ -1524,7 +1535,8 @@ Its line says `lost`; run it again. The [schedule tick](#scheduled-jobs) treats 
 off as free, and the MCP server can start a lost job again once when `queue_run` was given `rerunIfLost` (see "Use with
 an MCP client" in the README): at the next `queue_run`, `queue_security`, `queue_review`, `queue_release` or
 `tasks/get`, never at a read-only tool such as `queue_status` or `queue_job`. The re-run's words are built again from
-the stored label, command and options. Exit codes do not change.
+the stored label, command and options. A lost job of `queue_review` or `queue_release` is never started again. Exit
+codes do not change.
 
 ## Exit codes
 
