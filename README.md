@@ -174,10 +174,11 @@ second run updates that block and leaves the rest of each file alone.
 Start every test run, build and other heavy command through the queue:
 dotime-queue run --label "<project>: <task>" -- <command>
 A test or lint run that prints "skipped:" already passed on this exact commit and exits 0; add --no-skip in front
-of the -- only to run it again on purpose. Exit 75 means the job gave up waiting for a slot, 124 that it hit
-its run limit, 8 that dotime-queue cancel took the job out, 3 that the same check already failed twice on unchanged
-code. A code of 3, 8, 75 or 124 is the queue's only when it also prints a "dotime-queue: refused:", "cancelled:",
-"gave up:" or "timed out:" line on stderr; without that line it is the job's own code.
+of the -- only to run it again on purpose. A review that passed on a commit is skipped the same way. Exit 75 means
+the job gave up waiting for a slot, 124 that it hit its run limit, 8 that dotime-queue cancel took the job out, 3 that
+the same check already failed twice on unchanged code. A code of 3, 8, 75 or 124 is the queue's only when it also
+prints a "dotime-queue: refused:", "cancelled:", "gave up:" or "timed out:" line on stderr; without that line it is
+the job's own code.
 ```
 
 A coding agent that opens this repository finds what it needs in [AGENTS.md](AGENTS.md).

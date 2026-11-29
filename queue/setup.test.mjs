@@ -111,6 +111,14 @@ test("the block names exits 75, 124, 8 and 3, and what to do after exit 3", () =
     }
 });
 
+test("the block says a skipped test or lint run already passed, and that a review that passed is skipped the same way", () => {
+    const text = BLOCK_LINES.join(" ");
+    for (const part of ['prints "skipped:" already passed on this exact commit and exits 0', "--no-skip",
+        "A review that passed on a commit is skipped the same way"]) {
+        assert.equal(text.includes(part), true, part);
+    }
+});
+
 test("the block says the queue's stderr line, not the exit code alone, tells its 3, 8, 75 and 124 from the job's own", () => {
     const text = BLOCK_LINES.join(" ");
     const parts = ["3, 8, 75 or 124", '"dotime-queue: refused:"', '"cancelled:"', '"gave up:"', '"timed out:"'];

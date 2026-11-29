@@ -5,6 +5,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- The text `setup --write` puts in agent files says that a review that passed on a commit is skipped the same way as
+  a test or lint run. Run `dotime-queue setup --write` again to put the new sentence into a project's agent files.
 - **`dotime-queue review`** also removes the private folders an earlier version left in the state folder's
   `review/` without a pid in their names (`verdict-<random>`, `summary-<random>`), once they are more than a day old.
 - **`dotime-queue review`** never journals the verdict `pass` on a line that is not exit 0: the `verdict` of the
