@@ -341,7 +341,9 @@ a [cut-off run](#cut-off-runs): it journals it as `lost` and frees its slot.
 The first line ends with how many slots this computer has and why: `2, this computer has 4 cores` on a computer with 5
 cores or fewer, `up to 8 while the CPU has room (half of 16 cores)` on a larger one, and `3, set in settings` or
 `up to 6 while the CPU has room (maxSlots set in settings)` when the settings file sets the number; see
-[Extra slots](#extra-slots). For example `slots: 1 of 2 taken, 0 waiting; 2, this computer has 4 cores`.
+[Extra slots](#extra-slots). For example `slots: 1 of 2 taken, 0 waiting; 2, this computer has 4 cores`. On a
+computer with a CPU budget under 2 CPUs and no `slots` set, the default is 1 and the line says why and how to change
+it: `slots: 0 of 1 taken, 0 waiting; 1, the CPU budget is 1.5 CPUs, under 2; set slots in config.json for more`.
 
 While jobs hold [extra slots](#extra-slots), the first line counts the base and extra slots apart, for example
 `slots: 3 taken (2 of 2 base, 1 extra), 1 waiting; up to 8 while the CPU has room (half of 16 cores)`, or
@@ -1683,9 +1685,14 @@ The most slots comes from one of three places, in this order:
 - Neither set: half the cores, at least 2. A computer with 5 cores or fewer therefore has exactly the 2 default slots
   and no extra slots, and runs as if extra slots did not exist: no live CPU reading for them, no other messages.
 
-What counts is whether the file sets the key, not whether the value equals the default. Inside a container whose CPU
-share is limited, the core count and the CPU reading may describe the host, so set `slots` (and `maxSlots`) yourself
-there.
+What counts is whether the file sets the key, not whether the value equals the default. The CPU budget is the smaller
+of the cores Node reports and, on Linux, the CPU limit of the control group when one is set: `/sys/fs/cgroup/cpu.max`
+for cgroup version 2 (`150000 100000` is 1.5 CPUs, `max 100000` no limit), else `cpu.cfs_quota_us` divided by
+`cpu.cfs_period_us` under `/sys/fs/cgroup/cpu/` for version 1 (a quota of -1 is no limit). A file that is missing,
+cannot be read or does not hold a limit counts as no limit. While the budget is under 2 CPUs and `slots` is not set,
+the default is 1 slot, and only a `maxSlots` set in the file gives more; a `slots` set in the file is never lowered.
+Inside a container whose CPU share is limited some other way, the core count and the CPU reading may describe the
+host, so set `slots` (and `maxSlots`) yourself there.
 `status` names the source at the end of its first line, and `queue_status` of the
 [MCP server](../README.md#use-with-an-mcp-client) gives it as `base` (the base slots), `max` (the most slots) and
 `source` (`maxSlots`, `slots` or `cores`). The rules live in `capacity.mjs`, which is handed only numbers, so the
@@ -1923,8 +1930,8 @@ default. Only a missing file is silent.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `slots` | 2 | Jobs that may run at once: the base slots, always there. Set in this file without `maxSlots`, it is the exact number: no extra slots. At least 1; a fraction is rounded down. |
-| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either, and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. A value that does not fit gives exactly `slots`, with a warning. |
+| `slots` | 2, or 1 with a CPU budget under 2 CPUs | Jobs that may run at once: the base slots, always there. Not set, it is 1 when the CPU budget (the cores, or on Linux the CPU limit of the control group when it is smaller; see [Extra slots](#extra-slots)) is under 2 CPUs, else 2. Set in this file without `maxSlots`, it is the exact number: no extra slots, and never lowered. At least 1; a fraction is rounded down. |
+| `maxSlots` | not set | The most jobs that may run at once, [extra slots](#extra-slots) included. Not set, it is half the cores, at least 2, while `slots` is not set either (1 with a CPU budget under 2 CPUs), and exactly `slots` when it is. The same number as `slots` turns extra slots off. A whole number, at least `slots`. A value that does not fit gives exactly `slots`, with a warning. |
 | `extraSlotCpuPct` | 60 | An extra slot is given only while the live CPU reading is below this percent busy. From 1 to 100. |
 | `extraSlotSettleSec` | 5 | An extra slot is given only when no job has started in this many seconds. |
 | `nestedPerJob` | 2 | Nested runs that one job may run at once; a further one waits for a place under that job. A whole number, at least 1. See nested runs under [`run`](#run). |
@@ -2150,11 +2157,11 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `schedule-check.mjs` | The report on scheduled jobs in `~/Library/LaunchAgents`, macOS only. | entry point | Reads job files, appends to `schedule-check.jsonl`. |
 | `setup.mjs` | The queue instruction block and where `setup` puts it in a project's agent files; the MCP settings it prints. | library | Reads and, with `--write`, writes `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the project folder. |
 | `args.mjs` | The flags each command accepts, their values, the label and kind checks, and the usage text. | library | None. |
-| `settings.mjs` | Defaults, `config.json`, which slot settings the user set, and the file names in the state folder. | library | Reads `config.json` and the `DOTIME_` variables, when an entry point asks; reads the core count for the capacity plan. |
+| `settings.mjs` | Defaults, `config.json`, which slot settings the user set, and the file names in the state folder. | library | Reads `config.json` and the `DOTIME_` variables, when an entry point asks; reads the core count and the CPU limit of the control group for the capacity plan. |
 | `slots.mjs` | Slot, waiting-line, nested-run and place files: snapshot, join, take, release, update. | library | Reads and writes `slots/`, `line/`, `nested/` and `places/`; runs `ps` for process ages. |
 | `lost.mjs` | Cut-off runs: the claim of a dead holder's slot and its one `lost` journal line, and the marker of an MCP re-run. | library | Moves slot files to `lost/` and removes them; appends to the journal. |
 | `nested.mjs` | Nested runs: the marker a job is given, the check that a marker is genuine, and the key of a parent's places. | library | Runs `ps` when no listing is given. |
-| `capacity.mjs` | How many slots a computer has, from its core count and the settings the user set, and whether one more job may take an extra slot. Pure: it is handed numbers, so it holds for any computer. | library | None. |
+| `capacity.mjs` | How many slots a computer has, from its core count, its CPU limit and the settings the user set, and whether one more job may take an extra slot. Pure: it is handed numbers, so it holds for any computer. | library | None. |
 | `gate.mjs` | Who may take a free slot, what keeps a job out, when a waiting job gives up; asks `capacity.mjs` about extra slots. | library | None. |
 | `health.mjs` | The health gate: judges a reading, takes one, shares it for up to `pollMs` and at most 5 s. | library | Runs the health probes; reads and writes `health.json` and removes its abandoned temporary files. |
 | `limits.mjs` | Run limits from the journal history. | library | None. |
@@ -2174,10 +2181,10 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `git.mjs` | The queue's git calls, read-only and with time limits; whether a tree is clean, skip-worktree and assume-unchanged marks included; the repository's top folder for `setup`, the common git folder that names a repository for `release`, and whether a file is tracked. | library | Runs `git`. |
 | `project.mjs` | The project of a job: label prefix, repository name or folder name. | library | Runs `git` through `git.mjs`. |
 | `probes.mjs` | Readings from the operating system, one function each, with a macOS and a Linux branch where they differ; finds a system tool on the absolute PATH entries. | library | Runs `ps`, on macOS also `memory_pressure`, `sysctl`, `pmset`, `osascript`, `launchctl`, `plutil`, on Linux `notify-send`; reads `/proc/meminfo` and the disk through `statfs`. |
-| `linux.mjs` | Readings Linux keeps in `/proc` and `/sys`, with their parsers. | library | Reads `/proc/meminfo`, `/proc/<pid>/stat` and `/sys/class/power_supply`. |
+| `linux.mjs` | Readings Linux keeps in `/proc` and `/sys`, with their parsers. | library | Reads `/proc/meminfo`, `/proc/<pid>/stat`, `/sys/class/power_supply` and the CPU limit files under `/sys/fs/cgroup`. |
 | `ps.mjs` | Parsers for `ps` output. | library | None. |
 | `proctree.mjs` | Process trees: descendants, ancestors, a job's pids and CPU; group signals and stops, also of what a job left in its group. | library | Sends signals; runs `ps` when no listing is given. |
-| `files.mjs` | JSON read with warnings (regular files only), the read of a file another program wrote for the queue (a regular file of this user, no link followed, with a size cap), atomic JSON write, removal of abandoned temporary files, append with folder (to a regular file that is not a link, ending a cut-off last line first). | library | Reads, writes and removes the files it is handed. |
+| `files.mjs` | JSON read with warnings (regular files only), the read of a file another program wrote for the queue (a regular file of this user, or of any user when asked, no link followed, with a size cap), atomic JSON write, removal of abandoned temporary files, append with folder (to a regular file that is not a link, ending a cut-off last line first). | library | Reads, writes and removes the files it is handed. |
 | `timer.mjs` | Timers that can be cancelled, also ones longer than one Node timer can hold, and a sleep that can be ended early. | library | Sets and clears timers. |
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |
 | `stats.mjs` | The percentile that limits and `history` share. | library | None. |

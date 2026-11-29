@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { capacityPlan } from "./capacity.mjs";
 import { readJson } from "./files.mjs";
+import { cgroupCpuLimit } from "./linux.mjs";
 import { MAX_TIMER_MS } from "./timer.mjs";
 
 export const DEFAULTS = Object.freeze({
@@ -162,9 +163,10 @@ function overlay(defaults, given, prefix, warn, accepted = new Set()) {
 
 /** The settings in force. A value that does not fit is replaced by its default, with one warning per process; a
  *  maxSlots that does not fit, also one below slots, is replaced by slots instead. The settings also carry userSet,
- *  { slots, maxSlots }: slots true when the settings file sets slots to a value that fits, maxSlots true when the
- *  file has maxSlots at all, so capacityOf() can tell a slot count the user chose from the default. It is not enumerable, so the
- *  settings still compare equal to DEFAULTS when the file sets nothing. */
+ *  { slots, maxSlots, maxSlotsIgnored }: slots true when the settings file sets slots to a value that fits, maxSlots
+ *  true when the file has maxSlots at all, and maxSlotsIgnored true when that maxSlots did not fit, so capacityOf()
+ *  can tell a slot count the user chose from the default. It is not enumerable, so the settings still compare equal
+ *  to DEFAULTS when the file sets nothing. */
 export function loadSettings(env = process.env, { configText, warn = warnOnce } = {}) {
     const problem = (kind, code) => warn(kind === "invalid"
         ? "config.json ignored: it is not valid JSON"
@@ -184,12 +186,18 @@ export function loadSettings(env = process.env, { configText, warn = warnOnce } 
     // A maxSlots in the file counts as set, also one that does not fit: that one is slots, so no extra slots.
     const maxGiven = Object.hasOwn(given, "maxSlots");
     if (maxGiven && !accepted.has("maxSlots")) settings.maxSlots = settings.slots;
-    const userSet = { slots: accepted.has("slots"), maxSlots: maxGiven };
+    const userSet = { slots: accepted.has("slots"), maxSlots: maxGiven, maxSlotsIgnored: maxGiven && !accepted.has("maxSlots") };
     Object.defineProperty(settings, "userSet", { value: userSet, enumerable: false });
     return settings;
 }
 
-/** The capacity plan for these settings on a computer with this many cores, as capacityPlan() makes it. Settings
- *  without userSet, such as ones built by hand, count as setting neither slots nor maxSlots. */
-export const capacityOf = (settings, cores = availableParallelism()) =>
-    capacityPlan({ settings, userSet: settings.userSet ?? {}, cores });
+/** The capacity plan for these settings, as capacityPlan() makes it. Settings without userSet, such as ones built by
+ *  hand, count as setting neither slots nor maxSlots. cores and cpuLimit: the core count and the CPU limit of the
+ *  control group of the computer the plan is for. Without cores the plan is for this computer: the cores Node
+ *  reports and, when cpuLimit is not given, the limit readLimit() reads (see cgroupCpuLimit). With cores and no
+ *  cpuLimit no limit is known. */
+export function capacityOf(settings, cores, cpuLimit, readLimit = cgroupCpuLimit) {
+    const here = cores === undefined;
+    const limit = cpuLimit !== undefined ? cpuLimit : here ? readLimit() : null;
+    return capacityPlan({ settings, userSet: settings.userSet ?? {}, cores: here ? availableParallelism() : cores, cpuLimit: limit });
+}

@@ -5,9 +5,12 @@
 // A plan has the base slots, which are always there, and a maximum. Slots beyond the base, up to the maximum, are
 // extra slots: one is given only while the live CPU reading shows room and no job has just started. Where the
 // maximum comes from, in this order:
-//   - maxSlots set by the user: that number;
+//   - maxSlots set by the user: that number; a maxSlots the settings ignored gives no extra slots;
 //   - slots set by the user and maxSlots not: exactly slots, so no extra slots;
 //   - neither: half the cores, at least 2, and never below slots. With 5 cores or fewer that is 2, so no extra slots.
+// The CPU budget is the smaller of the cores and the CPU limit of the control group, when one is known. While it is
+// under 2 CPUs and the user did not set slots, the base is 1 instead of slots, and nothing but a maxSlots the user set
+// raises the maximum above it.
 
 /** The fewest slots the automatic maximum gives, the default of slots. */
 export const AUTO_FLOOR = 2;
@@ -18,22 +21,43 @@ export const autoMax = (cores) => (Number.isInteger(cores) && cores >= 1 ? Math.
 
 const coresText = (cores) => `${cores} core${cores === 1 ? "" : "s"}`;
 
+/** Under this many CPUs of budget, the default is 1 slot. */
+export const SMALL_BUDGET_CPUS = 2;
+
+/** The CPU budget: the smaller of the cores and cpuLimit, each counted only when it is a number above 0; null when
+ *  neither is. */
+export function cpuBudget(cores, cpuLimit = null) {
+    const known = [cores, cpuLimit].filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0);
+    return known.length ? Math.min(...known) : null;
+}
+
+const budgetText = (cpus) => {
+    const n = Number(cpus.toFixed(2));
+    return `the CPU budget is ${n} CPU${n === 1 ? "" : "s"}, under ${SMALL_BUDGET_CPUS}; set slots in config.json for more`;
+};
+
 /** The capacity plan. settings: { slots, maxSlots, extraSlotCpuPct, extraSlotSettleSec }, as loadSettings() gives
- *  them; maxSlots counts only when userSet.maxSlots is true. userSet: { slots, maxSlots }, true for each one the
- *  user's settings file sets, as loadSettings() tells. cores: the core count of the computer the plan is for.
- *  Returns { base, max, source, reason, cores, cpuPct, settleSec }: base the base slots, max the most slots with
- *  extra ones, source "maxSlots", "slots" or "cores" for where max comes from, reason a few words on it for
- *  `status`, and cpuPct and settleSec the extra-slot rules, for extraSlotVerdict(). */
-export function capacityPlan({ settings, userSet = {}, cores }) {
-    const base = settings.slots;
+ *  them; maxSlots counts only when userSet.maxSlots is true. userSet: { slots, maxSlots, maxSlotsIgnored }, true for
+ *  each one the user's settings file sets, and maxSlotsIgnored true when its maxSlots did not fit, as loadSettings()
+ *  tells. cores: the core count of the computer the plan is for. cpuLimit: the CPU limit of its control group in
+ *  CPUs, or null when none is known. Returns { base, max, source, reason, cores, cpuPct, settleSec }: base the base
+ *  slots, max the most slots with extra ones, source "maxSlots", "slots" or "cores" for where max comes from, reason
+ *  a few words on it for `status`, and cpuPct and settleSec the extra-slot rules, for extraSlotVerdict(). */
+export function capacityPlan({ settings, userSet = {}, cores, cpuLimit = null }) {
+    const budget = cpuBudget(cores, cpuLimit);
+    const small = !userSet.slots && budget !== null && budget < SMALL_BUDGET_CPUS;
+    const base = small ? 1 : settings.slots;
     const rules = { cores, cpuPct: settings.extraSlotCpuPct, settleSec: settings.extraSlotSettleSec };
     const plan = (max, source, reason) => ({ base, max, source, reason, ...rules });
     const extra = (max, why) => `up to ${max} while the CPU has room (${why})`;
+    const kept = () => (small ? `${base}, ${budgetText(budget)}` : `${base}, set in settings`);
+    if (userSet.maxSlots && userSet.maxSlotsIgnored) return plan(base, "maxSlots", kept());
     if (userSet.maxSlots && Number.isInteger(settings.maxSlots) && settings.maxSlots >= base) {
         const max = settings.maxSlots;
         return plan(max, "maxSlots", max > base ? extra(max, "maxSlots set in settings") : `${max}, set in settings`);
     }
     if (userSet.slots) return plan(base, "slots", `${base}, set in settings`);
+    if (small) return plan(base, "cores", `${base}, ${budgetText(budget)}`);
     const known = Number.isInteger(cores) && cores >= 1;
     const max = Math.max(base, autoMax(cores));
     if (max > base) return plan(max, "cores", extra(max, `half of ${coresText(cores)}`));

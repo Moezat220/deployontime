@@ -16,6 +16,8 @@ isolateProcess("mcp");
 const { createServer, lineReader } = await import("./server.mjs");
 const { argumentProblems, callTool, lostFacts, queueArgs, rerunLost, rerunWords, TOOLS } = await import("./tools.mjs");
 const { paths } = await import("../queue/settings.mjs");
+const { cpuBudget } = await import("../queue/capacity.mjs");
+const { cgroupCpuLimit } = await import("../queue/linux.mjs");
 const { createJob, jobFiles, pruneJobs, tailLines } = await import("./jobs.mjs");
 const { alive } = await import("../queue/proctree.mjs");
 const { takeSlot } = await import("../queue/slots.mjs");
@@ -314,10 +316,15 @@ test("queue_status: the status lines, with the counts as fields", async () => {
 test("queue_status: base, max and source follow the settings file, and the cores when it sets neither", async () => {
     const cores = availableParallelism();
     const auto = Math.max(2, Math.floor(cores / 2));
+    // On a computer with a CPU budget under 2 the default is 1 slot; the server reads the same budget.
+    const budget = cpuBudget(cores, cgroupCpuLimit());
+    const cpus = Number(budget.toFixed(2));
+    const small = [{ base: 1, max: 1, source: "cores" }, `1, the CPU budget is ${cpus} CPU${cpus === 1 ? "" : "s"}, under 2; set slots in config.json for more`];
+    const usual = [{ base: 2, max: auto, source: "cores" },
+        auto > 2 ? `up to ${auto} while the CPU has room (half of ${cores} cores)` : `2, this computer has ${cores} core${cores === 1 ? "" : "s"}`];
     const cases = [
         [{ slots: 3, maxSlots: 6 }, { base: 3, max: 6, source: "maxSlots" }, "up to 6 while the CPU has room (maxSlots set in settings)"],
-        [{}, { base: 2, max: auto, source: "cores" },
-            auto > 2 ? `up to ${auto} while the CPU has room (half of ${cores} cores)` : `2, this computer has ${cores} core${cores === 1 ? "" : "s"}`],
+        [{}, ...(budget < 2 ? small : usual)],
     ];
     for (const [config, fields, reason] of cases) {
         const box = sandbox(config);

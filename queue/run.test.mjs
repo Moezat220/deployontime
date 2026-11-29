@@ -42,16 +42,16 @@ const count = (lines, part) => lines.filter((line) => line.includes(part)).lengt
 
 /** A state folder and a work folder, with the settings the e2e tests use: short polls and a short kill grace. The
  *  capacity plan counts slots as set by the user, and maxSlots when config gives it, so extra slots are off unless
- *  config sets maxSlots and the tests of the base slots do not depend on the cores. plan: { userSet, cores } for
- *  another plan. */
+ *  config sets maxSlots and the tests of the base slots do not depend on the cores. plan: { userSet, cores, cpuLimit }
+ *  for another plan. */
 function sandbox(config = {}, plan = {}) {
     const home = tempDir("run-home"), work = tempDir("run-work");
     const settings = {
         ...DEFAULTS, pollMs: 60, ...config,
         health: { ...DEFAULTS.health, ...config.health }, limits: { ...DEFAULTS.limits, killGraceMs: 250, ...config.limits },
     };
-    const { userSet = { slots: true, maxSlots: config.maxSlots !== undefined }, cores = 8 } = plan;
-    const capacity = capacityPlan({ settings, userSet, cores });
+    const { userSet = { slots: true, maxSlots: config.maxSlots !== undefined }, cores = 8, cpuLimit = null } = plan;
+    const capacity = capacityPlan({ settings, userSet, cores, cpuLimit });
     return { home, work, ctx: { settings, capacity, files: paths({ DOTIME_HOME: home }), tz: "UTC", cwd: work } };
 }
 const journal = (box) => {
@@ -472,8 +472,8 @@ test("waitForSlot: a job that took an extra slot gives it back when another job 
 
 // ---- the capacity plan ----
 
-test("small computer: with 1 to 5 cores and nothing set, no extra slot, no live CPU reading, and today's lines", async () => {
-    for (const cores of [1, 2, 3, 4, 5]) {
+test("small computer: with 2 to 5 cores and nothing set, no extra slot, no live CPU reading, and today's lines", async () => {
+    for (const cores of [2, 3, 4, 5]) {
         const box = sandbox({ pollMs: 3000 }, { userSet: { slots: false, maxSlots: false }, cores }), clock = fakeClock(), said = [], asked = [];
         assert.deepEqual([box.ctx.capacity.base, box.ctx.capacity.max, box.ctx.capacity.source], [2, 2, "cores"]);
         for (const label of ["docs-site: build", "mobile-app: bundle"]) takeSlot(process.pid, label, 2, { startedAt: NOW - 5 * MINUTE }, box.ctx.files);
@@ -495,6 +495,34 @@ test("small computer: with 1 to 5 cores and nothing set, no extra slot, no live 
             `slots: 2 of 2 taken, 1 waiting; 2, this computer has ${cores} core${cores === 1 ? "" : "s"}`, `gate: shut; ${full}`,
         ]);
     }
+});
+
+test("small CPU budget: under 2 CPUs and nothing set, one slot, and status says why and how to set it", async () => {
+    for (const [cores, cpuLimit, cpus] of [[1, null, "1 CPU"], [8, 1.5, "1.5 CPUs"], [64, 0.5, "0.5 CPUs"]]) {
+        const box = sandbox({}, { userSet: { slots: false, maxSlots: false }, cores, cpuLimit }), clock = fakeClock(), said = [];
+        assert.deepEqual([box.ctx.capacity.base, box.ctx.capacity.max], [1, 1], `${cores} cores, limit ${cpuLimit}`);
+        takeSlot(process.pid, "docs-site: build", 1, { startedAt: NOW - 5 * MINUTE }, box.ctx.files);
+        enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+        const got = await waitForSlot(waiter(box, { maxWait: 0.0001 }), { ...clock, readHealth: () => CALM, say: (t) => said.push(t) });
+        assert.equal(got.gaveUp, true);
+        assert.match(said.at(-1), /no free slot: 1 of 1 taken, by "docs-site: build"/);
+        const printed = [];
+        cmdStatus(box.ctx, { readHealth: () => CALM, print: (t) => printed.push(t) });
+        assert.equal(printed[0], `slots: 1 of 1 taken, 1 waiting; 1, the CPU budget is ${cpus}, under 2; set slots in config.json for more`);
+    }
+    const set = sandbox({ slots: 2 }, { userSet: { slots: true, maxSlots: false }, cores: 8, cpuLimit: 1.5 });
+    const printed = [];
+    cmdStatus(set.ctx, { readHealth: () => CALM, print: (t) => printed.push(t) });
+    assert.equal(printed[0], "slots: 0 of 2 taken, 0 waiting; 2, set in settings", "an explicit slots is never lowered");
+});
+
+test("run: with the default lowered to 1 and maxSlots set, an extra slot names the 1 base slot", async () => {
+    const box = sandbox({ maxSlots: 2 }, { userSet: { slots: false, maxSlots: true }, cores: 8, cpuLimit: 1.5 }), clock = fakeClock();
+    assert.deepEqual([box.ctx.settings.slots, box.ctx.capacity.base, box.ctx.capacity.max], [2, 1, 2]);
+    takeSlot(process.pid, "docs-site: build", 1, { startedAt: Date.now() - MINUTE }, box.ctx.files);
+    const d = makeDeps(box, { now: clock.now, sleep: clock.sleep, readHealth: () => ({ ...CALM, busyCpuPct: 25 }) });
+    assert.equal(await runCommand(["run", "--label", "shop-api: lint", "--", NODE, "-e", "0"], box.ctx, d.deps), 0);
+    assert.equal(d.said.includes("extra slot: starts beyond the 1 base slot while the CPU has room"), true, d.said.join("\n"));
 });
 
 test("capacity: slots set by the user without maxSlots is exactly that many on a many-core computer", async () => {

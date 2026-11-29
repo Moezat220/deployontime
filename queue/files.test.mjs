@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./testkit.mjs";
-import { appendLine, dropOldTemps, readJson, STALE_TEMP_MS, tempName, writeJsonAtomic } from "./files.mjs";
+import { appendLine, dropOldTemps, readJson, readOwnFile, STALE_TEMP_MS, tempName, writeJsonAtomic } from "./files.mjs";
 
 test("readJson: the content, or the fallback; only a file that exists but is unusable is reported", () => {
     const dir = tempDir("files"), seen = [], problem = (...args) => seen.push(args);
@@ -117,4 +117,13 @@ test("writeJsonAtomic and appendLine: new files are 0600 in new 0700 folders, an
     chmodSync(old, 0o644);
     assert.equal(appendLine(old, "new\n"), true);
     assert.deepEqual([mode(old), readFileSync(old, "utf8")], [0o600, "old\nnew\n"]);
+});
+
+test("readOwnFile: another user's file is refused, unless anyOwner asks for a file the system keeps", () => {
+    const dir = tempDir("files-owner");
+    writeFileSync(join(dir, "note"), "text\n");
+    assert.deepEqual(readOwnFile(join(dir, "note"), 100), { text: "text\n" });
+    assert.deepEqual(readOwnFile(join(dir, "note"), 100, { uid: 4_000_000 }), { problem: "another user's" });
+    assert.deepEqual(readOwnFile(join(dir, "note"), 100, { uid: 4_000_000, anyOwner: true }), { text: "text\n" });
+    assert.deepEqual(readOwnFile(join(dir, "note"), 3, { anyOwner: true }), { problem: "too large" });
 });

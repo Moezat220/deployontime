@@ -48,7 +48,8 @@ async function isolated(box, label, command) {
 }
 
 test("ACCEPTANCE: two isolated jobs started side by side edit one file; both integrate, and the branch has both edits", async () => {
-    const box = sandbox();
+    // Two slots on any computer: on one with a CPU budget under 2 the default is 1.
+    const box = sandbox({ config: { slots: 2 } });
     const base = head(box.repo);
     // Each job edits its line, then waits until the other has started too, so the two surely ran at the same time.
     const sideBySide = (n, text) => [NODE, "-e", `const fs = require("node:fs"); `

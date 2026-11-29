@@ -929,7 +929,8 @@ async function runInLine(job, waitDeps, deps) {
         rmSync(ticket, { force: true });
         if (waited.extra) {
             journal.addDetails({ extraSlot: true });
-            deps.say(`extra slot: starts beyond the ${settings.slots} base slot${settings.slots === 1 ? "" : "s"} while the CPU has room`);
+            const { base } = capacity ?? capacityOf(settings);
+            deps.say(`extra slot: starts beyond the ${base} base slot${base === 1 ? "" : "s"} while the CPU has room`);
         }
         return await runJob({ ...job, waitFrom: waited.waitFrom }, slot, deps);
     } finally {

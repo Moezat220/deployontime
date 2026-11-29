@@ -2,10 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tempDir } from "./testkit.mjs";
 import {
-    BOOT_ID_FILE, bootId, meminfoFreePct, meminfoSwapPct, parseBootId, parseMeminfo, parseStartTicks, POWER_SUPPLY_DIR, readBootId,
+    BOOT_ID_FILE, bootId, CGROUP_CPU_FILES, cgroupCpuLimit, parseCfsLimit, parseCpuMax, readCgroupFile,
+    meminfoFreePct, meminfoSwapPct, parseBootId, parseMeminfo, parseStartTicks, POWER_SUPPLY_DIR, readBootId,
     readPowerSupplies, readText, startMarks, startTicks, supplyBattery,
 } from "./linux.mjs";
 
@@ -179,4 +180,59 @@ test("bootId: read once per process and the same every time; on Linux a real id"
     assert.equal(bootId(), first);
     if (process.platform === "linux") assert.match(String(first), /^[0-9a-f-]{36}$/);
     else assert.equal(first, null);
+});
+
+test("parseCpuMax: the CPUs of a cgroup version 2 cpu.max line; no limit, or text that is not one, is null", () => {
+    assert.equal(parseCpuMax("150000 100000\n"), 1.5);
+    assert.equal(parseCpuMax("200000 100000"), 2);
+    assert.equal(parseCpuMax("50000 100000\n"), 0.5);
+    assert.equal(parseCpuMax("max 100000\n"), null, "no limit");
+    for (const text of ["", "\n", "150000", "150000 0", "150000 -100000", "-1 100000", "0 100000", "1.5 1", "abc 100000",
+        "150000 100000 7", undefined]) {
+        assert.equal(parseCpuMax(text), null, JSON.stringify(text));
+    }
+});
+
+test("parseCfsLimit: the CPUs of cgroup version 1 quota and period files; quota -1, or text that is not one, is null", () => {
+    assert.equal(parseCfsLimit("150000\n", "100000\n"), 1.5);
+    assert.equal(parseCfsLimit("50000", "100000"), 0.5);
+    assert.equal(parseCfsLimit("-1\n", "100000\n"), null, "no limit");
+    for (const [quota, period] of [["150000", "0"], ["150000", "-100000"], ["150000", ""], ["", "100000"], ["x", "100000"],
+        ["0", "100000"], ["150000", "1e5"]]) {
+        assert.equal(parseCfsLimit(quota, period), null, `${quota} ${period}`);
+    }
+});
+
+test("cgroupCpuLimit: the version 2 file first, else the version 1 files, on Linux only; anything unknown is no limit", () => {
+    const { v2, v1Quota, v1Period } = CGROUP_CPU_FILES;
+    assert.deepEqual([v2, v1Quota, v1Period],
+        ["/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"]);
+    const reader = (files) => {
+        const asked = [];
+        return { asked, read: (file) => { asked.push(file); return files[file] ?? ""; } };
+    };
+    const limit = (files, platform = "linux") => {
+        const r = reader(files);
+        return { cpus: cgroupCpuLimit({ platform, read: r.read }), asked: r.asked };
+    };
+    assert.deepEqual(limit({ [v2]: "150000 100000\n" }), { cpus: 1.5, asked: [v2] });
+    assert.deepEqual(limit({ [v2]: "max 100000\n", [v1Quota]: "50000", [v1Period]: "100000" }).cpus, null,
+        "version 2 says no limit");
+    assert.deepEqual(limit({ [v1Quota]: "150000\n", [v1Period]: "100000\n" }), { cpus: 1.5, asked: [v2, v1Quota, v1Period] });
+    assert.equal(limit({ [v1Quota]: "-1\n", [v1Period]: "100000\n" }).cpus, null, "quota -1");
+    assert.equal(limit({ [v2]: "not a limit" }).cpus, null, "malformed");
+    assert.equal(limit({}).cpus, null, "no files");
+    assert.deepEqual(limit({ [v2]: "50000 100000" }, "darwin"), { cpus: null, asked: [] }, "another platform reads nothing");
+    assert.equal(cgroupCpuLimit({ platform: "linux", read: () => { throw new Error("EIO"); } }), null, "a reader that throws");
+});
+
+test("readCgroupFile: the text of a small regular file of any owner; a folder, a link, a large or missing file is empty", () => {
+    const dir = tempDir("cgroup");
+    writeFileSync(join(dir, "cpu.max"), "150000 100000\n");
+    assert.equal(readCgroupFile(join(dir, "cpu.max")), "150000 100000\n");
+    assert.equal(readCgroupFile(join(dir, "cpu.max"), { uid: 4_000_000 }), "150000 100000\n", "another user's file is read");
+    writeFileSync(join(dir, "big"), "1".repeat(5000));
+    mkdirSync(join(dir, "folder"));
+    symlinkSync(join(dir, "cpu.max"), join(dir, "link"));
+    for (const name of ["big", "folder", "link", "missing"]) assert.equal(readCgroupFile(join(dir, name)), "", name);
 });

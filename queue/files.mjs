@@ -41,8 +41,9 @@ const closeQuietly = (fd) => { if (fd !== undefined) try { closeSync(fd); } catc
 /** The text of a file that another program wrote for the queue, read only when it is a regular file of this user, at
  *  most maxBytes long: { text }, or { problem } with one of "missing", "not a regular file" (a link, which is never
  *  followed, a FIFO, which is opened without waiting, a device or a folder), "another user's", "too large" or the
- *  error code. uid: this process's user, undefined where the system has none. */
-export function readOwnFile(file, maxBytes, { uid = process.getuid?.() } = {}) {
+ *  error code. uid: this process's user, undefined where the system has none. anyOwner: true to read a file of any
+ *  user, such as one the system keeps under /sys; the other rules still hold. */
+export function readOwnFile(file, maxBytes, { uid = process.getuid?.(), anyOwner = false } = {}) {
     let fd;
     try { fd = openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW); } catch (e) {
         if (e.code === "ENOENT") return { problem: "missing" };
@@ -51,7 +52,7 @@ export function readOwnFile(file, maxBytes, { uid = process.getuid?.() } = {}) {
     try {
         const info = fstatSync(fd);
         if (!info.isFile()) return { problem: "not a regular file" };
-        if (uid !== undefined && info.uid !== uid) return { problem: "another user's" };
+        if (!anyOwner && uid !== undefined && info.uid !== uid) return { problem: "another user's" };
         if (info.size > maxBytes) return { problem: "too large" };
         const buffer = Buffer.alloc(maxBytes + 1);
         let length = 0;

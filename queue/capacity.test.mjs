@@ -5,6 +5,7 @@ import { AUTO_FLOOR, autoMax, capacityPlan, extraInQuestion, extraSlotVerdict, p
 const RULES = { extraSlotCpuPct: 60, extraSlotSettleSec: 10 };
 const settings = (more = {}) => ({ slots: 2, maxSlots: null, ...RULES, ...more });
 const NONE = { slots: false, maxSlots: false };
+const UNDER_2 = (cpus) => `the CPU budget is ${cpus} CPU${cpus === 1 ? "" : "s"}, under 2; set slots in config.json for more`;
 
 test("autoMax: half the cores, at least 2, and 2 for a count that is not a whole number of 1 or more", () => {
     assert.equal(AUTO_FLOOR, 2);
@@ -21,17 +22,43 @@ test("capacityPlan: neither slots nor maxSlots set gives half the cores while th
         "no userSet counts as neither set");
 });
 
-test("capacityPlan: a small computer, 5 cores or fewer, has exactly the 2 default slots", () => {
-    const reasons = [1, 2, 3, 4, 5].map((cores) => {
+test("capacityPlan: a small computer, 2 to 5 cores, has exactly the 2 default slots; 1 core has 1", () => {
+    const reasons = [2, 3, 4, 5].map((cores) => {
         const plan = capacityPlan({ settings: settings(), userSet: NONE, cores });
         assert.deepEqual(planFields(plan), { base: 2, max: 2, source: "cores" }, `${cores} cores`);
         return plan.reason;
     });
     assert.deepEqual(reasons, [
-        "2, this computer has 1 core", "2, this computer has 2 cores", "2, this computer has 3 cores",
+        "2, this computer has 2 cores", "2, this computer has 3 cores",
         "2, this computer has 4 cores", "2, this computer has 5 cores",
     ]);
+    const one = capacityPlan({ settings: settings(), userSet: NONE, cores: 1 });
+    assert.deepEqual([planFields(one), one.reason], [{ base: 1, max: 1, source: "cores" }, `1, ${UNDER_2(1)}`]);
     assert.equal(capacityPlan({ settings: settings(), userSet: NONE, cores: NaN }).reason, "2, the core count is unknown");
+});
+
+test("capacityPlan: a CPU budget under 2, the cores or the cgroup limit, lowers only the default slots to 1", () => {
+    const at = (cpuLimit, cores = 8, more = {}) => capacityPlan({ settings: settings(more.settings), userSet: more.userSet ?? NONE, cores, cpuLimit });
+    const shown = (plan) => [planFields(plan), plan.reason];
+    assert.deepEqual(planFields(at(null)), { base: 2, max: 4, source: "cores" }, "no limit known: as before");
+    assert.deepEqual(planFields(at(undefined)), { base: 2, max: 4, source: "cores" }, "no limit given");
+    assert.deepEqual(shown(at(1.5)), [{ base: 1, max: 1, source: "cores" }, `1, ${UNDER_2(1.5)}`]);
+    assert.deepEqual(shown(at(0.5)), [{ base: 1, max: 1, source: "cores" }, `1, ${UNDER_2(0.5)}`]);
+    assert.deepEqual(planFields(at(2)), { base: 2, max: 4, source: "cores" }, "exactly 2 is not under 2");
+    assert.deepEqual(planFields(at(6, 4)), { base: 2, max: 2, source: "cores" }, "the cores, when fewer, are the budget");
+    assert.deepEqual(planFields(at(1.5, 64)), { base: 1, max: 1, source: "cores" }, "half of 64 cores never raises it");
+    assert.deepEqual(planFields(at(1.5, NaN)), { base: 1, max: 1, source: "cores" }, "the limit alone, the cores unknown");
+    for (const odd of [0, -1, NaN, Infinity, "1"]) assert.equal(at(odd).base, 2, `limit ${String(odd)} is no limit`);
+    // A slots or maxSlots the user set wins over the budget.
+    const slots2 = at(1.5, 8, { settings: { slots: 2 }, userSet: { slots: true, maxSlots: false } });
+    assert.deepEqual(shown(slots2), [{ base: 2, max: 2, source: "slots" }, "2, set in settings"]);
+    const max3 = at(1.5, 8, { settings: { maxSlots: 3 }, userSet: { slots: false, maxSlots: true } });
+    assert.deepEqual(planFields(max3), { base: 1, max: 3, source: "maxSlots" });
+    // A maxSlots that was ignored gives no extra slots: never more than the 1 slot.
+    const ignored = at(1.5, 8, { settings: { maxSlots: 2 }, userSet: { slots: false, maxSlots: true, maxSlotsIgnored: true } });
+    assert.deepEqual(shown(ignored), [{ base: 1, max: 1, source: "maxSlots" }, `1, ${UNDER_2(1.5)}`]);
+    const ignoredBig = at(null, 8, { settings: { maxSlots: 2 }, userSet: { slots: false, maxSlots: true, maxSlotsIgnored: true } });
+    assert.deepEqual(shown(ignoredBig), [{ base: 2, max: 2, source: "maxSlots" }, "2, set in settings"]);
 });
 
 test("capacityPlan: slots set by the user without maxSlots is exactly that many, on any computer", () => {

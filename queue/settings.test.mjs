@@ -262,12 +262,14 @@ test("DEFAULTS: maxSlots is not set, and the extra-slot rules", () => {
 
 test("loadSettings: userSet names slots and maxSlots only when the file sets them to a value that fits", () => {
     const userSet = (config) => ({ ...load(config).settings.userSet });
-    assert.deepEqual(userSet({}), { slots: false, maxSlots: false });
-    assert.deepEqual(userSet({ slots: 2 }), { slots: true, maxSlots: false }, "the default value, but set in the file");
-    assert.deepEqual(userSet({ slots: 3, maxSlots: 6 }), { slots: true, maxSlots: true });
-    assert.deepEqual(userSet({ maxSlots: 6 }), { slots: false, maxSlots: true });
-    assert.deepEqual(userSet({ slots: 0 }), { slots: false, maxSlots: false }, "a slot count that does not fit is not set");
-    assert.deepEqual(userSet({ slots: 0, maxSlots: 2.5 }), { slots: false, maxSlots: true }, "a maxSlots that does not fit is set to slots");
+    const fits = { maxSlotsIgnored: false };
+    assert.deepEqual(userSet({}), { slots: false, maxSlots: false, ...fits });
+    assert.deepEqual(userSet({ slots: 2 }), { slots: true, maxSlots: false, ...fits }, "the default value, but set in the file");
+    assert.deepEqual(userSet({ slots: 3, maxSlots: 6 }), { slots: true, maxSlots: true, ...fits });
+    assert.deepEqual(userSet({ maxSlots: 6 }), { slots: false, maxSlots: true, ...fits });
+    assert.deepEqual(userSet({ slots: 0 }), { slots: false, maxSlots: false, ...fits }, "a slot count that does not fit is not set");
+    assert.deepEqual(userSet({ slots: 0, maxSlots: 2.5 }), { slots: false, maxSlots: true, maxSlotsIgnored: true },
+        "a maxSlots that does not fit is set to slots, and named as ignored");
     assert.deepEqual(load({ slots: 3 }).settings, { ...DEFAULTS, slots: 3 }, "userSet is not enumerable");
     assert.deepEqual(Object.keys(loadSettings({ DOTIME_HOME: tempDir("settings") }, { warn: () => {} })).includes("userSet"), false);
 });
@@ -308,6 +310,32 @@ test("capacityOf: the plan of the loaded settings for a core count", () => {
     assert.deepEqual(planFields(capacityOf(load({ maxSlots: 7 }).settings, 10)), { base: 2, max: 7, source: "maxSlots" });
     assert.deepEqual(planFields(capacityOf({ ...DEFAULTS, slots: 3 }, 4)), { base: 3, max: 3, source: "cores" },
         "settings built by hand set neither");
+});
+
+test("capacityOf: a CPU budget under 2 makes the default 1 slot; a slots or maxSlots in the file still wins", () => {
+    const plan = (config, cores, cpuLimit) => planFields(capacityOf(load(config).settings, cores, cpuLimit));
+    assert.deepEqual(plan({}, 8, 1.5), { base: 1, max: 1, source: "cores" });
+    assert.deepEqual(plan({}, 64, 1.5), { base: 1, max: 1, source: "cores" }, "many cores, a small limit");
+    assert.deepEqual(plan({}, 1, null), { base: 1, max: 1, source: "cores" }, "one CPU reported by Node");
+    assert.deepEqual(plan({}, 8, 2), { base: 2, max: 4, source: "cores" }, "exactly 2");
+    assert.deepEqual(plan({}, 8, null), { base: 2, max: 4, source: "cores" }, "no limit");
+    assert.deepEqual(plan({ slots: 2 }, 8, 1.5), { base: 2, max: 2, source: "slots" }, "an explicit slots: 2 stays 2");
+    assert.deepEqual(plan({ slots: 1 }, 8, 1.5), { base: 1, max: 1, source: "slots" });
+    assert.deepEqual(plan({ maxSlots: 3 }, 8, 1.5), { base: 1, max: 3, source: "maxSlots" });
+    // maxSlots below the default slots, or one that does not fit, is ignored: the most is then the 1 slot, no extra one.
+    for (const bad of [1, 0, "3"]) assert.deepEqual(plan({ maxSlots: bad }, 8, 1.5), { base: 1, max: 1, source: "maxSlots" }, String(bad));
+    const settings = load({ maxSlots: 1 }).settings;
+    assert.deepEqual(settings.userSet, { slots: false, maxSlots: true, maxSlotsIgnored: true });
+    assert.deepEqual(load({ maxSlots: 4 }).settings.userSet, { slots: false, maxSlots: true, maxSlotsIgnored: false });
+});
+
+test("capacityOf: a core count handed in reads no CPU limit; without one the CPU limit is read with the cores", () => {
+    const asked = [];
+    const readLimit = () => { asked.push("limit"); return 1.5; };
+    assert.deepEqual(planFields(capacityOf(load({}).settings, 8, undefined, readLimit)), { base: 2, max: 4, source: "cores" });
+    assert.deepEqual(asked, [], "a core count handed in is the whole computer");
+    assert.equal(capacityOf(load({}).settings, undefined, undefined, readLimit).base, 1);
+    assert.deepEqual(asked, ["limit"]);
 });
 
 test("loadSettings: extraSlotCpuPct needs a number from 1 to 100, extraSlotSettleSec one of 0 or more", () => {

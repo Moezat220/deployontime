@@ -3,6 +3,7 @@
 // same way a missing tool does on macOS.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readOwnFile } from "./files.mjs";
 
 /** The text of a file, or empty text when it is missing or cannot be read. */
 export function readText(file) {
@@ -121,4 +122,54 @@ export function supplyBattery(supplies) {
     if (onBattery == null) return null;
     const pct = Math.round(batteries.reduce((sum, b) => sum + Number(b.capacity), 0) / batteries.length);
     return { onBattery, pct, plugged };
+}
+
+/** The files of the CPU limit of the control group: v2 for cgroup version 2, v1Quota and v1Period for version 1. */
+export const CGROUP_CPU_FILES = Object.freeze({
+    v2: "/sys/fs/cgroup/cpu.max",
+    v1Quota: "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+    v1Period: "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
+});
+
+/** The most bytes a control group file is read up to. */
+const CGROUP_FILE_BYTES = 4096;
+
+/** The text of a control group file: a regular file of any owner, never a link, at most CGROUP_FILE_BYTES long; empty
+ *  text otherwise. uid: as for readOwnFile(). */
+export function readCgroupFile(file, { uid } = {}) {
+    return readOwnFile(file, CGROUP_FILE_BYTES, { uid, anyOwner: true }).text ?? "";
+}
+
+const wholeAbove0 = (text) => (/^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null);
+
+/** The CPUs a quota and a period in microseconds allow, or null when either is not a whole number above 0. */
+function quotaCpus(quota, period) {
+    const q = wholeAbove0(quota), p = wholeAbove0(period);
+    return q !== null && p !== null ? q / p : null;
+}
+
+/** The CPUs of a cgroup version 2 cpu.max line, "<quota> <period>", such as 1.5 for "150000 100000"; null for no
+ *  limit ("max <period>") and for text that is not such a line. */
+export function parseCpuMax(text) {
+    const parts = String(text ?? "").trim().split(/\s+/);
+    return parts.length === 2 ? quotaCpus(parts[0], parts[1]) : null;
+}
+
+/** The CPUs of the cgroup version 1 cpu.cfs_quota_us and cpu.cfs_period_us texts; null for no limit (a quota of -1)
+ *  and for text that is not a whole number above 0. */
+export function parseCfsLimit(quotaText, periodText) {
+    return quotaCpus(String(quotaText ?? "").trim(), String(periodText ?? "").trim());
+}
+
+/** The CPU limit of the control group this process runs in, in CPUs, or null when none is known: on any platform but
+ *  Linux, without the files, or with text that is not a limit. The version 2 file is read first; only when it is
+ *  missing or empty are the version 1 files read. read: the reader of one file, which returns empty text when it
+ *  cannot read it. */
+export function cgroupCpuLimit({ platform = process.platform, read = readCgroupFile } = {}) {
+    if (platform !== "linux") return null;
+    try {
+        const v2 = read(CGROUP_CPU_FILES.v2);
+        if (v2.trim()) return parseCpuMax(v2);
+        return parseCfsLimit(read(CGROUP_CPU_FILES.v1Quota), read(CGROUP_CPU_FILES.v1Period));
+    } catch { return null; }
 }

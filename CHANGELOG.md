@@ -5,6 +5,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The default slot count** is 1 instead of 2 on a computer whose CPU budget is under 2 CPUs: the smaller of the
+  cores Node reports and, on Linux, the CPU limit of the control group (`/sys/fs/cgroup/cpu.max`, or the version 1
+  quota and period files). Extra slots never raise it there unless `maxSlots` is set, and a `slots` set in
+  `config.json` is never lowered. `status` says in its slots line when the default was lowered, and how to set it.
 - **`run --isolate`** in a repository without `user.name` and `user.email` now says what to do, in order: the two
   `git config` commands for the repository, then a commit in the worktree it names, then `integrate`. It no longer
   prints the plain integrate line in that case.
