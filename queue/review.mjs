@@ -86,7 +86,9 @@ export function readSummary(dir) {
     return {
         exit: raw.exit,
         review: {
-            verdict: r.verdict, ...(COMMAND_VERDICTS.includes(r.commandVerdict) ? { commandVerdict: r.commandVerdict } : {}), critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
+            verdict: r.verdict,
+            ...(COMMAND_VERDICTS.includes(r.commandVerdict) ? { commandVerdict: r.commandVerdict } : {}),
+            critical: count(r.critical), high: count(r.high), medium: count(r.medium), low: count(r.low),
             commit: isCommit(r.commit) ? r.commit : null, base: isCommit(r.base) ? r.base : null, failOn: LEVELS.includes(r.failOn) ? r.failOn : null,
             ...(text(r.reviewer, TEXT_MAX.reviewer) ? { reviewer: text(r.reviewer, TEXT_MAX.reviewer) } : {}),
             ...(text(r.reason, REASON_MAX) ? { reason: text(r.reason, REASON_MAX) } : {}),
