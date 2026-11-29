@@ -17,9 +17,21 @@ const { cmdSetup, setupGateLines } = await import("./cli.mjs");
 const { DEFAULTS } = await import("./settings.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
-const cli = (args, cwd) => spawnSync(process.execPath, [CLI, "setup", ...args], {
-    cwd, env: cleanEnv(home), encoding: "utf8", timeout: 30_000,
+// setup reads the health gate of the computer it runs on. The state folder of these runs holds a config.json whose
+// limits no reading shuts, so what they print does not depend on the free memory or disk of the computer that runs
+// the tests; the tests of the shut gate bring a config.json of their own, with a limit no computer meets.
+const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
+const NEVER_MET = { ...WIDE_OPEN, minFreeDiskGB: 1e9 };
+writeFileSync(join(home, "config.json"), JSON.stringify({ health: WIDE_OPEN }));
+const cli = (args, cwd, env = cleanEnv(home)) => spawnSync(process.execPath, [CLI, "setup", ...args], {
+    cwd, env, encoding: "utf8", timeout: 30_000,
 });
+/** A state folder of its own whose config.json has these health limits. */
+const homeWith = (health) => {
+    const own = tempDir("setup-gate-home");
+    writeFileSync(join(own, "config.json"), JSON.stringify({ health }));
+    return own;
+};
 const read = (dir, name) => readFileSync(join(dir, name), "utf8");
 // The files in dir with their text, so a test can tell that nothing changed.
 const tree = (dir) => Object.fromEntries(readdirSync(dir).sort().map((name) => [name, read(dir, name)]));
@@ -338,6 +350,28 @@ test("setup: the command reads the gate with the limits of config.json and write
     assert.match(broken.stdout, /^dry run: nothing was changed/m);
 });
 
+test("setup: what it prints follows the limits in config.json, not the room of this computer, with and without --write", () => {
+    const shutLines = /\nhealth gate: shut now: disk too low: [\d.]+ GB free, 1000000000 GB needed; jobs wait until it opens\n/;
+    const hint = (own) => "hint: the job starts once there is more free disk; to start with less, lower health.minFreeDiskGB "
+        + `in ${join(own, "config.json")}\n`;
+    for (const args of [[], ["--write"]]) {
+        const open = homeWith(WIDE_OPEN), shut = homeWith(NEVER_MET);
+        const calm = cli(args, tempDir("setup-gate-open"), cleanEnv(open));
+        const held = cli(args, tempDir("setup-gate-shut"), cleanEnv(shut));
+        assert.deepEqual([calm.status, calm.stderr, held.status, held.stderr], [0, "", 0, ""], args.join(" "));
+        // The open run ends with its last line of the plan or the block; the shut run is that text and the two lines.
+        const last = args.length ? "created AGENTS.md\nchanged: AGENTS.md\n" : `${blockText()}\n`;
+        assert.equal(calm.stdout.endsWith(last), true, calm.stdout);
+        const plain = (text) => text.replace(/^setup: project folder .*\n/, "");
+        assert.equal(plain(held.stdout).startsWith(plain(calm.stdout)), true, held.stdout);
+        const more = plain(held.stdout).slice(plain(calm.stdout).length - 1);
+        assert.match(more, shutLines, args.join(" "));
+        assert.equal(more.endsWith(hint(shut)), true, more);
+        assert.equal(more.split("\n").length, 4, "the gate line and the hint, nothing else");
+        assert.deepEqual([readdirSync(open), readdirSync(shut)], [["config.json"], ["config.json"]]);
+    }
+});
+
 // ---- the command ----
 
 test("setup: a dry run prints what it would do and the block, and changes nothing", () => {
@@ -350,7 +384,10 @@ test("setup: a dry run prints what it would do and the block, and changes nothin
     assert.match(ran.stdout, /^dry run: nothing was changed; add --write to make these changes/m);
     assert.equal(ran.stdout.includes(blockText()), true);
     assert.deepEqual(tree(dir), before);
-    assert.deepEqual(readdirSync(home), []);
+    assert.deepEqual(readdirSync(home), ["config.json"], "the state folder holds only the settings the tests wrote");
+    // Every line is the plan or the block: with the gate open, setup says nothing about it.
+    assert.equal(ran.stdout.endsWith(`${blockText()}\n`), true, ran.stdout);
+    assert.doesNotMatch(ran.stdout, /health gate|hint:/);
 });
 
 test("setup --write: creates AGENTS.md when the folder has no agent file", () => {

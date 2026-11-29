@@ -5,7 +5,7 @@ import { join, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-    asPlatform, clockSeen, ended, fastClock, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until,
+    asCores, asPlatform, clockSeen, ended, fastClock, feedCpuReading, FOREVER, pause, pidIn, readNotices, savePid, tempDir, track, until,
     withChild,
 } from "./testkit.mjs";
 import { test } from "node:test";
@@ -63,6 +63,17 @@ test("asPlatform: a started script sees the platform it is given, and nothing el
             encoding: "utf8", timeout: 30_000,
         });
         assert.deepEqual([ran.status, ran.stdout, ran.stderr], [0, `${platform} 42\n`, ""]);
+    }
+});
+
+test("asCores: a started script sees the core count it is given, also through a named import, with asPlatform too", () => {
+    const script = 'import { availableParallelism } from "node:os"; import os from "node:os"; '
+        + "console.log(availableParallelism(), os.availableParallelism(), process.platform);";
+    for (const cores of [1, 8, 64]) {
+        const ran = spawnSync(process.execPath, [...asPlatform("darwin"), ...asCores(cores), "--input-type=module", "-e", script], {
+            encoding: "utf8", timeout: 30_000,
+        });
+        assert.deepEqual([ran.status, ran.stdout, ran.stderr], [0, `${cores} ${cores} darwin\n`, ""]);
     }
 });
 

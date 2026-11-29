@@ -163,6 +163,15 @@ export function asPlatform(platform) {
     return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
 }
 
+/** Node options that make a started script see this many cores from os.availableParallelism(), so a test can start
+ *  a script as on a computer of another size. With asPlatform("darwin") the script reads no control group either, so
+ *  its CPU budget is exactly these cores on any machine. */
+export function asCores(cores) {
+    const preload = "import os from \"node:os\"; import { syncBuiltinESMExports } from \"node:module\"; "
+        + `os.availableParallelism = () => ${Number(cores)}; syncBuiltinESMExports();`;
+    return ["--import", `data:text/javascript,${encodeURIComponent(preload)}`];
+}
+
 /** Node options that make performance.now() in a started script run `times` as fast, so a wait it measures on that
  *  clock ends in a moment. Timers keep their real pace. */
 export function fastClock(times = 1000) {
