@@ -944,8 +944,8 @@ failed one still rolls back to the last one that worked. For 7, the
 release prints a `release: NOT RESTORED:` line and sends a [notice](#notices) as well, so a person looks at the live
 state. A release that gives up waiting for a slot exits 75 and one that leaves the line on a signal 130, as `run`
 does; both are logged as `refused`. One taken out with [`cancel`](#cancel) exits with the code of its release, as
-said there. Bad words, a missing or invalid `dotime.release.json` and a bad field in it exit 2 before anything is queued, with a
-message that names the field.
+said there. Bad words, a missing or invalid `dotime.release.json` and a bad field in it exit 2 before anything is
+queued, with a message that names the field.
 
 When the `release` process dies while its job runs, the queue stops the job, and the job sees that the `release`
 process is gone: after its deploy began it writes an `unknown` end line and sends the notice before it ends, and
