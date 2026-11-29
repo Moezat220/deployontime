@@ -38,9 +38,10 @@ line on stderr; without that line the code is the job's own. A test
 or lint run that prints `skipped:` already passed on this commit and exits 0. A `flaky:` line means the same check both
 passed and failed on this commit before: look at the test before you change the code. For parallel edits use
 `run --isolate`, then `integrate <id> -- <check>`. `dotime-queue reasons` counts the failures of the last 7 days by why
-they failed. A `lost` row means the machine or the queue died, not the code: run the job again. The queue is
-cooperative: every process of your user can change its files, so it keeps agents from crowding the computer by mistake
-and is no security wall between them.
+they failed. A `lost` row means the machine or the queue died, not the code: run the job again. A release is the
+exception: the deploy may have run, and may still be running if only the runner died; check `dotime-queue releases`
+and the live state before releasing again. The queue is cooperative: every process of your user can change its files,
+so it keeps agents from crowding the computer by mistake and is no security wall between them.
 
 ## MCP instead of shell commands
 

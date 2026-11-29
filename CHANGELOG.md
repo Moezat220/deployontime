@@ -11,10 +11,12 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   failure.
 - **The MCP tool `queue_cancel`** does what `dotime-queue cancel` does, through the same code, by `pid` or by the
   `jobId` of a job the server started, and stops only this user's queue jobs; `queue_job` then shows the job as
-  `cancelled`, exit 8.
+  `cancelled`, exit 8, except a release job, which ends with its release's exit code: 5 while it waited, and 6 or 7
+  once its deploy had begun.
 - **The MCP tool `queue_release`** starts `dotime-queue release` in a folder as a job, with `label`, `maxWait` and
   `dryRun` and no way to pass a command; `queue_job` gives its exit code and outcome (`released`, `refused`,
-  `rolled-back`, `not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`).
+  `rolled-back`, `not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`). A lost release job says that its
+  deploy may have run, and is never started again.
 - The text `setup --write` puts in agent files names exit 8 and the `cancelled:` line among the queue's own codes.
   Run `dotime-queue setup --write` again to update it.
 - `release` gives the verify command `DOTIME_VERIFY_COMMIT`, the commit that should be live (the release commit after

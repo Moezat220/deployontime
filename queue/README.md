@@ -422,7 +422,11 @@ that starts `queue_cancel failed:`. A job id of a finished or lost job is said t
 and the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
 run has not started yet is refused, and can be cancelled again a moment later. A refusal of `queue_cancel` points to
 `queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`; a job of
-`queue_release` ends with the exit code of its release instead: 5, `refused`, when nothing was deployed.
+`queue_release` ends with the exit code of its release instead. One still waiting ends 5, `refused`, with nothing
+deployed. A running one is stopped as at its run limit, TERM to the whole tree and KILL after `limits.killGraceMs`, so
+a deploy is cut off and a rollback that needs longer than the grace is killed too (exit 7). `tasks/cancel` is a plain
+TERM instead: the deploy is stopped and the rollback runs, so it ends 6 or 7. Cancel a release only while it waits,
+unless stopping a deploy halfway is what you want.
 
 ### `passed`
 
@@ -840,9 +844,12 @@ deploy over uncommitted changes, two releases racing each other. It is not a bou
 `dotime.release.json`, which can change any step, or that holds the deploy credentials itself and can deploy without
 the queue. A staged rollout, such as a canary or a percentage of traffic, belongs in your deploy command for now.
 
-The MCP tool `queue_release` starts this same command in a folder, with `label`, `maxWait` and `dryRun` and no
-command of its own, as a job that `queue_job` reports: the exit code, and the outcome word `released`, `refused`,
-`rolled-back`, `not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`. It is never started again when it is lost.
+The MCP tool `queue_release` starts this same command in a folder, with `label`, `maxWait` and `dryRun` and no command
+of its own, as a job that `queue_job` reports: the exit code, and the outcome word `released`, `refused`, `rolled-back`,
+`not-restored`, `gave-up`, `left`, `bad-config` or `dry-run`. It deploys to the live target like the command. It is
+never started again when it is lost, and a lost release job, or one that ended with no release exit code, says that the
+deploy may have run, and may still be running if only the runner died; check `dotime-queue releases` and the live state
+before releasing again: a release cut off after its deploy began is `unknown`, exit 7.
 
 ### `releases`
 
