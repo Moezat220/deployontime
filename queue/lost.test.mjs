@@ -1,7 +1,7 @@
 // Runs cut off by a restart or a dead queue process. The first tests drive the claim and the journal line in this
 // process with slot files written by hand; the last ones start the real cli.mjs, kill the run, its wrapper and the
 // job with KILL as a restart would, and read the journal that `status` leaves.
-import { cleanEnv, isolateProcess, pause, tempDir, track, until } from "./testkit.mjs";
+import { cleanEnv, isolateProcess, tempDir, track, until } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 
 isolateProcess("lost");
 const { claimBase, claimPending, finishAbandoned, freeBroken, isLost, lostRow, recordLost, rerunOfEnv } = await import("./lost.mjs");
-const { processGone, snapshot } = await import("./slots.mjs");
+const { parseGroupUsers, processGone, snapshot } = await import("./slots.mjs");
+const { probeGroupUsers } = await import("./probes.mjs");
 const { sameProcess } = await import("./proctree.mjs");
 const { paths, DEFAULTS } = await import("./settings.mjs");
 const { failStop } = await import("./failstop.mjs");
@@ -349,7 +350,12 @@ function realHome(slots) {
     return { dir, env: cleanEnv(dir), files: paths({ DOTIME_HOME: dir }) };
 }
 
-/** Starts a run of a job that sleeps for a minute and gives its slot file once the job has started. */
+// The members of a process group as `status` reads them before it records a run as lost: a zombie is left out. While
+// one is there, status stops it and holds the slot, and the lost line comes from a later look.
+const groupMembers = (pgid) => parseGroupUsers(probeGroupUsers()).filter((row) => row.pgid === pgid).map((row) => row.pid);
+
+/** Starts a run of a job that sleeps for a minute and gives its slot file once the job has started: the slot names
+ *  the wrapper's group as soon as the wrapper is spawned, so the wait goes on until the job is in that group too. */
 async function startSleeper(box, name) {
     const words = [CLI, "run", "--label", `shop-api: ${name}`, "--", NODE, "-e", "setTimeout(() => {}, 60000)"];
     const child = track(spawn(NODE, words, { env: box.env, cwd: box.dir, stdio: "ignore" }));
@@ -363,13 +369,19 @@ async function startSleeper(box, name) {
         return slot;
     }, 20_000);
     track(slot.pgid, { group: true });
+    await until(() => groupMembers(slot.pgid).length >= 2, 20_000);
     return { child, slot };
 }
-/** KILL to the run, and to the wrapper and the job in their process group, as a restart would. */
+/** KILL to the run, and to the wrapper and the job in their process group, as a restart would. Each of them is gone
+ *  only once the system has ended it, which on a busy computer comes a while after the KILL: see cutOffDone. */
 function cutOff({ child, slot }) {
     process.kill(child.pid, "SIGKILL");
     try { process.kill(-slot.pgid, "SIGKILL"); } catch { /* already gone */ }
 }
+/** Waits until a restart that cut the runs off would be over: each run's queue process is gone, and its group has no
+ *  member left that status would still stop. */
+const cutOffDone = (...runs) => until(() => runs.every((run) => spawnSync("kill", ["-0", String(run.child.pid)]).status !== 0
+    && groupMembers(run.slot.pgid).length === 0));
 const runStatus = (box) => new Promise((done) => {
     const child = track(spawn(NODE, [CLI, "status"], { env: box.env, stdio: "ignore" }));
     child.on("exit", done);
@@ -379,8 +391,7 @@ test("acceptance: a run killed with its wrapper and job gets one lost line from 
     const box = realHome(1);
     const run = await startSleeper(box, "unit tests");
     cutOff(run);
-    await until(() => spawnSync("kill", ["-0", String(run.child.pid)]).status !== 0);
-    await pause(50);
+    await cutOffDone(run);
     await runStatus(box);
     const rows = rowsOf(box.files.journal);
     assert.deepEqual(rows.map((r) => [r.outcome, r.label, r.pid, r.reason?.class]), [["lost", "shop-api: unit tests", run.child.pid, "lost"]]);
@@ -399,7 +410,7 @@ test("acceptance: four runs cut off at once and three status calls at the same m
     const runs = [];
     for (const n of [1, 2, 3, 4]) runs.push(await startSleeper(box, `shard ${n}`));
     for (const run of runs) cutOff(run);
-    await until(() => runs.every((run) => spawnSync("kill", ["-0", String(run.child.pid)]).status !== 0));
+    await cutOffDone(...runs);
     await Promise.all([runStatus(box), runStatus(box), runStatus(box)]);
     const rows = rowsOf(box.files.journal);
     assert.deepEqual(rows.map((r) => r.pid).sort(), runs.map((r) => r.child.pid).sort());
