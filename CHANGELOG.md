@@ -5,6 +5,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The MCP tool `queue_job`** gives the `stamp` of a skipped job only in its own shape: `head` a full commit,
+  `endedAt` a text made one line, `runMin` a number of minutes; other fields are left out, and a stamp of any other
+  shape is `null`.
 - The text `setup --write` puts in agent files says that a review that passed on a commit is skipped the same way as
   a test or lint run. Run `dotime-queue setup --write` again to put the new sentence into a project's agent files.
 - **`dotime-queue review`** also removes the private folders an earlier version left in the state folder's

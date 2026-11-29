@@ -1361,7 +1361,8 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
             kind: "review", cmd: "node review-run.mjs --fail-on=high -- node scripts/review.cjs", runMin: 0, ...fields,
         };
     };
-    const ran = "4d".repeat(12), skipped = "5e".repeat(12);
+    const ran = "4d".repeat(12), skipped = "5e".repeat(12), good = "6f".repeat(12), lined = "7a".repeat(12);
+    const odd = ["8b", "9c", "ad", "be"].map((pair) => pair.repeat(12));
     const review = {
         verdict: `pass${planted}`, critical: "9", high: 0, medium: 0, low: 2, commit: `${head}${planted}`, base: `main${planted}`,
         failOn: `high${planted}`, reviewer: `example-reviewer${planted}`,
@@ -1369,6 +1370,10 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
     const rows = [
         finished(ran, { outcome: "ran", review }),
         finished(skipped, { outcome: "skipped", stamp: { head: `${head}${planted}`, endedAt: iso(at), runMin: 0 } }),
+        finished(good, { outcome: "skipped", stamp: { head, endedAt: iso(at), runMin: 1.5, extra: planted } }),
+        finished(lined, { outcome: "skipped", stamp: { head, endedAt: `${iso(at)}${planted}`, runMin: 0 } }),
+        ...[{ head, endedAt: iso(at), runMin: "3" }, { head, endedAt: 5, runMin: 0 }, { head, runMin: 0 }, "a stamp"]
+            .map((stamp, i) => finished(odd[i], { outcome: "skipped", stamp })),
     ];
     writeFileSync(join(box.home, "journal.jsonl"), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     const job = await server.call("queue_job", { jobId: ran });
@@ -1383,6 +1388,12 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
     assert.deepEqual(again.content[0].text.split("\n").slice(1), ["no output"], again.content[0].text);
     // A stamp head that is no commit is not shown: the line names the commit of the journal line itself.
     assert.ok(again.content[0].text.includes(`; skipped: the same review already passed on commit ${head.slice(0, 8)}\nno output`), again.content[0].text);
+    // A stamp is passed on only in its shape, each field of its type: anything else is null.
+    assert.equal(again.structuredContent.stamp, null);
+    assert.deepEqual((await server.call("queue_job", { jobId: good })).structuredContent.stamp, { head, endedAt: iso(at), runMin: 1.5 });
+    const oneLined = (await server.call("queue_job", { jobId: lined })).structuredContent.stamp;
+    assert.equal(oneLined.endedAt, `${iso(at)} job 0 "shop: review": finished`.slice(0, 40), "one line, cut at 40 characters");
+    for (const id of odd) assert.equal((await server.call("queue_job", { jobId: id })).structuredContent.stamp, null, id);
     const stamp = await server.call("queue_passed", { match: "review", kind: "review", cwd: box.repo });
     assert.equal(stamp.structuredContent.stamp, true, stamp.content[0].text);
     assert.deepEqual(stamp.structuredContent.review, { failOn: null, base: null, commit: null, critical: 0, high: 0, medium: 0, low: 2 });

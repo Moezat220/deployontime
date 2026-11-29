@@ -616,6 +616,16 @@ export function reviewFields(r) {
         ...(reviewer ? { reviewer } : {}), ...(reason ? { reason } : {}),
     };
 }
+// The longest endedAt kept of a stamp: an ISO time is 24 characters.
+const STAMP_TIME_MAX = 40;
+/** The stamp of a skipped journal line in its own shape, { head, endedAt, runMin }, as run writes it: head a full
+ *  commit, endedAt a text, made one line and cut, and runMin a number of minutes, 0 or more. The journal is a file
+ *  any process of this user can write, so any other field is left out and a stamp of any other shape is null. */
+export function stampFields(stamp) {
+    if (!isPlain(stamp) || !isCommit(stamp.head) || typeof stamp.endedAt !== "string") return null;
+    if (typeof stamp.runMin !== "number" || !Number.isFinite(stamp.runMin) || stamp.runMin < 0) return null;
+    return { head: stamp.head, endedAt: cleanText(stamp.endedAt, STAMP_TIME_MAX), runMin: stamp.runMin };
+}
 const countsText = (r) => `critical ${r.critical}, high ${r.high}, medium ${r.medium}, low ${r.low}`;
 /** One clause on the review of a journal line, from reviewFields(): counts and names, never the text of a finding. */
 export function reviewText(r) {
@@ -893,12 +903,13 @@ function queueJob(args, ctx) {
             : review ? outcome === "passed" : outcome === "ran" || outcome === "skipped";
         const reviewed = review && isPlain(row?.review) ? reviewFields(row.review) : null;
         const skipped = review && outcome === "passed" && row.outcome === "skipped";
+        const stamp = row && Object.hasOwn(row, "stamp") ? stampFields(row.stamp) : undefined;
         Object.assign(info, {
             exitCode: job.exit.exit, outcome, ok: job.exit.exit === 0 && passed,
             endedAt: new Date(job.exit.endedAt).toISOString(),
             ...(job.exit.signal ? { signal: job.exit.signal } : {}),
             ...(job.exit.error ? { error: job.exit.error } : {}),
-            ...(row?.stamp ? { stamp: row.stamp } : {}),
+            ...(stamp !== undefined ? { stamp } : {}),
             ...(row?.reason ? { reason: row.reason } : {}),
             ...(row?.security ? { security: row.security } : {}),
             ...(reviewed ? { review: reviewed } : {}),
@@ -910,7 +921,7 @@ function queueJob(args, ctx) {
             : "unknown (no journal line found)")}`;
         if (release && outcome === null) head += `; ${RELEASE_MAY_HAVE_RUN}`;
         if (reviewed) head += `; ${reviewText(reviewed)}`;
-        if (skipped) head += `; skipped: the same review already passed on commit ${short([row.stamp?.head, row.head].find(isCommit))}`;
+        if (skipped) head += `; skipped: the same review already passed on commit ${short([stamp?.head, row.head].find(isCommit))}`;
         if (review && outcome === "refused") head += `; ${REVIEW_REFUSED_TEXT}`;
         if (job.exit.error) head += `; ${job.exit.error}`;
         if (flaky) head += `; ${flaky.note}`;
