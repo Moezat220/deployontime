@@ -261,6 +261,22 @@ test("release flow: after a failed verify and the rollback, verify checks the pr
     assert.deepEqual(envs[4][1], { ...same, DOTIME_VERIFY_COMMIT: previous, DOTIME_VERIFY_AFTER: "rollback" });
 });
 
+test("release flow: a failed deploy, the rollback, then verify checks the previous commit with AFTER=rollback: rolled-back", async () => {
+    const live = liveTarget();
+    const previous = "f".repeat(40);
+    const { box, envs } = envFlow(live, previous);
+    const commit = box.plan.commit;
+    writeFileSync(join(live, "deploy-fails"), "");
+    assert.equal(await box.go(), RELEASE_EXIT.rolledBack);
+    assert.equal(current(live), previous);
+    assert.deepEqual(outcomeOf(box.seen), ["rolled-back"]);
+    assert.deepEqual(calls(live), [`deploy ${commit}`, `rollback ${previous}`, `verify rollback ${previous}`]);
+    const same = { DOTIME_RELEASE_COMMIT: commit, DOTIME_PREVIOUS_RELEASE: previous };
+    assert.deepEqual(envs, [
+        ["deploy", same], ["rollback", same], ["verify", { ...same, DOTIME_VERIFY_COMMIT: previous, DOTIME_VERIFY_AFTER: "rollback" }],
+    ]);
+});
+
 // ---- the log, the claim, the config and redaction ----
 
 test("release log: a started line with no end line reads unknown, and only a released one is ever the previous release", () => {
@@ -485,6 +501,47 @@ test("release: the rollback runs with the only slot held, never waits in line an
     assert.match(ran.stderr, /rolled back: exit 6; verify failed 2 times after the deploy; commit [0-9a-f]{8} is live again/);
     assert.doesNotMatch(ran.stderr, /dotime-queue: in line:|refused:|gave up:/);
     assert.deepEqual(releaseLog(box).filter((r) => r.event === "end").map((r) => r.outcome), ["released", "rolled-back"]);
+});
+
+// Writes the release variables its step sees to live/envs as one JSON line, then runs the fake step named after it.
+const ENV_LOG = `const fs = require("node:fs"), path = require("node:path");
+const keys = ["DOTIME_RELEASE_COMMIT", "DOTIME_PREVIOUS_RELEASE", "DOTIME_VERIFY_COMMIT", "DOTIME_VERIFY_AFTER"];
+const seen = Object.fromEntries(keys.filter((k) => k in process.env).map((k) => [k, process.env[k]]));
+const [, , name, script, ...rest] = process.argv;
+fs.appendFileSync(path.join(__dirname, "envs"), JSON.stringify([name, seen]) + "\\n");
+process.argv = [process.argv[0], path.join(__dirname, script), ...rest];
+require(path.join(__dirname, script));
+`;
+
+test("release: verify variables already in the release's own environment reach no step; verify gets its own values", async () => {
+    const box = sandbox();
+    box.env = { ...box.env, DOTIME_VERIFY_COMMIT: "0".repeat(40), DOTIME_VERIFY_AFTER: "deploy" };
+    writeFileSync(join(box.live, "verify-commit.cjs"), VERIFY_COMMIT);
+    writeFileSync(join(box.live, "env-log.cjs"), ENV_LOG);
+    const logged = (name, script, ...rest) => [NODE, join(box.live, "env-log.cjs"), name, script, ...rest];
+    setConfig(box, fullConfig(box.live, {
+        checks: [{ label: "tests", command: logged("check", "mark.cjs", "tests") }],
+        deploy: logged("deploy", "deploy.cjs"), rollback: logged("rollback", "rollback.cjs"),
+        verify: { command: logged("verify", "verify-commit.cjs"), tries: 2, everySec: 1 },
+    }));
+    const first = await cli(box, ["release"]);
+    assert.equal(first.code, 0, first.stderr);
+    const good = head(box);
+    const bad = newCommit(box, "second\n");
+    writeFileSync(join(box.live, "bad.txt"), `${bad}\n`);
+    const ran = await cli(box, ["release"]);
+    assert.equal(ran.code, RELEASE_EXIT.rolledBack, ran.stderr);
+    assert.equal(current(box.live), good);
+    const envs = read(join(box.live, "envs")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const atFirst = { DOTIME_RELEASE_COMMIT: good, DOTIME_PREVIOUS_RELEASE: "" };
+    const second = { DOTIME_RELEASE_COMMIT: bad, DOTIME_PREVIOUS_RELEASE: good };
+    assert.deepEqual(envs, [
+        ["check", {}], ["deploy", atFirst], ["verify", { ...atFirst, DOTIME_VERIFY_COMMIT: good, DOTIME_VERIFY_AFTER: "deploy" }],
+        ["check", {}], ["deploy", second],
+        ["verify", { ...second, DOTIME_VERIFY_COMMIT: bad, DOTIME_VERIFY_AFTER: "deploy" }],
+        ["verify", { ...second, DOTIME_VERIFY_COMMIT: bad, DOTIME_VERIFY_AFTER: "deploy" }],
+        ["rollback", second], ["verify", { ...second, DOTIME_VERIFY_COMMIT: good, DOTIME_VERIFY_AFTER: "rollback" }],
+    ]);
 });
 
 test("release: a crash between the started and end lines reads unknown, exits 7 with a notice, and is never the previous release", async () => {
