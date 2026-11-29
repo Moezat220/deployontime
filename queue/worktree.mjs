@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { shellWord } from "./args.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 import { commandKey } from "./redact.mjs";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -364,7 +365,7 @@ export function outcomeOf(row) {
 /** The last step of `run --isolate`, once the job has ended. After exit 0 the changes the command left uncommitted
  *  are committed on the job's branch as "dotime: <label>" (not when git holds no name and e-mail, or a hook refuses;
  *  they stay uncommitted then, and a line says so; without the name and e-mail a second line gives the steps to
- *  integrate them, in order), and otherwise a line names the folder, the branch and the integrate command. After
+ *  integrate them, in order, with the folder quoted for a POSIX shell where it needs it), and otherwise a line names the folder, the branch and the integrate command. After
  *  anything else the worktree is kept as it is, and a line says how to remove it. The state file gets the outcome.
  *  Returns the lines to print. */
 export function finishIsolate(state, row, exit, { home, env, now }) {
@@ -380,7 +381,8 @@ export function finishIsolate(state, row, exit, { home, env, now }) {
             lines.push(`not committed: git has no user.name and user.email for ${state.top}; the ${left.length} `
                 + `${one ? "change stays" : "changes stay"} uncommitted in ${state.worktree}`);
             // The merge commit of integrate needs them too, so they are set for the repository, not only the worktree.
-            const config = (key, value) => `git -C ${state.top} config ${key} "${value}"`;
+            // The folder is one shell word, so a pasted command also works for a folder with a space or a quote.
+            const config = (key, value) => `git -C ${shellWord(state.top)} config ${key} "${value}"`;
             lines.push(`to integrate ${one ? "it" : "them"}: 1. ${config("user.name", "<name>")} and `
                 + `${config("user.email", "<e-mail>")}; 2. commit the ${one ? "change" : "changes"} in ${state.worktree} `
                 + `on branch ${state.branch}; 3. dotime-queue integrate ${state.id} -- <check>`);
