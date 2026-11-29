@@ -98,11 +98,14 @@ export const endedHow = (row, tz) => `${row.outcome}${row.exit == null ? "" : `,
  *  `refused:`) or "failed" (exit 1: the run could not be signalled or still runs after the grace and the run's own
  *  backstop). Before the TERM, and while it waits, the pid must still be the entry's own process by strictlySame(): an
  *  entry with no start is refused, and a pid that belongs to another process now is reported as ended, with nothing
- *  signalled. ctx: { settings, files, tz }. deps: { now, sleep, kill, isGone, isSame }. Both `dotime-queue cancel` and
- *  the MCP tool queue_cancel cancel through this. */
+ *  signalled. ctx: { settings, files, tz }. deps: { now, sleep, kill, isGone, isSame, owns, lister }: owns(entry), when
+ *  given, must be true of the entry the pid names before anything is signalled, else the answer is end "other" with
+ *  no line; lister is the command a refusal points to for the list of jobs. Both `dotime-queue cancel` and the MCP
+ *  tool queue_cancel cancel through this. */
 export async function cancelJob(pid, { settings, files, tz }, {
     now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
     kill = (pid, signal) => process.kill(pid, signal), isGone = (entry) => processGone(entry), isSame = strictlySame,
+    owns = null, lister = "dotime-queue status",
 } = {}) {
     const graceMs = settings.limits.killGraceMs;
     const found = findJob(snapshot({ dirs: files, graceMs }), pid);
@@ -117,9 +120,10 @@ export async function cancelJob(pid, { settings, files, tz }, {
             return ended(label, `cancel: "${label}", pid ${pid}, already ended: ${how}; nothing to cancel`);
         }
         return refused(null, `refused: cancel: pid ${pid} is no running or waiting job in the state folder ${files.home}; `
-            + "dotime-queue status lists the jobs and their pids");
+            + `${lister} lists the jobs and their pids`);
     }
     const { entry, state, freed } = found;
+    if (owns && !owns(entry)) return { exit: 0, out: true, end: "other", label: entry.label, line: "" };
     if (!Number.isFinite(entry.born)) {
         return refused(entry.label, `refused: cancel: the entry of "${entry.label}", pid ${pid}, keeps no start time, so its process `
             + "cannot be told from a later one with the same pid; nothing was signalled");

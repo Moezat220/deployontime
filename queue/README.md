@@ -419,8 +419,9 @@ by the `jobId` of a job that `queue_run` or `queue_security` started, and stops 
 result has the line `cancel` prints, with `cancelled`, `pid`, `label`, `was` and `freed` as fields, once the run has
 ended. A refusal is a tool error that starts `queue_cancel refused:`, and a run that could not be stopped one that
 starts `queue_cancel failed:`. A job id of a finished or lost job is said to have ended from the job's own files, and
-the pid it once had is never signalled; one whose run has not started yet is refused. `queue_job` then gives the
-cancelled job exit 8 and outcome `cancelled`.
+the pid it once had is never signalled, nor is a later process that holds that pid now with another start. One whose
+run has not started yet is refused, and can be cancelled again a moment later. A refusal of `queue_cancel` points to
+`queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and outcome `cancelled`.
 
 ### `passed`
 
