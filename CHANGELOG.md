@@ -5,6 +5,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **The manual** says under `review` that a later exit 1 or exit 4 of the same review on the same commit voids its
+  pass, so the next review runs again until a new pass.
 - **`dotime-queue releases`** shows the previous release of a release that was refused before its deploy (by a
   check, the security check or the review), as the release that was live then, instead of `previous none`: the `end`
   line of a refusal now names it. Lines written before keep showing `previous none`.

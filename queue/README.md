@@ -813,7 +813,9 @@ stamps. A review whose command has a hidden value (see **Secrets** under [`relea
 does not keep the value a stamp would be compared on. A value after `-t` or `-p` counts as hidden too, so a reviewer
 that is given its prompt as `-p "<text>"` is never skipped: put such a value in a script file or in the environment.
 Only the pass of such a review is left out of the stamps: a failure of it still shows in `passed`. Exit 1 and 4 never
-stamp.
+stamp. A pass is skipped on only while it is the newest result of that same review on that commit: a later exit 1 or
+exit 4 of it, such as one run with `--no-skip`, voids the pass, so the next review runs again, and a new pass brings the
+skip back.
 
 Exit 1 twice on unchanged code refuses the third run with exit 3, as for any check. The way out is to change the
 code, or to pass `--after-fix "<note>"` to `review`, in front of the `--` when there is one; the note is stored in the

@@ -414,6 +414,24 @@ test("review: an identical review on a clean commit is skipped; another fail-on,
     assert.match(stamp.stdout, /^stamp: commit [0-9a-f]{8}, passed \d+ min ago by "shop: review"/);
 });
 
+test("review: a later exit 4 or exit 1 of the same review on the commit voids its pass; a new pass brings the skip back", async () => {
+    for (const [plan, exit] of [[{ exit: 0 }, 4], [{ write: { verdict: "fail" } }, 1]]) {
+        const box = sandbox();
+        assert.equal((await review(box)).code, 0);
+        setPlan(box, plan);
+        assert.equal((await review(box, ["--no-skip"])).code, exit);
+        setPlan(box, { write: {} });
+        const after = await review(box);
+        assert.equal(after.code, 0, after.stderr);
+        assert.doesNotMatch(after.stderr, /skipped:/, `exit ${exit} after the pass`);
+        assert.equal(calls(box).length, 3, `exit ${exit}: the plain run after it ran`);
+        const again = await review(box);
+        assert.equal(again.code, 0, again.stderr);
+        assert.match(again.stderr, /skipped: "shop: review" already passed on commit [0-9a-f]{8}/);
+        assert.equal(calls(box).length, 3, `exit ${exit}: the new pass is skipped on`);
+    }
+});
+
 test("review: a dirty tree runs and never stamps; exit 1 and exit 4 never stamp", async () => {
     const box = sandbox();
     writeFileSync(join(box.repo, "notes.txt"), "changed\n");
