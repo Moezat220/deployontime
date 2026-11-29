@@ -12,7 +12,7 @@
 import { spawn as spawnProcess } from "node:child_process";
 import { opt, USAGE_EXIT } from "./args.mjs";
 import { runDeps } from "./cli.mjs";
-import { gitState as readGitState, repoKey } from "./git.mjs";
+import { gitState as readGitState, REPO_LOCATION_ENV, repoKey } from "./git.mjs";
 import { NO_SKIP_MARKER, parentJob } from "./nested.mjs";
 import { notify as sendNotice } from "./notify.mjs";
 import { probeProcessTree } from "./probes.mjs";
@@ -146,6 +146,15 @@ const VERIFY_VARS = ["DOTIME_VERIFY_COMMIT", "DOTIME_VERIFY_AFTER"];
  *  verify of another) would otherwise reach the checks, the deploy and the rollback, and tell verify the wrong commit. */
 function dropVerifyVars(env) {
     for (const name of VERIFY_VARS) delete env[name];
+    return env;
+}
+
+/** Takes the variables that name a repository to git (REPO_LOCATION_ENV) out of env. The release job does this to its
+ *  own environment before any step: ones it was started with, as inside a git hook of another repository, would
+ *  otherwise make the git commands of a check, the build, the deploy, verify or the rollback read that repository in
+ *  place of the released one. Only a release does this: the job of a plain run gets its environment as it is. */
+function dropRepoVars(env) {
+    for (const name of REPO_LOCATION_ENV) delete env[name];
     return env;
 }
 
@@ -451,6 +460,7 @@ async function main(args = process.argv.slice(2)) {
     const deadline = maxRun === null ? null : BORN + maxRun * MINUTE;
     const watch = stopWatch(process);
     dropVerifyVars(process.env);
+    dropRepoVars(process.env);
     try {
         const plan ={ top, key, commit, id, project, config: read.config, deployLimitMs, deadline };
         return await runRelease(plan, realReleaseDeps({ settings, files, tz, top, key, maxWait, outer }, watch));

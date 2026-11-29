@@ -194,6 +194,9 @@ Details:
   ends at once with a `start failed:` line, exit 127 and `could-not-start`, and its slot is freed; before, such a job
   ran. The same end comes when the process group is still not in the slot file or nested note 30 seconds after
   `run` started the job.
+- A check, the security check or the build of a [release](#release) whose top folder is gone when the step is to
+  start, as when the checkout was removed while the release ran, ends the same way, with the line
+  `start failed: exit 127, the folder <dir> is gone`; it is never started in another folder.
 - `run` ends when the job's main process ends. A process the job started in the background and left running does
   not keep `run` waiting.
 
@@ -706,7 +709,9 @@ default label `<project>: release`, that holds one slot; every step runs inside 
    byte for byte the one in the commit, which is the file the release and its job read (else exit 5), and no other
    release of the same repository may be running. A repository is its common git folder: the main worktree and every
    linked worktree of it are one repository, with one claim and one release history, while a separate clone is another
-   repository. The claim is a file in `release-locks/`, taken with a hard link that
+   repository. A `--cwd` in no git repository, or one that does not exist, is refused with exit 5 like the rest,
+   whatever repository the current folder is in, and writes no line to the release log; with `--dry-run` it is
+   exit 2. The claim is a file in `release-locks/`, taken with a hard link that
    only one process can make. The release job adds itself and the step it runs to it, so the claim stays held while
    the `release` process, the release job or that step lives: a deploy left running by a `release` process that died
    still holds it, and so does one left running by a release job that died while its `release` process lived: that
@@ -820,9 +825,12 @@ release: 7. rollback, only after a failed deploy or verify and with a previous r
 review like any code: a file git does not track, such as one it ignores, refuses the release with exit 5. Each command
 is a list of words, never a shell string: it is started without a shell. Every step, the checks, the security check
 and the build as well as the deploy, verify and the rollback, starts at the top folder of the released repository,
-whichever folder `release` was started in, so a relative path in a command is read from there. Only `deploy` is
-required; `checks` is a list of `{ "label", "command" }` with labels unique and without a colon; an unknown field
-anywhere is refused, so a misspelled `rollback` is never dropped without a word.
+whichever folder `release` was started in, so a relative path in a command is read from there. The variables that
+name a repository to git, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` and
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, as a git hook sets them, are taken out of the environment of every step, so a
+step's own git commands read the released repository too; a plain `run` leaves its job's environment as it is. Only
+`deploy` is required; `checks` is a list of `{ "label", "command" }` with labels unique and without a colon; an
+unknown field anywhere is refused, so a misspelled `rollback` is never dropped without a word.
 
 ```json
 { "checks": [{ "label": "tests", "command": ["npm", "test"] }],

@@ -31,12 +31,20 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   now ends at once as `could-not-start`, with a `start failed:` line and exit 127, and its slot is freed. The same
   end comes when the process group is still not in the slot file or nested note after 30 seconds.
 - Fixed: a `release` ran its checks, its security check and its build in the folder it was started in, not at the top
-  folder of the released repository. With `--cwd` from a folder of another repository, or of another worktree, they
-  ran on that one's files and commit, the secrets check read that one's history, and the release could pass and
-  deploy a commit none of them had seen, with a pass stamp that named it; from a folder below the top folder a
-  relative command was not found. Every step of a release now starts at the top folder of the released repository.
-  A pass stamp that such a release wrote before this fix reads like any other, so a test or lint check of that same
-  commit can still be skipped on it; it no longer counts once the code changes.
+  folder of the released repository. Three ways of starting one were affected. With `--cwd` from a folder of another
+  repository, or from another worktree of the same one, the checks and the build ran on that checkout's files and
+  commit and the secrets check read its history, so the release could pass and deploy a commit none of them had
+  seen. Started in a folder below the top folder, the checks and the build started in that subfolder: the release
+  was refused when a relative command was not found there, or it passed on less than the whole repository when a
+  command is scoped by its folder, such as the test script of a nested package or a linter given `.`. In each case
+  the pass stamp named the top folder and the released commit. Every step of a release now starts at the top folder
+  of the released repository, and the variables that name a repository to git (`GIT_DIR`, `GIT_WORK_TREE` and the
+  others a git hook sets) are taken out of the environment of its steps, so a step's own git commands read the
+  released repository as well. A check, the security check or the build whose top folder is gone when it is to start
+  ends as `could-not-start`, with the line `start failed: exit 127, the folder <dir> is gone`. A pass stamp that an
+  affected release wrote before this fix cannot be told from a true one, so a test or lint check of that same commit
+  can still be skipped on it; a new commit makes it moot, so make one before you release again after a release
+  started in one of these ways.
 
 ## 0.4.2
 

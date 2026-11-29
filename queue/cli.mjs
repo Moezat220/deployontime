@@ -334,7 +334,7 @@ export async function main(args = process.argv.slice(2)) {
             say("integrate: the current folder was removed; run integrate in a folder of the repository");
             return EXIT.usage;
         }
-        const run = (runArgs, more) => runCommand(runArgs, { ...ctx, ...more, runIn: more.cwd }, runDeps(ctx));
+        const run = (runArgs, more) => runCommand(runArgs, { ...ctx, ...more }, runDeps(ctx));
         return cmdIntegrate(args, { ...ctx, cwd: read.cwd }, { say, run });
     }
     return runCommand(args, ctx, runDeps(ctx));
