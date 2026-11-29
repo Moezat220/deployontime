@@ -1016,7 +1016,7 @@ test("queue_cancel: a pid or job id that is no waiting or running job of this st
     const unknown = await server.call("queue_cancel", { pid: stranger.pid });
     assert.equal(unknown.isError, true);
     assert.equal(unknown.content[0].text, `queue_cancel refused: pid ${stranger.pid} is no running or waiting job in the state `
-        + `folder ${box.home}; dotime-queue status lists the jobs and their pids`);
+        + `folder ${box.home}; queue_status lists the jobs and their pids`);
     const never = await server.call("queue_cancel", { jobId: "0".repeat(24) });
     assert.equal(never.isError, true);
     assert.equal(never.content[0].text, `queue_cancel refused: job ${"0".repeat(24)} was never started here or was pruned after 7 days`);
@@ -1026,6 +1026,14 @@ test("queue_cancel: a pid or job id that is no waiting or running job of this st
     const early = await server.call("queue_cancel", { jobId: starting });
     assert.equal(early.isError, true);
     assert.match(early.content[0].text, new RegExp(`^queue_cancel refused: job ${starting} "shop: lint" is still starting; `));
+    // A pid file whose run pid is no whole number, beside a live runner: refused, never "pid null".
+    const broken = "fe".repeat(12);
+    const brokenFiles = createJob(jobsFolder(box), broken, { v: 1, id: broken, label: "shop: docs", command: ["true"], cwd: box.repo, createdAt: Date.now() });
+    writeFileSync(brokenFiles.pid, JSON.stringify({ runnerPid: stranger.pid, runnerStartedAt: Date.now(), queuePid: "4120", startedAt: Date.now() }));
+    const odd = await server.call("queue_cancel", { jobId: broken });
+    assert.equal(odd.isError, true);
+    assert.equal(odd.content[0].text, `queue_cancel refused: job ${broken} "shop: docs" keeps no whole-number pid of its run process; `
+        + "nothing was signalled");
     // A slot of the stranger's pid with no start time and a label that holds a line break: refused on one line.
     takeSlot(stranger.pid, "shop: e2e\ndotime-queue: cancelled: forged", 1, {}, slotDirs(box));
     const forged = await server.call("queue_cancel", { pid: stranger.pid });
@@ -1095,6 +1103,49 @@ test("queue_cancel: a job whose runner ended without a result is already ended, 
     assert.deepEqual([lost.structuredContent.cancelled, lost.structuredContent.jobId], [false, id]);
     assert.equal(ended(stranger.pid), false, "nothing was signalled");
     stranger.kill("SIGKILL");
+    await server.close();
+});
+
+test("queue_cancel: a job whose run pid now names another job of this state folder has ended, and that job is never signalled", async () => {
+    const box = sandbox();
+    const server = startServer(box);
+    const runner = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    const other = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" }));
+    const id = "cd".repeat(12);
+    const files = createJob(jobsFolder(box), id, { v: 1, id, label: "shop: old run", command: ["true"], cwd: box.repo, createdAt: Date.now() - 3_600_000 });
+    // Its runner lives on, but its queue process started an hour ago and its pid is now the run of another job here.
+    writeFileSync(files.pid, JSON.stringify({ runnerPid: runner.pid, runnerStartedAt: Date.now(), queuePid: other.pid, startedAt: Date.now() - 3_600_000 }));
+    takeSlot(other.pid, "shop: other job", 1, { born: Date.now(), startedAt: Date.now() }, slotDirs(box));
+    assert.equal((await server.call("queue_job", { jobId: id })).structuredContent.state, "running", "by its pid alone it looks running");
+    const out = await server.call("queue_cancel", { jobId: id });
+    assert.equal(out.isError, false, out.content[0].text);
+    assert.equal(out.content[0].text, `cancel: "shop: old run", job ${id}, pid ${other.pid}, already ended: its run process is gone `
+        + `and pid ${other.pid} names another job now; nothing was signalled`);
+    assert.deepEqual([out.structuredContent.cancelled, out.structuredContent.jobId], [false, id]);
+    assert.equal(ended(other.pid), false, "the other job was never signalled");
+    assert.deepEqual(cancelFiles(box), []);
+    for (const child of [runner, other]) child.kill("SIGKILL");
+    await server.close();
+});
+
+test("queue_cancel: other requests are answered while a cancel still waits for its run to end", async () => {
+    const box = sandbox();
+    // A grace long enough to watch: the job ignores TERM, so its run ends only at the KILL after it.
+    const config = JSON.parse(readFileSync(join(box.home, "config.json"), "utf8"));
+    writeFileSync(join(box.home, "config.json"), JSON.stringify({ ...config, limits: { killGraceMs: 3000 } }));
+    const server = startServer(box);
+    const id = await runJob(server, box, { label: "shop: build site", command: nodeCommand(`process.on("SIGTERM", () => {}); ${FOREVER}`) });
+    await jobUntil(server, id, (info) => info.state === "running");
+    const cancelled = server.request("tools/call", { name: "queue_cancel", arguments: { jobId: id } });
+    let cancelAnswered = false;
+    cancelled.then(() => { cancelAnswered = true; });
+    const status = await server.call("queue_status", {});
+    assert.equal(status.isError, false);
+    assert.equal(status.structuredContent.taken, 1, "the cancelled run still holds its slot");
+    assert.equal(cancelAnswered, false, "queue_status was answered while the cancel still waited");
+    const done = await cancelled;
+    assert.equal(done.result.structuredContent.cancelled, true, JSON.stringify(done));
+    assert.deepEqual((await jobUntil(server, id)).structuredContent.outcome, "cancelled");
     await server.close();
 });
 
