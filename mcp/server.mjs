@@ -40,9 +40,9 @@ const INSTRUCTIONS = "Run heavy commands (test suites, builds) with queue_run in
     + "queue_passed finds the pass stamp of a folder's commit; queue_history sums up the journal; queue_cancel takes "
     + "a waiting or running job out of the queue; queue_review runs the project's own review command, the "
     + "review.command of the committed dotime.release.json, on the commit of a folder: its verdict is that command's "
-    + "word, exit 4 means not checked and is never a pass, and queue_passed with match \"review\" says whether the "
-    + "commit's review passed, when the kind of the stamp is review; queue_release ships one commit and deploys it "
-    + "to the live target "
+    + "word, exit 4 means not checked and is never a pass, and queue_passed with match \"review\" and kind "
+    + "\"review\" finds the stamp of a review that passed, with the failOn and base that review had; queue_release "
+    + "ships one commit and deploys it to the live target "
     + "with the steps of its dotime.release.json, whose rollback runs only after a failed deploy or verify.";
 
 const isPlain = (x) => !!x && typeof x === "object" && !Array.isArray(x);

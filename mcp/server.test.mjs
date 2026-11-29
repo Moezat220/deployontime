@@ -1338,7 +1338,8 @@ test("queue_job and queue_passed: a review field of a journal line that is not w
     const again = await server.call("queue_job", { jobId: skipped });
     assert.equal(again.structuredContent.skipped, true);
     assert.deepEqual(again.content[0].text.split("\n").slice(1), ["no output"], again.content[0].text);
-    assert.match(again.content[0].text, /; skipped: the same review already passed on commit none$/m);
+    // A stamp head that is no commit is not shown: the line names the commit of the journal line itself.
+    assert.ok(again.content[0].text.includes(`; skipped: the same review already passed on commit ${head.slice(0, 8)}\nno output`), again.content[0].text);
     const stamp = await server.call("queue_passed", { match: "review", kind: "review", cwd: box.repo });
     assert.equal(stamp.structuredContent.stamp, true, stamp.content[0].text);
     assert.deepEqual(stamp.structuredContent.review, { failOn: null, base: null, commit: null, critical: 0, high: 0, medium: 0, low: 2 });
