@@ -737,7 +737,8 @@ default label `<project>: release`, that holds one slot; every step runs inside 
    Verify gets the deploy's two variables and two of its own: `DOTIME_VERIFY_COMMIT`, the commit that should be live
    now, and `DOTIME_VERIFY_AFTER`, `deploy` or `rollback`. After the deploy `DOTIME_VERIFY_COMMIT` is the release
    commit. A verify command that checks which commit the target serves should check `DOTIME_VERIFY_COMMIT`, not
-   `DOTIME_RELEASE_COMMIT`, or it can never pass after a rollback. The deploy and the rollback do not get these two.
+   `DOTIME_RELEASE_COMMIT`, or it can never pass after a rollback. No other step gets these two: the release job
+   takes them out of the environment it was started with, so the checks, the deploy and the rollback never see them.
 9. **Rollback**, only when the deploy failed, was cut off by its run limit or a signal, or verify never passed, and
    only when `rollback` is set and there is a previous release: the rollback command runs directly, with the same
    environment and run limit as the deploy, and then verify again when set, with `DOTIME_VERIFY_COMMIT` set to the

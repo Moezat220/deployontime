@@ -138,6 +138,17 @@ export function stepWatch(watch, orphaned) {
     };
 }
 
+/** The two variables only verify is given. */
+const VERIFY_VARS = ["DOTIME_VERIFY_COMMIT", "DOTIME_VERIFY_AFTER"];
+
+/** Takes the verify variables out of env. The release job does this to its own environment before any step, which
+ *  every step inherits: ones it was started with (an exported shell variable, or a release started from inside the
+ *  verify of another) would otherwise reach the checks, the deploy and the rollback, and tell verify the wrong commit. */
+function dropVerifyVars(env) {
+    for (const name of VERIFY_VARS) delete env[name];
+    return env;
+}
+
 /** Runs verify up to its tries, everySec apart: { ok, tries }, ok at the first exit 0. after is "deploy" or
  *  "rollback", and expected the commit that should be live by then: verify alone gets both, as DOTIME_VERIFY_AFTER and
  *  DOTIME_VERIFY_COMMIT, since after a rollback the commit to find is the previous release, not the release commit. */
@@ -145,7 +156,8 @@ async function verifyLoop(verify, deps, env, after, expected) {
     const when = `after the ${after}`;
     const verifyEnv = { ...env, DOTIME_VERIFY_COMMIT: expected, DOTIME_VERIFY_AFTER: after };
     for (let n = 1; n <= verify.tries; n++) {
-        const ran = await deps.spawnStep(verify.command, { env: verifyEnv, limitMs: verify.timeoutSec * 1000, name: "verify" });
+        const limitMs = verify.timeoutSec * 1000;
+        const ran = await deps.spawnStep(verify.command, { env: verifyEnv, limitMs, name: "verify" });
         const failed = stepFailure("verify", ran);
         if (!failed) {
             deps.say(`release: verify ${when}: passed on try ${n} of ${verify.tries}`);
@@ -428,8 +440,9 @@ async function main(args = process.argv.slice(2)) {
     // The queue's run limit of this job counts from about when this process began.
     const deadline = maxRun === null ? null : BORN + maxRun * MINUTE;
     const watch = stopWatch(process);
+    dropVerifyVars(process.env);
     try {
-        const plan = { top, key, commit, id, project, config: read.config, deployLimitMs, deadline };
+        const plan ={ top, key, commit, id, project, config: read.config, deployLimitMs, deadline };
         return await runRelease(plan, realReleaseDeps({ settings, files, tz, top, key, maxWait, outer }, watch));
     } finally {
         watch.drop();
