@@ -1134,8 +1134,10 @@ test("queue_cancel: other requests are answered while a cancel still waits for i
     const config = JSON.parse(readFileSync(join(box.home, "config.json"), "utf8"));
     writeFileSync(join(box.home, "config.json"), JSON.stringify({ ...config, limits: { killGraceMs: 3000 } }));
     const server = startServer(box);
-    const id = await runJob(server, box, { label: "shop: build site", command: nodeCommand(`process.on("SIGTERM", () => {}); ${FOREVER}`) });
-    await jobUntil(server, id, (info) => info.state === "running");
+    const ignoring = `process.on("SIGTERM", () => {}); console.log("ignoring TERM"); ${FOREVER}`;
+    const id = await runJob(server, box, { label: "shop: build site", command: nodeCommand(ignoring) });
+    // Running is not enough: the TERM must come after the job has set its listener, or it ends at once.
+    await jobUntil(server, id, (info) => info.state === "running" && /^ignoring TERM$/m.test(info.tail));
     const cancelled = server.request("tools/call", { name: "queue_cancel", arguments: { jobId: id } });
     let cancelAnswered = false;
     cancelled.then(() => { cancelAnswered = true; });
