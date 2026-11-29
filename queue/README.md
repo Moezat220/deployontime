@@ -424,12 +424,13 @@ time is refused with exit 2.
 - Cancelling the pid of a [`release`](#release), or of a step nested in it, stops the whole release: a cancelled check
   counts as a check that did not pass, and the release job is stopped as at its run limit, TERM to its whole process
   tree, which reaches the step that runs then, and KILL `limits.killGraceMs` later. `release` then exits with the code
-  of its release, not 8: 5, `refused`, with nothing deployed, while it waits and until its deploy begins. A cancel
-  while the deploy runs cuts it off; it is then 6, `rolled-back`, only when the rollback, and verify after it, end
-  within `limits.killGraceMs`, and 7 otherwise: `not-restored` when no rollback is set, there is no earlier release, or
-  the rollback or verify after it failed, and `unknown` when the KILL ends the release job first, as it does a rollback
-  that needs longer than that. A cancel once the deploy has ended stops the verify try that runs: a later try that
-  passes before the KILL ends it 0, `released`, and otherwise it ends 6 or 7 the same way.
+  of its release, not 8: 5, `refused`, with nothing deployed, while it waits and until its deploy begins, so a release
+  cancelled while it runs its checks, its security check, its review or its build ends 5 as well. A cancel while the
+  deploy runs cuts it off; it is then 6, `rolled-back`, only when the rollback, and verify after it, end within
+  `limits.killGraceMs`, and 7 otherwise: `not-restored` when no rollback is set, there is no earlier release, or the
+  rollback or verify after it failed, and `unknown` when the KILL ends the release job first, as it does a rollback that
+  needs longer than that. A cancel once the deploy has ended stops the verify try that runs: a later try that passes
+  before the KILL ends it 0, `released`, and otherwise it ends 6 or 7 the same way.
 
 The MCP tool `queue_cancel` (see "Use with an MCP client" in the README) cancels through this same code, by `pid` or by
 the `jobId` of a job that `queue_run`, `queue_security`, `queue_review` or `queue_release` started, and stops only this
@@ -440,16 +441,18 @@ job's own files, and the pid it once had is never signalled, nor is a later proc
 start. One whose run has not started yet is refused, and can be cancelled again a moment later. A refusal of
 `queue_cancel` points to `queue_status` for the list of jobs. `queue_job` then gives the cancelled job exit 8 and
 outcome `cancelled`; a job of `queue_release` ends with the exit code of its release instead, as above: 5, `refused`,
-with nothing deployed, while it waits and until its deploy begins. A cancel while the deploy runs cuts it off; it is
-then 6, `rolled-back`, only when the rollback, and verify after it, end within `limits.killGraceMs`, and 7 otherwise:
-`not-restored` when no rollback is set, there is no earlier release, or the rollback or verify after it failed, and
-`unknown` when the KILL ends the release job first, as it does a rollback that needs longer than that. A cancel once
-the deploy has ended stops the verify try that runs: a later try that passes before the KILL ends it 0, `released`,
-and otherwise it ends 6 or 7 the same way. `tasks/cancel` is a plain TERM instead, with no KILL after it: one still
-waiting leaves the line, 130, `left`, with nothing deployed; until its deploy begins it ends 5; a running deploy is
-stopped and the rollback runs to its end, so it ends 6 or 7; once the deploy has ended, the TERM stops nothing and
-the release ends as it would have. Cancel a release only while it waits, unless stopping a deploy halfway is what you
-want.
+with nothing deployed, while it waits and until its deploy begins, so also while it runs its checks, its security check,
+its review or its build. A cancel while the deploy runs cuts it off; it is then 6, `rolled-back`, only when the
+rollback, and verify after it, end within `limits.killGraceMs`, and 7 otherwise: `not-restored` when no rollback is set,
+there is no earlier release, or the rollback or verify after it failed, and `unknown` when the KILL ends the release job
+first, as it does a rollback that needs longer than that; `queue_job` gives every exit 7 the outcome `not-restored`, and
+`unknown` is the word of the release log only. A cancel once the deploy has ended stops the verify try that runs: a
+later try that passes before the KILL ends it 0, `released`, and otherwise it ends 6 or 7 the same way. `tasks/cancel`
+is a plain TERM instead, with no KILL after it: one still waiting leaves the line, 130, `left`, with nothing deployed;
+until its deploy begins, in its checks, its security check, its review or its build, it ends 5, `refused`, with nothing
+deployed; a running deploy is stopped and the rollback runs to its end, so it ends 6 or 7; once the deploy has ended,
+the TERM stops nothing and the release ends as it would have. Cancel a release only while it waits, unless stopping a
+deploy halfway is what you want.
 
 ### `passed`
 

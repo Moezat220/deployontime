@@ -72,8 +72,10 @@ export function getTask(params, ctx) {
 
 /** tasks/cancel: TERM to the job's runner, which passes it on to the queue process, so a waiting job leaves the line
  *  and a running one is stopped, as the queue does for a signal. A job that has ended already is just answered. For a
- *  release that is a plain TERM: one still waiting ends 5 with nothing deployed, while a running deploy is stopped and
- *  the rollback runs, so it ends 6 or 7. */
+ *  release that is a plain TERM, with no KILL after it: one still waiting leaves the line and ends 130, left, with
+ *  nothing deployed (settleRelease keeps that exit); one still in its checks, security check, review or build ends 5,
+ *  refused, with nothing deployed; a running deploy is stopped and the rollback runs to its end, so it ends 6 or 7;
+ *  once the deploy has ended, the TERM stops nothing and the release ends as it would have. */
 export function cancelTask(params, ctx) {
     const id = params?.taskId;
     const status = jobStatus(id, ctx);

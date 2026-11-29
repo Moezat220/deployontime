@@ -186,6 +186,11 @@ test("tools/list: the nine tools in a fixed order, each with a strict object sch
     const cancel = tools.find((t) => t.name === "queue_cancel");
     assert.deepEqual([cancel.annotations.readOnlyHint, cancel.annotations.destructiveHint], [false, true]);
     assert.match(cancel.description, /only this user's queue jobs/);
+    // How a cancelled release ends, as the manual says: 5 until the deploy begins, then 6 or 7, or 0 on a passing verify.
+    assert.match(cancel.description, /one still waiting, or still in its checks, security check, review or build, ends 5, refused, with nothing deployed/);
+    assert.match(cancel.description, /6, rolled-back, only when the rollback and verify after it end within the kill grace/);
+    assert.match(cancel.description, /7 otherwise \(outcome not-restored\)/);
+    assert.match(cancel.description, /a verify try that passes before the KILL ends it 0, released/);
     // No way to pass a command: a release runs only what the committed dotime.release.json holds.
     assert.deepEqual(Object.keys(byName.queue_release.properties), ["cwd", "label", "maxWait", "dryRun"]);
     assert.deepEqual(byName.queue_release.required, ["cwd"]);

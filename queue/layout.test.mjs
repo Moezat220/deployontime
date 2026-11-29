@@ -80,6 +80,13 @@ test("layout: no line of prose in the README is longer than 120 characters; tabl
     assert.deepEqual(long, []);
 });
 
+test("layout: no line of prose under Unreleased in the CHANGELOG is longer than 120 characters", () => {
+    const text = readFileSync(join(HERE, "..", "CHANGELOG.md"), "utf8");
+    const unreleased = text.split(/^## /m).find((part) => part.startsWith("Unreleased\n")) ?? "";
+    const long = unreleased.split("\n").filter((line) => !line.startsWith("|") && line.length > 120).map((line) => line.length);
+    assert.deepEqual(long, []);
+});
+
 test("layout: no file has two blank lines in a row", () => {
     const doubled = ALL_CODE.filter((name) => /\n\s*\n\s*\n/.test(source(name).replace(/[ \t]+\n/g, "\n")));
     assert.deepEqual(doubled, []);
