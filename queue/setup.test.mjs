@@ -404,6 +404,39 @@ test("setup: the warnings of config.json are printed without --mcp; with --mcp t
     assert.deepEqual(readdirSync(own), ["config.json"]);
 });
 
+// A made-up calm reading of this computer for a run of the command: no load, and memory, disk and battery unknown,
+// which pass. Only the readings are replaced; git and the files setup reads and writes are the real ones.
+const CALM_READING = ["--import", `data:text/javascript,${encodeURIComponent([
+    "import os from \"node:os\"; import fs from \"node:fs\"; import cp from \"node:child_process\";",
+    "import { syncBuiltinESMExports } from \"node:module\";",
+    "const unknown = (path) => /^\\/(proc|sys)\\//.test(String(path));",
+    "const gone = () => Object.assign(new Error(\"no reading in this test\"), { code: \"ENOENT\" });",
+    "const { readFileSync, readdirSync, spawnSync } = { ...fs, ...cp };",
+    "os.loadavg = () => [0, 0, 0];",
+    "fs.statfsSync = () => { throw gone(); };",
+    "fs.readFileSync = (path, ...rest) => { if (unknown(path)) throw gone(); return readFileSync(path, ...rest); };",
+    "fs.readdirSync = (path, ...rest) => { if (unknown(path)) throw gone(); return readdirSync(path, ...rest); };",
+    "cp.spawnSync = (file, ...rest) => (file === \"git\" ? spawnSync(file, ...rest)",
+    "    : { status: 1, signal: null, stdout: \"\", stderr: \"\", output: [] });",
+    "syncBuiltinESMExports();",
+].join("\n"))}`];
+
+test("setup: on an empty state folder, with and without --write, the folder stays empty and the gate says nothing", () => {
+    const empty = tempDir("setup-empty-home");
+    for (const args of [[], ["--write"]]) {
+        const dir = tempDir("setup-empty");
+        const ran = spawnSync(process.execPath, [...CALM_READING, CLI, "setup", ...args], {
+            cwd: dir, env: cleanEnv(empty), encoding: "utf8", timeout: 30_000,
+        });
+        assert.deepEqual([ran.status, ran.stderr], [0, ""], args.join(" "));
+        const end = args.length ? "created AGENTS.md\nchanged: AGENTS.md\n" : `${blockText()}\n`;
+        assert.equal(ran.stdout.endsWith(end), true, ran.stdout);
+        assert.doesNotMatch(ran.stdout, /health gate|hint:/);
+        assert.deepEqual(readdirSync(empty), [], `setup ${args.join(" ")} made or wrote nothing in the state folder`);
+        assert.deepEqual(readdirSync(dir), args.length ? ["AGENTS.md"] : [], "the project folder");
+    }
+});
+
 // ---- the command ----
 
 test("setup: a dry run prints what it would do and the block, and changes nothing", () => {
