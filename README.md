@@ -28,11 +28,11 @@ fail each other's test suites, and an agent then spends rounds fixing code that 
 with the part that makes those results trustworthy: **the machine queue** (macOS and Linux), which lets several agents
 share one computer without overloading it, and records every run, giving each failed run a reason class.
 
-Current release: **0.4.2** on npm, published with provenance. New since 0.3.2:
-[`dotime-queue security`](queue/README.md#security), a check for leaked keys and known-vulnerable packages, and
-[`dotime-queue release`](queue/README.md#release), which runs your checks, build, deploy and health check on one exact
-commit, and your rollback when the health check fails. 0.4.2 hardens the queue's input, output and state folder;
-see the [changelog](CHANGELOG.md) for what you may notice when you upgrade.
+Current release: **0.5.0** on npm, published with provenance. New in it:
+[`dotime-queue review`](queue/README.md#review), which runs your own review command and records its verdict for a
+commit, [`dotime-queue cancel`](queue/README.md#cancel), and the MCP tools `queue_cancel` and `queue_release`. It also
+fixes `release` so that every step runs at the top folder of the released repository: upgrade if you start `release`
+with `--cwd` or from a subfolder. See the [changelog](CHANGELOG.md) for what you may notice when you upgrade.
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the

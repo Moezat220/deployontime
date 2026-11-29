@@ -3,7 +3,14 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.5.0
+
+Two new commands, `review` and `cancel`, two new MCP tools, `queue_cancel` and `queue_release`, and two fixes to
+`release`.
+
+Upgrade if you start `release` with `--cwd`, from another worktree or from a folder below the top folder: before this
+release its checks, its security check and its build ran in the folder you started it in, not in the released
+repository (the last entry below says what that meant and what to do after an affected release).
 
 - **`dotime-queue review`** runs the project's own review command (the words after `--`, or `review.command` of the
   committed `dotime.release.json`) as one queue job of kind `review`, hands it the commit, the base and the path of a
