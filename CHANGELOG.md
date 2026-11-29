@@ -5,6 +5,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 ## Unreleased
 
+- **`dotime-queue setup`** (not with `--mcp`) reads the health gate once and, only when it is shut now, says why,
+  that jobs wait until it opens, and the hint a waiting `run` prints: which limit to lower in which `config.json`.
+  It still never writes the state folder, and a reading that fails prints nothing.
 - **The default slot count** is 1 instead of 2 on a computer whose CPU budget is under 2 CPUs: the smaller of the
   cores Node reports and, on Linux, the CPU limit of the control group (`/sys/fs/cgroup/cpu.max`, or the version 1
   quota and period files). Extra slots never raise it there unless `maxSlots` is set, and a `slots` set in

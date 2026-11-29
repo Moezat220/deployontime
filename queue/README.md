@@ -1120,7 +1120,19 @@ setup writes only inside the project folder, and only the files it names. A `CLA
 is one with a second hard link, since that other name may be outside the project folder. A missing `AGENTS.md`
 is created only when no file or link of that name exists, so a dangling link is never followed. Before
 anything is written, every file to change is checked: when one cannot be read or written (a read-only file, for
-example), setup names it, writes nothing and exits 1. It reads no settings and never touches the state folder.
+example), setup names it, writes nothing and exits 1. It never writes the state folder; it reads only `config.json`,
+for the health gate below.
+
+Without `--mcp`, setup then reads the [health gate](#health-gate) once, as `status` does. Only when the gate is shut
+now, which on a small computer can be the case right after install, it prints why, that jobs wait until it opens,
+and for low memory or disk the hint a waiting `run` prints:
+
+```
+health gate: shut now: memory too low: 12% free, 20% needed; jobs wait until it opens
+hint: the job starts once there is more free memory; to start with less, lower health.minFreeMemPct in ~/.dotime/config.json
+```
+
+While the gate is open it prints nothing more, and a reading that fails prints nothing and never fails setup.
 
 `--mcp` also prints the settings for the [MCP server](../README.md#use-with-an-mcp-client): the generic
 `mcpServers` entry with `"command": "dotime-mcp"`, the command that adds it to Claude Code, and the entry for a

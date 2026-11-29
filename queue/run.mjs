@@ -131,15 +131,21 @@ export function skipFor(job, rows) {
     return skipStamp(rows, folder, check, { tz: job.tz, at: job.at });
 }
 
-/** The advice for a wait held by low memory or disk: free some, or lower the limit in config.json. Empty for other
- *  reasons to wait. */
-export function lowRoomHint(blocks, configFile) {
+/** The advice for a wait held by low memory or disk, as "hint: …": free some, or lower the limit in config.json.
+ *  Empty for other reasons to wait. */
+export function roomHint(blocks, configFile) {
     const keys = { memory: "health.minFreeMemPct", disk: "health.minFreeDiskGB" };
     const low = blocks.filter((b) => keys[b.gate]);
     if (!low.length) return "";
     const what = low.map((b) => b.gate).join(" or ");
-    return `; hint: the job starts once there is more free ${what}; to start with less, lower `
+    return `hint: the job starts once there is more free ${what}; to start with less, lower `
         + `${low.map((b) => keys[b.gate]).join(" and ")} in ${configFile}`;
+}
+
+/** roomHint() as the end of a line that waits: "; hint: …", or empty. */
+export function lowRoomHint(blocks, configFile) {
+    const hint = roomHint(blocks, configFile);
+    return hint ? `; ${hint}` : "";
 }
 
 /** Waits in line until this job holds a slot. job: { pid, label, maxWait, slotMeta, settings, capacity, files,
