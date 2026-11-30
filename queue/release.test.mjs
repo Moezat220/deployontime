@@ -817,7 +817,7 @@ test("release: cancelled by its pid while a check runs, it ends 5, refused, and 
     assert.match(ran.stderr, /release: refused: exit 5; stopped by SIGTERM before the deploy; nothing was deployed/);
     assert.match(ran.stderr, /dotime-queue: cancelled: exit 8, stopped after \d+ min run, as dotime-queue cancel asked/);
     await until(() => ended(check), 10_000);
-    assert.deepEqual(calls(box.live).filter((c) => c.startsWith("deploy")), [], "the deploy fake was never started");
+    assert.deepEqual(calls(box.live), [], "the deploy fake, verify and rollback were never started");
     assert.equal(current(box.live), null);
     const log = releaseLog(box);
     assert.deepEqual(log.map((r) => [r.event, r.outcome, r.reason]), [["end", "refused", "stopped by SIGTERM before the deploy"]]);
