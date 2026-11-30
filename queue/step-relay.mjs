@@ -2,15 +2,16 @@
 // stdout and stderr and copies both to its own, which are the release job's. A deploy left running after its
 // `release` process died would otherwise write into a pipe nobody reads any more and could die of SIGPIPE halfway.
 // So once the `release` process is gone (checked every orphanCheckMs, with the start marks of its claim entry, so a
-// reused pid does not count; a zombie counts as gone), or as soon as a write to the job's stdout or stderr fails, that stream goes to the file
-// it already writes to when it is a regular file (a file never breaks), and to /dev/null otherwise. The step never
-// sees a broken pipe. A stream moved off a pipe also lets go of the pipe itself: the relay writes to descriptors 1 and 2
-// directly, never through process.stdout, so it can close the descriptor and open /dev/null in its place, and the
-// reader of the release command's output (a shell or an agent waiting for it to end) is not kept waiting for a step
-// left to finish. The relay leads the step's process group: it outlives the job that started it, a stop signal that
-// reaches the group is left to the step, and it ends the way the step ended, with the same code or signal, as exitPlan()
-// of job-wrapper.mjs gives it; a signal Node does not die by (SIGPIPE, SIGUSR1) ends it at once with the code a shell
-// gives. A step that cannot start is told on descriptor 3, when the job still reads it, and the relay exits 127.
+// reused pid does not count; a zombie counts as gone), or as soon as a write to the job's stdout or stderr fails, that
+// stream goes to the file it already writes to when it is a regular file (a file never breaks), and to /dev/null
+// otherwise. The step never sees a broken pipe. A stream moved off a pipe also lets go of the pipe itself: the relay
+// writes to descriptors 1 and 2 directly, never through process.stdout, so it can close the descriptor and open
+// /dev/null in its place, and the reader of the release command's output (a shell or an agent waiting for it to end) is
+// not kept waiting for a step left to finish. The relay leads the step's process group: it outlives the job that
+// started it, a stop signal that reaches the group is left to the step, and it ends the way the step ended, with the
+// same code or signal, as exitPlan() of job-wrapper.mjs gives it; a signal Node does not die by (SIGPIPE, SIGUSR1) ends
+// it at once with the code a shell gives. A step that cannot start is told on descriptor 3, when the job still reads
+// it, and the relay exits 127.
 import { spawn } from "node:child_process";
 import { closeSync, createWriteStream, openSync, write as fsWrite, writeSync } from "node:fs";
 import { Writable } from "node:stream";
