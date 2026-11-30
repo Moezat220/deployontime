@@ -2,12 +2,12 @@
 // that already passed on this code is skipped, waitForSlot waits in line until a slot is taken (for a nested run,
 // waitForPlace waits until a place under its parent job is), and runJob runs the job in its own process group under
 // the limit. runCommand chains them and returns the exit code; it never ends the process itself. These come in
-// through deps, so tests can drive each step: the clock, sleeping and timers, the health reading, the commit read when
-// the job is queued and again when it starts, the current folder, starting the job, signals sent to it and signals
-// received, messages, notifications and stored notices, and the environment in which a nested run finds the marker
-// of its parent job. The rest is done directly: the slot, line, nested, place and journal files in the folders named
-// by files, the git calls for the project name and the code fingerprint, the process table read by snapshot and
-// killTree, and this process's own pid and node binary.
+// through deps, so tests can drive each step: the clock, sleeping and timers, the watching of the folders a waiting job
+// depends on, the health reading, the commit read when the job is queued and again when it starts, the current folder,
+// starting the job, signals sent to it and signals received, messages, notifications and stored notices, and the
+// environment in which a nested run finds the marker of its parent job. The rest is done directly: the slot, line,
+// nested, place and journal files in the folders named by files, the git calls for the project name and the code
+// fingerprint, the process table read by snapshot and killTree, and this process's own pid and node binary.
 import { spawn as spawnProcess } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { basename } from "node:path";
@@ -43,7 +43,8 @@ import { folderProject, jobProject } from "./project.mjs";
 import { commandHash, commandKey, hasSecret, printable, redactedCommand } from "./redact.mjs";
 import { capacityOf } from "./settings.mjs";
 import { addNested, enqueue, OWNER, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
-import { afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
+import { afterMs, MAX_TIMER_MS, sleepMs, wakeableSleep } from "./timer.mjs";
+import { watchChanges } from "./wake.mjs";
 import { DAY, HOUR, MINUTE } from "./units.mjs";
 import { SCHEDULED_MARKER } from "./tick.mjs";
 import { finishIsolate, journalFacts, makeWorktree, prepareIsolate } from "./worktree.mjs";
@@ -158,7 +159,9 @@ export function lowRoomHint(blocks, configFile) {
  *  waits for it. A slot taken as an extra one is given back when startCrowded() finds that another job started
  *  first inside the settle time. The slot counts as extra when its number is beyond the base slots, so a job that
  *  took a base slot freed a moment earlier is not marked extra.
- *  deps: { now, sleep, readHealth, say, leaving }; leaving() names a signal that asked the job to leave, or null.
+ *  deps: { now, sleep, readHealth, say, leaving, watchFolders }; leaving() names a signal that asked the job to leave,
+ *  or null. watchFolders(dirs), when given, watches the slots and the line (see watchChanges in wake.mjs), so a change
+ *  there ends the wait before its poll; the poll stays, and every watcher is closed on every way out of the wait.
  *  Returns { slot, tally, waitFrom, extra }, { gaveUp: true, tally } or { left: signal, tally }; tally is the waiting
  *  time per gate in ms, and extra is true when the slot is an extra one. */
 export async function waitForSlot(job, deps) {
@@ -170,72 +173,79 @@ export async function waitForSlot(job, deps) {
     let shownPosition = 0;
     let shownAt = 0;
     let hinted = false;
-    for (;;) {
-        const signal = deps.leaving?.() ?? null;
-        if (signal) return { left: signal, tally };
-        const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
-        // One reading per poll, taken only when something needs it; the extra-slot rule and the message reuse it.
-        let reading = null;
-        let verdict = null;
-        const extraNext = extraInQuestion(snap.holders, plan);
-        const liveCpu = extraNext && decide(snap, pid, Infinity).go ? { liveCpu: true } : {};
-        const read = () => (reading ??= deps.readHealth(liveCpu));
-        const health = () => (verdict ??= healthVerdict(read(), settings.health));
-        const busyCpuPct = extraNext ? read().busyCpuPct : null;
-        const room = slotRoom({ holders: snap.holders, nested: snap.nested, busyCpuPct, now: deps.now() }, plan);
-        const max = room.max;
-        const turn = decide(snap, pid, max);
-        const ahead = turn.position - 1;
-        // Only full slots make the health reading irrelevant to a waiter.
-        const slotFree = snap.holders.length < max;
-        const gateHealth = turn.go || slotFree ? health() : null;
-        if (turn.go && gateHealth.ok) {
-            const meta = (n) => (n >= base ? { ...job.slotMeta, extra: true } : job.slotMeta);
-            const slot = takeSlot(pid, label, room.limit ?? max, meta, files);
-            const crowded = slot && room.extra
-                && startCrowded({ ...snapshot({ dirs: files }), mine: slot, now: deps.now() }, plan);
-            if (crowded) releaseSlot(slot, pid);
-            else if (slot) return { slot, tally, waitFrom, ...(slotNumber(slot) >= base ? { extra: true } : {}) };
-        }
-        const heldBy = blockReason({ holders: snap.holders, health: gateHealth, ahead, room, base }, max);
-        const now = deps.now();
-        const giveUp = shouldGiveUp({ startedAt: waitFrom, now, maxWaitMin: maxWait });
-        if (giveUp || turn.position !== shownPosition || now - shownAt > REPEAT_WAIT_LINE_MS) {
-            const all = gateBlocks({ holders: snap.holders, health: health(), ahead, room, base }, max);
-            const why = blockText(all) || "slot lost: another job took it a moment ago";
-            const waited = `${minutesSince(waitFrom, now)} min waited`;
-            if (giveUp) {
-                deps.say(`gave up: exit ${EXIT.gaveUp}, position ${turn.position}, ${waited}; ${why}; `
-                    + "hint: --max-wait 0 waits without limit");
-                return { gaveUp: true, tally };
+    // The slots and the line decide the turn; the health reading is written elsewhere, so it wakes no one.
+    const changes = deps.watchFolders?.([files.slots, files.waitingLine]) ?? null;
+    try {
+        for (;;) {
+            const signal = deps.leaving?.() ?? null;
+            if (signal) return { left: signal, tally };
+            // Counted before the look, so a change during it ends the next wait at once.
+            const seen = changes?.mark();
+            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
+            // One reading per poll, taken only when something needs it; the extra-slot rule and the message reuse it.
+            let reading = null;
+            let verdict = null;
+            const extraNext = extraInQuestion(snap.holders, plan);
+            const liveCpu = extraNext && decide(snap, pid, Infinity).go ? { liveCpu: true } : {};
+            const read = () => (reading ??= deps.readHealth(liveCpu));
+            const health = () => (verdict ??= healthVerdict(read(), settings.health));
+            const busyCpuPct = extraNext ? read().busyCpuPct : null;
+            const room = slotRoom({ holders: snap.holders, nested: snap.nested, busyCpuPct, now: deps.now() }, plan);
+            const max = room.max;
+            const turn = decide(snap, pid, max);
+            const ahead = turn.position - 1;
+            // Only full slots make the health reading irrelevant to a waiter.
+            const slotFree = snap.holders.length < max;
+            const gateHealth = turn.go || slotFree ? health() : null;
+            if (turn.go && gateHealth.ok) {
+                const meta = (n) => (n >= base ? { ...job.slotMeta, extra: true } : job.slotMeta);
+                const slot = takeSlot(pid, label, room.limit ?? max, meta, files);
+                const crowded = slot && room.extra
+                    && startCrowded({ ...snapshot({ dirs: files }), mine: slot, now: deps.now() }, plan);
+                if (crowded) releaseSlot(slot, pid);
+                else if (slot) return { slot, tally, waitFrom, ...(slotNumber(slot) >= base ? { extra: true } : {}) };
             }
-            const limitText = maxWait ? `wait limit ${maxWait} min` : "no wait limit";
-            // Low memory or disk does not pass by itself as a busy CPU does, so the first time it holds the job,
-            // the line says what to do about it.
-            const hint = hinted ? "" : lowRoomHint(all, files.config);
-            if (hint) hinted = true;
-            deps.say(`in line: position ${turn.position}, ${waited}, ${limitText}; ${why}${hint}`);
-            shownPosition = turn.position;
-            shownAt = now;
+            const heldBy = blockReason({ holders: snap.holders, health: gateHealth, ahead, room, base }, max);
+            const now = deps.now();
+            const giveUp = shouldGiveUp({ startedAt: waitFrom, now, maxWaitMin: maxWait });
+            if (giveUp || turn.position !== shownPosition || now - shownAt > REPEAT_WAIT_LINE_MS) {
+                const all = gateBlocks({ holders: snap.holders, health: health(), ahead, room, base }, max);
+                const why = blockText(all) || "slot lost: another job took it a moment ago";
+                const waited = `${minutesSince(waitFrom, now)} min waited`;
+                if (giveUp) {
+                    deps.say(`gave up: exit ${EXIT.gaveUp}, position ${turn.position}, ${waited}; ${why}; `
+                        + "hint: --max-wait 0 waits without limit");
+                    return { gaveUp: true, tally };
+                }
+                const limitText = maxWait ? `wait limit ${maxWait} min` : "no wait limit";
+                // Low memory or disk does not pass by itself as a busy CPU does, so the first time it holds the job,
+                // the line says what to do about it.
+                const hint = hinted ? "" : lowRoomHint(all, files.config);
+                if (hint) hinted = true;
+                deps.say(`in line: position ${turn.position}, ${waited}, ${limitText}; ${why}${hint}`);
+                shownPosition = turn.position;
+                shownAt = now;
+            }
+            const sleptFrom = deps.now();
+            // The first in line, held back from an extra slot only by the settle time, looks again as soon as it has passed.
+            const nap = turn.position === 1 && room.waitMs > 0 ? Math.min(settings.pollMs, room.waitMs) : settings.pollMs;
+            await (changes ? changes.sleep(nap, seen, deps.sleep) : deps.sleep(nap));
+            // A poll that ends with a signal pending is not booked: the job leaves at the top of the loop.
+            if (deps.leaving?.()) continue;
+            addWait(tally, heldBy, deps.now() - sleptFrom);
         }
-        const sleptFrom = deps.now();
-        // The first in line, held back from an extra slot only by the settle time, looks again as soon as it has passed.
-        const nap = turn.position === 1 && room.waitMs > 0 ? Math.min(settings.pollMs, room.waitMs) : settings.pollMs;
-        await deps.sleep(nap);
-        // A poll that ends with a signal pending is not booked: the job leaves at the top of the loop.
-        if (deps.leaving?.()) continue;
-        addWait(tally, heldBy, deps.now() - sleptFrom);
-    }
+    } finally { changes?.close(); }
 }
 
 /** Waits until a nested run holds one of the settings.nestedPerJob places under its parent job. Only the parent's
  *  places count: no slot, no line and no health gate, so a nested run can never wait for its own outer job. Nested
  *  runs that wait under the same parent take the places in the order their notes were written. job: { pid, label,
- *  parent, maxWait, settings, files }, where parent is the job from outerJob(). deps: { now, sleep, say, leaving },
- *  as for waitForSlot. Returns { place, tally, waitFrom, atOnce }, where atOnce is true when the first look found a
- *  place, { gaveUp: true, tally }, { left: signal, tally }, or { parentGone: true, tally, waitFrom } once the parent
- *  has ended: the run is then no longer inside a job, and must not start without a slot. The parent is checked on
- *  every poll, and once more after a place was taken. */
+ *  parent, maxWait, settings, files }, where parent is the job from outerJob(). deps: { now, sleep, say, leaving,
+ *  watchFolders }, as for waitForSlot; the places, the nested notes and the slots are watched. Returns { place, tally,
+ *  waitFrom, atOnce }, where atOnce is true when the first look found a place, { gaveUp: true, tally },
+ *  { left: signal, tally }, or { parentGone: true, tally, waitFrom } once the parent has ended: the run is then no
+ *  longer inside a job, and must not start without a slot. The parent is checked on every poll, and once more after a
+ *  place was taken. */
 export async function waitForPlace(job, deps) {
     const { pid, label, parent, maxWait, settings, files } = job;
     const max = settings.nestedPerJob;
@@ -246,47 +256,52 @@ export async function waitForPlace(job, deps) {
     const waitFrom = deps.now();
     let shownPosition = 0;
     let shownAt = 0;
-    for (;;) {
-        const signal = deps.leaving?.() ?? null;
-        if (signal) return { left: signal, tally };
-        const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
-        if (!stillRunning(parent, snap)) return { parentGone: true, tally, waitFrom };
-        const taken = snap.places.filter((p) => p.parent === key).length;
-        const waiters = snap.nested.filter((n) => n.waiting && under(n)).sort((a, b) => a.at - b.at || a.pid - b.pid);
-        const index = waiters.findIndex((n) => n.pid === pid);
-        const position = index < 0 ? waiters.length + 1 : index + 1;
-        if (position <= max - taken) {
-            const place = takePlace(pid, label, key, max, files);
-            if (place && !stillRunning(parent, snapshot({ dirs: files }))) {
-                releaseSlot(place, pid);
-                return { parentGone: true, tally, waitFrom };
+    // The places taken, the order of the nested notes, and the parent's own slot or note decide the turn.
+    const changes = deps.watchFolders?.([files.places, files.nested, files.slots]) ?? null;
+    try {
+        for (;;) {
+            const signal = deps.leaving?.() ?? null;
+            if (signal) return { left: signal, tally };
+            const seen = changes?.mark();
+            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
+            if (!stillRunning(parent, snap)) return { parentGone: true, tally, waitFrom };
+            const taken = snap.places.filter((p) => p.parent === key).length;
+            const waiters = snap.nested.filter((n) => n.waiting && under(n)).sort((a, b) => a.at - b.at || a.pid - b.pid);
+            const index = waiters.findIndex((n) => n.pid === pid);
+            const position = index < 0 ? waiters.length + 1 : index + 1;
+            if (position <= max - taken) {
+                const place = takePlace(pid, label, key, max, files);
+                if (place && !stillRunning(parent, snapshot({ dirs: files }))) {
+                    releaseSlot(place, pid);
+                    return { parentGone: true, tally, waitFrom };
+                }
+                if (place) return { place, tally, waitFrom, atOnce: shownPosition === 0 && !Object.keys(tally).length };
             }
-            if (place) return { place, tally, waitFrom, atOnce: shownPosition === 0 && !Object.keys(tally).length };
-        }
-        const ahead = position - 1;
-        const why = taken >= max
-            ? `no free nested place: ${taken} of ${max} taken under "${parent.label}", pid ${parent.pid}`
-            : ahead > 0 ? `not first in line under "${parent.label}": ${ahead} ahead`
-                : "place lost: another nested run took it a moment ago";
-        const now = deps.now();
-        const giveUp = shouldGiveUp({ startedAt: waitFrom, now, maxWaitMin: maxWait });
-        if (giveUp || position !== shownPosition || now - shownAt > REPEAT_WAIT_LINE_MS) {
-            const waited = `${minutesSince(waitFrom, now)} min waited`;
-            if (giveUp) {
-                deps.say(`gave up: exit ${EXIT.gaveUp}, nested position ${position}, ${waited}; ${why}; `
-                    + "hint: --max-wait 0 waits without limit, and nestedPerJob in config.json sets the places");
-                return { gaveUp: true, tally };
+            const ahead = position - 1;
+            const why = taken >= max
+                ? `no free nested place: ${taken} of ${max} taken under "${parent.label}", pid ${parent.pid}`
+                : ahead > 0 ? `not first in line under "${parent.label}": ${ahead} ahead`
+                    : "place lost: another nested run took it a moment ago";
+            const now = deps.now();
+            const giveUp = shouldGiveUp({ startedAt: waitFrom, now, maxWaitMin: maxWait });
+            if (giveUp || position !== shownPosition || now - shownAt > REPEAT_WAIT_LINE_MS) {
+                const waited = `${minutesSince(waitFrom, now)} min waited`;
+                if (giveUp) {
+                    deps.say(`gave up: exit ${EXIT.gaveUp}, nested position ${position}, ${waited}; ${why}; `
+                        + "hint: --max-wait 0 waits without limit, and nestedPerJob in config.json sets the places");
+                    return { gaveUp: true, tally };
+                }
+                const limitText = maxWait ? `wait limit ${maxWait} min` : "no wait limit";
+                deps.say(`in line for a nested place: position ${position}, ${waited}, ${limitText}; ${why}`);
+                shownPosition = position;
+                shownAt = now;
             }
-            const limitText = maxWait ? `wait limit ${maxWait} min` : "no wait limit";
-            deps.say(`in line for a nested place: position ${position}, ${waited}, ${limitText}; ${why}`);
-            shownPosition = position;
-            shownAt = now;
+            const sleptFrom = deps.now();
+            await (changes ? changes.sleep(settings.pollMs, seen, deps.sleep) : deps.sleep(settings.pollMs));
+            if (deps.leaving?.()) continue;
+            addWait(tally, [{ gate: "nested" }], deps.now() - sleptFrom);
         }
-        const sleptFrom = deps.now();
-        await deps.sleep(settings.pollMs);
-        if (deps.leaving?.()) continue;
-        addWait(tally, [{ gate: "nested" }], deps.now() - sleptFrom);
-    }
+    } finally { changes?.close(); }
 }
 
 /** Runs the job in a slot it holds and resolves with the exit code for `run`. job: { pid, label, project, cwd, cmd
@@ -488,7 +503,7 @@ export function runJob(job, slot, deps) {
         // with nothing to stop it: what is left there is stopped before the slot is freed, so it never runs on outside
         // the slots and the run limit. A job that exited by itself may leave a process on purpose, such as a dev
         // server, or nested runs that go on alone once their parent ended; those are left alone.
-        const left = signal ? await stopLeftGroup(child.pid, { graceMs: killGraceMs, sleep: deps.sleep ?? sleepFor, kill: deps.kill }) : null;
+        const left = signal ? await stopLeftGroup(child.pid, { graceMs: killGraceMs, sleep: deps.sleep ?? sleepMs, kill: deps.kill }) : null;
         if (stopping) return endStopped();
         if (ended) return;
         if (left) say(leftText(left, label, killGraceMs));
@@ -605,13 +620,12 @@ export function journalWriter({ label, folder, cwd, priority, queuedAt, command:
     };
 }
 
-const sleepFor = (ms) => new Promise((done) => setTimeout(done, ms));
-
 /** The deps of the real command. readHealth, notify and after(minutes, fn) come from the entry point. */
 export function realDeps({ readHealth, notify, after }) {
     return {
         now: Date.now,
-        sleep: sleepFor,
+        sleep: sleepMs,
+        watchFolders: watchChanges,
         readHealth,
         spawn: spawnProcess,
         say: (text) => process.stderr.write(`dotime-queue: ${printable(text)}\n`),

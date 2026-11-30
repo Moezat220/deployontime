@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { after } from "node:test";
 
 const created = [];
@@ -215,6 +216,41 @@ fs.writeFileSync(args.find((a) => a.startsWith("--report-path=")).slice(14), "[]
 }
 
 export const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** A stand-in for fs.watch(dir, options, listener): each watcher is an emitter with close(), and emit(dir, name)
+ *  calls the listener of every open watcher of that folder. A folder in missing throws ENOENT, as fs.watch does for a
+ *  folder that is not there; the set may be changed later. */
+export function fakeWatch(missing = new Set()) {
+    const made = [];
+    const watch = (dir, options, listener) => {
+        if (missing.has(dir)) throw Object.assign(new Error(`no such folder: ${dir}`), { code: "ENOENT" });
+        const watcher = Object.assign(new EventEmitter(), { dir, options, listener, closed: false });
+        watcher.close = () => { watcher.closed = true; };
+        made.push(watcher);
+        return watcher;
+    };
+    const live = () => made.filter((w) => !w.closed);
+    const emit = (dir, name, event = "rename") => { for (const w of live()) if (w.dir === dir) w.listener(event, name); };
+    return { watch, made, live, emit };
+}
+
+/** Timers as later(ms, fn) takes them, returning a function that cancels the timer; they fire only when fire() is
+ *  called. pending lists the times of the timers not yet fired or cancelled, made counts every timer set. */
+export function fakeTimers() {
+    const waiting = new Set();
+    let made = 0;
+    return {
+        later: (ms, fn) => {
+            const timer = { ms, fn };
+            waiting.add(timer);
+            made++;
+            return () => waiting.delete(timer);
+        },
+        fire() { for (const timer of [...waiting]) { waiting.delete(timer); timer.fn(); } },
+        get pending() { return [...waiting].map((t) => t.ms); },
+        get made() { return made; },
+    };
+}
 
 // Job scripts, run with `node -e`. The two that write a pid write it under a temporary name and then move it into
 // place, so a test that waits for the file to exist never reads it half written: an empty file reads as pid 0, and

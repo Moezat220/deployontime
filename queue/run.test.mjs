@@ -11,7 +11,9 @@ import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ended, fastClock, FOREVER, isolateProcess, pidIn, readNotices, savePid, tempDir, track, until, withChild } from "./testkit.mjs";
+import {
+    ended, fakeTimers, fakeWatch, fastClock, FOREVER, isolateProcess, pidIn, readNotices, savePid, tempDir, track, until, withChild,
+} from "./testkit.mjs";
 
 isolateProcess("run");
 const { EXIT, journalWriter, lowRoomHint, ownJobOf, planJob, realDeps, reasonOf, runCommand, runJob, viaNested, waitForSlot } = await import("./run.mjs");
@@ -27,7 +29,8 @@ const { placeKey } = await import("./nested.mjs");
 const { notify, runNotifyCommand } = await import("./notify.mjs");
 const { addNotice } = await import("./notices.mjs");
 const { gitState } = await import("./git.mjs");
-const { afterMs } = await import("./timer.mjs");
+const { afterMs, sleepMs } = await import("./timer.mjs");
+const { watchChanges } = await import("./wake.mjs");
 const { probeGroupOf, probeProcessAges } = await import("./probes.mjs");
 const { parseElapsed } = await import("./ps.mjs");
 
@@ -562,11 +565,174 @@ test("capacity: with nothing set on a many-core computer, the next job takes an 
     assert.deepEqual([got.extra, got.slot.endsWith("slot-4.json")], [true, true]);
 });
 
+// ---- waking a waiting job: watchers on fakeWatch, settle timers on fakeTimers, and polls that end only when the
+// test ends them, so nothing here passes because a poll happened to pass ----
+
+function wakeKit() {
+    const w = fakeWatch(), timers = fakeTimers(), polls = [], opened = [];
+    let leaving = null;
+    const watchFolders = (dirs) => {
+        const changes = watchChanges(dirs, { watch: w.watch, later: timers.later });
+        opened.push(dirs);
+        return changes;
+    };
+    const sleep = (ms, { signal } = {}) => new Promise((end) => { polls.push({ ms, signal, end }); });
+    return {
+        w, timers, polls, opened, watchFolders, sleep, leaving: () => leaving,
+        /** An entry of dir changed: the watchers report it and the settle time passes. */
+        change(dir, name) { w.emit(dir, name); timers.fire(); },
+        /** Ends every wait still under way: a signal asks the job to leave and every poll ends. */
+        stop() { leaving = "SIGTERM"; for (const poll of polls) poll.end(); },
+    };
+}
+/** "ended" when the promise has settled once every pending callback has run, else "waiting". */
+const state = (promise) => Promise.race([promise.then(() => "ended", () => "ended"), new Promise((r) => setImmediate(() => r("waiting")))]);
+const slotDeps = (kit, fields = {}) => ({
+    now: () => NOW, sleep: kit.sleep, readHealth: () => CALM, say: () => {}, leaving: kit.leaving, watchFolders: kit.watchFolders, ...fields,
+});
+
+test("waitForSlot: a freed slot starts the next job at once, with no poll having passed", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    const waiting = waitForSlot(waiter(box), slotDeps(kit));
+    try {
+        await until(() => kit.polls.length === 1);
+        assert.deepEqual(kit.opened, [[box.ctx.files.slots, box.ctx.files.waitingLine]], "the slots and the line are watched");
+        rmSync(blocker);
+        kit.change(box.ctx.files.slots, "slot-0.json");
+        assert.equal(await state(waiting), "ended");
+        const got = await waiting;
+        assert.deepEqual([typeof got.slot, kit.polls.length, kit.polls[0].ms, kit.polls[0].signal.aborted], ["string", 1, 60, true]);
+        assert.deepEqual([kit.w.live(), kit.timers.pending], [[], []], "every watcher and timer is closed");
+    } finally { kit.stop(); }
+});
+
+test("waitForSlot: a woken look that finds the slots full reads no health and is followed by a full poll", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    let readings = 0;
+    const waiting = waitForSlot(waiter(box), slotDeps(kit, { readHealth: () => { readings++; return CALM; } }));
+    try {
+        await until(() => kit.polls.length === 1);
+        assert.equal(readings, 1, "the first look reads the health for the line it prints");
+        enqueue(process.pid, "mobile-app: lint", false, box.ctx.files);
+        kit.change(box.ctx.files.waitingLine, "1700000000000-4242.json");
+        await until(() => kit.polls.length === 2);
+        assert.deepEqual([readings, kit.polls[1].ms, kit.timers.pending], [1, 60, []]);
+        assert.equal(await state(waiting), "waiting", "a look that changes nothing for the job ends in a normal wait");
+    } finally { kit.stop(); }
+    assert.equal((await waiting).left, "SIGTERM");
+});
+
+test("waitForSlot: with a bad health reading a freed slot does not start the job; the poll starts it once the reading is good", async () => {
+    const box = sandbox({ slots: 1, health: { minFreeDiskGB: 12 } }), kit = wakeKit();
+    const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    let reading = { ...CALM, diskGB: 3 };
+    const waiting = waitForSlot(waiter(box), slotDeps(kit, { readHealth: () => reading }));
+    try {
+        await until(() => kit.polls.length === 1);
+        rmSync(blocker);
+        kit.change(box.ctx.files.slots, "slot-0.json");
+        await until(() => kit.polls.length === 2);
+        assert.deepEqual([slots(box), await state(waiting)], [[], "waiting"], "the health gate holds it as before");
+        reading = CALM;
+        const made = kit.timers.made;
+        kit.polls[1].end();
+        const got = await waiting;
+        assert.deepEqual([typeof got.slot, kit.polls.length, kit.timers.made], ["string", 2, made], "started on the poll, with no event");
+    } finally { kit.stop(); }
+});
+
+test("waitForSlot: the wait limit still ends a wait that watches, and closes every watcher and timer", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    let now = NOW;
+    const sleep = async (ms) => { now += ms; };
+    const got = await waitForSlot(waiter(box, { maxWait: 0.003 }), slotDeps(kit, { now: () => now, sleep }));
+    assert.deepEqual([got.gaveUp, kit.opened.length, kit.w.made.length, kit.w.live(), kit.timers.pending], [true, 1, 2, [], []]);
+});
+
+test("waitForSlot: a signal still takes a watching job out of the line, and its watchers are closed", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    const waiting = waitForSlot(waiter(box), slotDeps(kit));
+    await until(() => kit.polls.length === 1);
+    kit.stop();
+    assert.deepEqual(await waiting, { left: "SIGTERM", tally: {} });
+    assert.deepEqual([kit.w.made.length, kit.w.live()], [2, []]);
+});
+
+test("waitForSlot: an exception from the health gate closes the watchers before it is passed on", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    const readHealth = () => { throw new Error("the health probe failed"); };
+    await assert.rejects(waitForSlot(waiter(box), slotDeps(kit, { readHealth })), /the health probe failed/);
+    assert.deepEqual([kit.w.made.length, kit.w.live()], [2, []]);
+});
+
+test("waitForSlot: when a slot is freed every waiter may wake, and still they start in line order, one per free slot", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    const jobs = ["first", "second", "third"].map((name, n) => {
+        const pid = track(spawn(NODE, ["-e", FOREVER], { stdio: "ignore" })).pid;
+        const ticket = enqueue(pid, `shop-api: ${name}`, false, box.ctx.files, Date.now() - 3000 + n);
+        return { pid, ticket, name };
+    });
+    const waits = jobs.map((job) => waitForSlot(waiter(box, { pid: job.pid, label: `shop-api: ${job.name}` }), slotDeps(kit)));
+    const started = [];
+    const holders = () => slots(box).map((s) => jobs.find((job) => job.pid === s.pid)?.name ?? "blocker");
+    try {
+        await until(() => kit.polls.length === 3);
+        let free = blocker;
+        for (const job of jobs) {
+            rmSync(free);
+            kit.change(box.ctx.files.slots, "slot-0.json");
+            const states = await Promise.all(waits.map(state));
+            const now = jobs.filter((_, n) => states[n] === "ended" && !started.includes(jobs[n].name)).map((j) => j.name);
+            started.push(...now);
+            assert.deepEqual([now, holders()], [[job.name], [job.name]], "one job starts, the first in line, and holds the only slot");
+            free = (await waits[jobs.indexOf(job)]).slot;
+            rmSync(job.ticket);
+        }
+        assert.deepEqual(started, ["first", "second", "third"]);
+    } finally { kit.stop(); }
+});
+
+test("run: a nested run starts as soon as its parent's place is freed, with no poll having passed", async () => {
+    const { box, blocker } = fullPlacesBox({ pollMs: 60_000 }), kit = wakeKit();
+    const d = nestedDeps(box, { sleep: kit.sleep, watchFolders: kit.watchFolders });
+    const run = settle(runCommand(["run", "--label", "docs-site: unit tests", "--max-wait", "0", "--", NODE, "-e", "process.exit(0)"], box.ctx, d.deps));
+    const started = "starts now that a nested place is free: no slot, no place in line, no health gate";
+    try {
+        await until(() => d.said.length === 1 && kit.polls.length === 1);
+        const { places: placesDir, nested, slots: slotsDir } = box.ctx.files;
+        assert.deepEqual(kit.opened, [[placesDir, nested, slotsDir]], "the places, the nested notes and the slots are watched");
+        rmSync(blocker);
+        kit.change(placesDir, blocker.split("/").at(-1));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(d.said.at(-1), `nested: inside "docs-site: test suite", pid ${process.ppid}; ${started}`);
+        assert.equal(await run.result, 0);
+        assert.deepEqual([kit.polls.length, kit.polls[0].ms, kit.polls[0].signal.aborted, kit.w.live()], [1, 60_000, true, []]);
+    } finally {
+        if (!run.done) { kit.stop(); d.signals.emit("SIGTERM"); }
+    }
+});
+
 // ---- realDeps ----
 
 test("realDeps: the real command reads git and stores notices through the same deps the tests replace", () => {
     const real = realDeps({ readHealth: () => CALM, notify: () => {}, after: () => null });
     assert.deepEqual([real.gitState, real.addNotice, real.signals], [gitState, addNotice, process]);
+});
+
+test("realDeps: a wait sleeps on a timer it can cut short, and watches its folders with watchChanges", () => {
+    const real = realDeps({ readHealth: () => CALM, notify: () => {}, after: () => null });
+    assert.deepEqual([real.sleep, real.watchFolders], [sleepMs, watchChanges]);
 });
 
 // ---- journalWriter ----

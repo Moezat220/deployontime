@@ -2,7 +2,7 @@ import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { until } from "./testkit.mjs";
-import { afterMinutes, afterMs, MAX_TIMER_MS, wakeableSleep } from "./timer.mjs";
+import { afterMinutes, afterMs, MAX_TIMER_MS, sleepMs, wakeableSleep } from "./timer.mjs";
 
 // Stands in for setTimeout: keeps each timer so the test fires it by hand.
 function manualTimers() {
@@ -71,4 +71,41 @@ test("wakeableSleep: wake() ends the sleep under way, and every later sleep ends
     assert.equal(sleeps.pending(), 0);
     await sleeps.sleep(3000);
     assert.equal(sleeps.pending(), 0);
+});
+
+test("sleepMs: ends when its time has passed, or at once when its signal is aborted, and then clears its timer", async () => {
+    const timers = manualTimers(), cleared = [];
+    const unschedule = (timer) => cleared.push(timer);
+    let ended = false;
+    sleepMs(3000, {}, timers.schedule, unschedule).then(() => { ended = true; });
+    assert.deepEqual(timers.set.map((t) => t.ms), [3000]);
+    timers.fireNext();
+    await until(() => ended);
+    const stop = new AbortController();
+    ended = false;
+    const slept = sleepMs(3000, { signal: stop.signal }, timers.schedule, unschedule).then(() => { ended = true; });
+    stop.abort();
+    await slept;
+    assert.deepEqual([ended, cleared.includes(timers.set[1])], [true, true]);
+    const aborted = new AbortController();
+    aborted.abort();
+    await sleepMs(3000, { signal: aborted.signal }, timers.schedule, unschedule);
+    assert.equal(timers.set.length, 2, "a signal aborted already sets no timer");
+});
+
+test("sleepMs: the timer is a real one that keeps the process waiting, and an abort leaves none behind", async () => {
+    const stop = new AbortController();
+    const slept = sleepMs(60_000, { signal: stop.signal });
+    assert.equal(process.getActiveResourcesInfo().includes("Timeout"), true);
+    stop.abort();
+    await slept;
+    assert.equal(process.getActiveResourcesInfo().includes("Timeout"), false);
+});
+
+test("wakeableSleep: hands the options of each sleep on to the sleep it wraps", async () => {
+    const seen = [];
+    const sleeps = wakeableSleep(async (ms, options) => { seen.push([ms, options]); });
+    const options = { signal: new AbortController().signal };
+    await sleeps.sleep(50, options);
+    assert.deepEqual(seen, [[50, options]]);
 });

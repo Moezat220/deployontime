@@ -144,6 +144,13 @@ prints `left behind: processes of "<label>" were still in its group after it end
 the wrapper, as after `pkill -9 node`, the next queue command that finds its slot does the same before it frees it (see
 [Cut-off runs](#cut-off-runs)).
 
+A waiting job looks at the line again as soon as an entry in `slots/` or `line/` of the state folder changes, for
+example when a job ends and gives its slot back, and a nested run that waits for a place as soon as one in `places/`,
+`nested/` or `slots/` changes; otherwise it looks every `pollMs` (3 seconds). Changes that come close together give
+one look, and a temporary file being written gives none. A look woken this way is the same look as one after a poll:
+the same health gate, and the same health reading, shared between waiting jobs for up to `pollMs`. Where a folder
+cannot be watched, or its watcher fails, the job looks every `pollMs`.
+
 | Option | Effect |
 | --- | --- |
 | `--label "<project>: <task>"` | Names the job. The text before the colon is its project. At most 200 characters, with no control characters or direction marks (exit 2). Default: `unnamed`. |
@@ -1682,7 +1689,7 @@ The gate is checked only before a job starts. A running job is never stopped bec
 
 | Reading | Taken from | Holds a job when |
 | --- | --- | --- |
-| Load | 1-minute load average per core, and the share of CPU time in use since the last shared reading, when that was half a second to 5 seconds ago, or else over one second. While jobs wait, a new shared reading is taken about every `pollMs`, so the span is about `pollMs` when that is between half a second and about 5 seconds. With a shorter `pollMs` a reading waits until half a second has passed; from about 5 seconds up, the saved CPU times are always too old, and every reading that measures the CPU waits one second. | above `health.loadPerCore` while the CPU is at least `health.busyCpuPct` percent busy |
+| Load | 1-minute load average per core, and the share of CPU time in use since the last shared reading, when that was half a second to 5 seconds ago, or else over one second. While jobs wait, a new shared reading is taken at most once per `pollMs`, and about every `pollMs` while a waiting job needs one, so the span is about `pollMs` when that is between half a second and about 5 seconds. With a shorter `pollMs` a reading waits until half a second has passed; from about 5 seconds up, the saved CPU times are always too old, and every reading that measures the CPU waits one second. | above `health.loadPerCore` while the CPU is at least `health.busyCpuPct` percent busy |
 | Free memory | on macOS the free percentage that `memory_pressure` reports; on Linux `MemAvailable` as a share of `MemTotal` in `/proc/meminfo` | below `health.minFreeMemPct` |
 | Free disk | the space free for users on the disk that holds `/`, as `df` counts it, read through Node's `statfs` | below `health.minFreeDiskGB` |
 | Battery | `pmset -g batt` on macOS; on Linux the batteries and chargers in `/sys/class/power_supply` (batteries of a mouse, keyboard or phone do not count) | at or below `health.minBatteryPct` while on battery |
@@ -1988,7 +1995,7 @@ default. Only a missing file is silent.
 | `flakyWindowDays` | 14 | How many days back the [flaky flag](#flaky-checks) and `dotime-queue flaky` read the journal. A whole number, at least 1. |
 | `notifyDoneMin` | 5 | A job that ran at least this many minutes sends a [done notice](#notices) when it ends. 0 sends one for every job that ran. |
 | `maxWaitMin` | 60 | Default for `--max-wait`. `0`: no limit. |
-| `pollMs` | 3000 | How often a waiting job looks at the line and reads the health. Above 0. |
+| `pollMs` | 3000 | How often a waiting job looks at the line when no change in its folders wakes it sooner (see [`run`](#run)), and how long a health reading is shared between waiting jobs. Above 0. |
 | `health.loadPerCore` | 1.0 | Gate shuts above this 1-minute load per core, while the CPU is busy now. Above 0. |
 | `health.busyCpuPct` | 90 | A load above `health.loadPerCore` shuts the gate only while this percent of CPU time, or more, is in use since the last shared reading (half a second to 5 seconds) or over one second. Above 0, at most 100. |
 | `health.minFreeMemPct` | 20 | Gate shuts below this free memory, in percent, as `memory_pressure` reports it on macOS or `/proc/meminfo` gives it on Linux. |
@@ -2235,10 +2242,11 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `proctree.mjs` | Process trees: descendants, ancestors, a job's pids and CPU; group signals and stops, also of what a job left in its group. | library | Sends signals; runs `ps` when no listing is given. |
 | `files.mjs` | JSON read with warnings (regular files only), the read of a file another program wrote for the queue (a regular file of this user, or of any user when asked, no link followed, with a size cap), atomic JSON write, removal of abandoned temporary files, append with folder (to a regular file that is not a link, ending a cut-off last line first). | library | Reads, writes and removes the files it is handed. |
 | `timer.mjs` | Timers that can be cancelled, also ones longer than one Node timer can hold, and a sleep that can be ended early. | library | Sets and clears timers. |
+| `wake.mjs` | Wakes a waiting job as soon as an entry of a folder its turn depends on changes, with the poll as the fallback; events close together give one look, a temporary file none. | library | Watches folders without keeping the process alive; sets and clears timers. |
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |
 | `stats.mjs` | The percentile that limits and `history` share. | library | None. |
 | `units.mjs` | Time units and rounding. | library | None. |
-| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform or with another core count (`asCores`), one started with a faster clock (`fastClock`) or one that marks its first clock reading (`clockSeen`), job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
+| `testkit.mjs` | Test helpers: temp folders, started processes, isolated git and state folder, stored notices, a script started as on another platform or with another core count (`asCores`), one started with a faster clock (`fastClock`) or one that marks its first clock reading (`clockSeen`), a stand-in for `fs.watch` (`fakeWatch`) and timers fired by hand (`fakeTimers`), job scripts that write a whole pid, and whether a pid has ended. | test helper | Creates and removes temp folders, signals processes the tests started. |
 
 ## Tests
 

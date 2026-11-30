@@ -23,19 +23,35 @@ export function afterMs(ms, fn) {
     return () => clearTimeout(timer);
 }
 
-/** Wraps sleep(ms) so that wake() ends the current sleeps and makes every later one end at once. A sleep that has
- *  ended, either way, is dropped from the list of sleeps to wake, so many sleeps in a row keep nothing.
- *  pending() is the number of sleeps that have not ended. */
+/** A sleep of ms on a timer that keeps the process waiting. It ends early, and clears its timer, when options.signal
+ *  is aborted; a signal aborted already sets no timer. schedule and unschedule stand in for setTimeout and
+ *  clearTimeout. */
+export function sleepMs(ms, { signal } = {}, schedule = setTimeout, unschedule = clearTimeout) {
+    return new Promise((resolve) => {
+        if (signal?.aborted) return resolve();
+        const finish = () => {
+            unschedule(timer);
+            signal?.removeEventListener("abort", finish);
+            resolve();
+        };
+        const timer = schedule(finish, ms);
+        signal?.addEventListener("abort", finish, { once: true });
+    });
+}
+
+/** Wraps sleep(ms, options) so that wake() ends the current sleeps and makes every later one end at once; options
+ *  are handed on. A sleep that has ended, either way, is dropped from the list of sleeps to wake, so many sleeps in a
+ *  row keep nothing. pending() is the number of sleeps that have not ended. */
 export function wakeableSleep(sleep) {
     const sleeping = new Set();
     let woken = false;
     return {
-        sleep(ms) {
+        sleep(ms, options) {
             if (woken) return Promise.resolve();
             return new Promise((resolve) => {
                 const finish = () => { if (sleeping.delete(finish)) resolve(); };
                 sleeping.add(finish);
-                sleep(ms).then(finish);
+                sleep(ms, options).then(finish);
             });
         },
         wake() {

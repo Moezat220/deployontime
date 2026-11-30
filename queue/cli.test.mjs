@@ -315,6 +315,24 @@ test("run: with the only slot taken, the next job waits, says why, and starts wh
     assert.deepEqual(Object.keys(lint.waitBy), ["slots"]);
 });
 
+test("run: a waiting job starts as soon as the slot is given back, long before its next poll", async () => {
+    // With a poll of a minute, the second job could only start this soon on the wake-up.
+    const box = sandbox({ config: { slots: 1, pollMs: 60_000 } }), release = join(box.work, "release");
+    const first = start(box, ["run", "--label", "docs-site: build", "--", NODE, "-e", untilFile(release)]);
+    await until(() => slots(box)[0]?.pgid);
+    const second = start(box, ["run", "--label", "shop-api: lint", "--", NODE, "-e", "process.exit(0)"]);
+    let ended = null;
+    second.done.then((result) => { ended = result; });
+    await until(() => second.seen.stderr.includes("in line: position 1"));
+    writeFileSync(release, "");
+    assert.equal((await first.done).code, 0);
+    await until(() => ended, 20_000);
+    assert.equal(ended.code, 0, ended.stderr);
+    const [build, lint] = ["docs-site: build", "shop-api: lint"].map((label) => journal(box).find((line) => line.label === label));
+    assert.deepEqual([build.outcome, lint.outcome], ["ran", "ran"]);
+    assert.equal(Date.parse(lint.startedAt) >= Date.parse(build.endedAt), true, "the second job started after the first ended");
+});
+
 test("run: a caller's environment cannot raise the slot count", async () => {
     const box = sandbox({ config: { slots: 1 } });
     takeSlot(process.pid, "docs-site: build", 1, {}, { slots: join(box.home, "slots"), waitingLine: join(box.home, "line") });
