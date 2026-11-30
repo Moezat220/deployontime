@@ -30,7 +30,7 @@ const { notify, runNotifyCommand } = await import("./notify.mjs");
 const { addNotice } = await import("./notices.mjs");
 const { gitState } = await import("./git.mjs");
 const { afterMs, sleepMs } = await import("./timer.mjs");
-const { watchChanges } = await import("./wake.mjs");
+const { SETTLE_MS, watchChanges } = await import("./wake.mjs");
 const { probeGroupOf, probeProcessAges } = await import("./probes.mjs");
 const { parseElapsed } = await import("./ps.mjs");
 
@@ -608,6 +608,26 @@ test("waitForSlot: a freed slot starts the next job at once, with no poll having
     } finally { kit.stop(); }
 });
 
+test("waitForSlot: a slot freed while the job looks at the line, before it waits, starts it with no poll having passed", async () => {
+    const box = sandbox({ slots: 1 }), kit = wakeKit();
+    const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    let looks = 0;
+    // The first look reads the health for the line it prints; the slot is given back right then, after the slots were read.
+    const readHealth = () => {
+        if (++looks === 1) { rmSync(blocker); kit.w.emit(box.ctx.files.slots, "slot-0.json"); }
+        return CALM;
+    };
+    const waiting = waitForSlot(waiter(box), slotDeps(kit, { readHealth }));
+    try {
+        await until(() => kit.polls.length === 1);
+        assert.deepEqual(kit.timers.pending, [SETTLE_MS], "the change before the wait is remembered");
+        kit.timers.fire();
+        const got = await waiting;
+        assert.deepEqual([typeof got.slot, kit.polls.length, kit.polls[0].signal.aborted], ["string", 1, true]);
+    } finally { kit.stop(); }
+});
+
 test("waitForSlot: a woken look that finds the slots full reads no health and is followed by a full poll", async () => {
     const box = sandbox({ slots: 1 }), kit = wakeKit();
     takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
@@ -721,6 +741,24 @@ test("run: a nested run starts as soon as its parent's place is freed, with no p
     } finally {
         if (!run.done) { kit.stop(); d.signals.emit("SIGTERM"); }
     }
+});
+
+test("run: a nested run that waits for a place closes its watchers when it gives up and when a signal takes it out", async () => {
+    const args = ["run", "--label", "docs-site: unit tests", "--max-wait", "0.5", "--", NODE, "-e", "process.exit(0)"];
+    const limited = fullPlacesBox(), kit = wakeKit();
+    let now = NOW;
+    const sleep = async (ms) => { now += ms; };
+    const d = nestedDeps(limited.box, { now: () => now, sleep, watchFolders: kit.watchFolders, spawn: assert.fail });
+    assert.equal(await runCommand(args, limited.box.ctx, d.deps), EXIT.gaveUp);
+    assert.deepEqual([kit.opened.length, kit.w.made.length, kit.w.live(), kit.timers.pending], [1, 3, [], []]);
+    const left = fullPlacesBox(), other = wakeKit();
+    const e = nestedDeps(left.box, { sleep: other.sleep, watchFolders: other.watchFolders, spawn: assert.fail });
+    const run = settle(runCommand(args, left.box.ctx, e.deps));
+    await until(() => other.polls.length === 1);
+    e.signals.emit("SIGTERM");
+    other.stop();
+    assert.equal(await run.result, EXIT.left);
+    assert.deepEqual([other.w.made.length, other.w.live()], [3, []]);
 });
 
 // ---- realDeps ----

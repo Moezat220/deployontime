@@ -94,12 +94,14 @@ test("sleepMs: ends when its time has passed, or at once when its signal is abor
 });
 
 test("sleepMs: the timer is a real one that keeps the process waiting, and an abort leaves none behind", async () => {
+    const timeouts = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+    const before = timeouts();
     const stop = new AbortController();
     const slept = sleepMs(60_000, { signal: stop.signal });
-    assert.equal(process.getActiveResourcesInfo().includes("Timeout"), true);
+    assert.equal(timeouts(), before + 1);
     stop.abort();
     await slept;
-    assert.equal(process.getActiveResourcesInfo().includes("Timeout"), false);
+    assert.equal(timeouts(), before);
 });
 
 test("wakeableSleep: hands the options of each sleep on to the sleep it wraps", async () => {

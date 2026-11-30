@@ -3,8 +3,8 @@
 // folder that cannot be watched (missing, or no watching on this system) is tried again at the next look, a watcher
 // that fails is closed, and a change that no event reports is found by the next poll as before. Changes are counted,
 // so one that comes between the look and the wait is not lost. Events close together give one look: each one starts
-// the short settle time again. The event of a temporary file (tempName in files.mjs) is no change: it is a write in
-// progress, and the look itself writes such files when it tries a slot or place.
+// the short settle time again. An event that names a temporary file (tempName in files.mjs) is no change: it is a
+// write in progress, and the look itself writes such files when it tries a slot or place.
 import { watch as watchFolder } from "node:fs";
 import { afterMs } from "./timer.mjs";
 
