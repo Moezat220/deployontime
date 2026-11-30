@@ -1543,9 +1543,10 @@ test("queue_review: a repository with no commit on HEAD is refused before anythi
     assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);
     assert.deepEqual(reviewCalls(box), []);
     await server.close();
-    // The refusals of a git that does not answer and of a folder outside git come first.
+    // The refusal of a git that does not answer comes first.
     const slow = startServer(box, { nodeArgs: SLOW_GIT });
     const late = await slow.call("queue_review", { cwd: empty }, TASKS_META);
+    assert.equal(late.isError, true, JSON.stringify(late));
     assert.equal(late.content[0].text,
         "invalid arguments for queue_review: git did not answer within 10 s; run it again when the computer is less busy");
     await slow.close();
