@@ -36,9 +36,11 @@ const fakeToken = () => ["tk", "Q7w", "E9r", "T1y", "U3i", "O5p"].join("_");
 const userinfo = (...parts) => parts.join(":"), bearer = (value) => ["Bearer", value].join(" ");
 const ID = "0123456789abcdef";
 
-// The fake target. Each script appends what it did to live/calls; files in live/ steer it.
+// The fake target. Each script appends what it did to live/calls; files in live/ steer it. current.txt is written under
+// a temporary name and then renamed, so a test that sees it sees all of it.
 const DEPLOY = `const fs = require("node:fs"), path = require("node:path");
 const live = __dirname, at = (f) => path.join(live, f);
+const put = (f, text) => { fs.writeFileSync(at(f + ".part"), text); fs.renameSync(at(f + ".part"), at(f)); };
 fs.appendFileSync(at("calls"), "deploy " + process.env.DOTIME_RELEASE_COMMIT + "\\n");
 // The release job is the parent of the step relay, which is the deploy's own parent.
 const job = () => Number(require("node:child_process").execFileSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }));
@@ -49,16 +51,17 @@ else {
     const go = () => {
         if (fs.existsSync(at("hold"))) return setTimeout(go, 50);
         if (fs.existsSync(at("deploy-fails"))) process.exit(1);
-        fs.writeFileSync(at("current.txt"), process.env.DOTIME_RELEASE_COMMIT);
+        put("current.txt", process.env.DOTIME_RELEASE_COMMIT);
     };
     go();
 }
 `;
 const ROLLBACK = `const fs = require("node:fs"), path = require("node:path");
 const at = (f) => path.join(__dirname, f);
+const put = (f, text) => { fs.writeFileSync(at(f + ".part"), text); fs.renameSync(at(f + ".part"), at(f)); };
 fs.appendFileSync(at("calls"), "rollback " + process.env.DOTIME_PREVIOUS_RELEASE + "\\n");
 if (!process.env.DOTIME_PREVIOUS_RELEASE || fs.existsSync(at("rollback-fails"))) process.exit(1);
-fs.writeFileSync(at("current.txt"), process.env.DOTIME_PREVIOUS_RELEASE);
+put("current.txt", process.env.DOTIME_PREVIOUS_RELEASE);
 `;
 const VERIFY = `const fs = require("node:fs"), path = require("node:path");
 const at = (f) => path.join(__dirname, f), read = (f) => { try { return fs.readFileSync(at(f), "utf8").trim(); } catch { return ""; } };
@@ -821,9 +824,10 @@ test("release: the release process killed during the deploy and not yet reaped b
     writeFileSync(join(box.live, "hold"), "");
     const pidFile = join(box.live, "release.pid");
     // A parent that never waits for its child: once killed, the release process stays a zombie until this shell ends.
-    const parent = track(spawn("/bin/sh", ["-c", '"$0" "$1" release & echo $! > "$2"; exec sleep 600', NODE, CLI, pidFile],
+    // It writes the pid under a temporary name and renames it, so the file is there only once the whole pid is.
+    const parent = track(spawn("/bin/sh", ["-c", '"$0" "$1" release & echo $! > "$2.part" && mv "$2.part" "$2"; exec sleep 600', NODE, CLI, pidFile],
         { cwd: box.repo, env: box.env, stdio: "ignore" }));
-    await until(() => calls(box.live).some((c) => c.startsWith("deploy")), 30_000);
+    await until(() => calls(box.live).some((c) => c.startsWith("deploy")) && existsSync(pidFile), 30_000);
     const release = pidIn(pidFile);
     const wrapper = wrapperBelow(release);
     assert.ok(wrapper > 1, "the release process runs its release job below a job wrapper");
