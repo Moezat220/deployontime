@@ -814,6 +814,60 @@ test("run: a nested run that waits for a place closes its watchers when it gives
     assert.deepEqual([other.w.made.length, other.w.live()], [3, []]);
 });
 
+// A wait that a change ends is booked like one a poll ends: the time from the start of the nap to its end, per gate.
+test("waitForSlot: a nap a freed slot ends is booked to the slots, and so is one a change before the nap ends", async () => {
+    for (const before of [false, true]) {
+        const box = sandbox({ slots: 1 }), kit = wakeKit();
+        let now = NOW;
+        const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
+        enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+        let looks = 0;
+        // The first look reads the health for the line it prints; with before, the slot is given back right then.
+        const readHealth = () => {
+            if (before && ++looks === 1) { rmSync(blocker); kit.w.emit(box.ctx.files.slots, "slot-0.json"); }
+            return CALM;
+        };
+        const waiting = waitForSlot(waiter(box), slotDeps(kit, { now: () => now, readHealth }));
+        try {
+            await until(() => kit.polls.length === 1);
+            now += 4000;
+            if (before) kit.timers.fire();
+            else { rmSync(blocker); kit.change(box.ctx.files.slots, "slot-0.json"); }
+            const got = await waiting;
+            assert.deepEqual([typeof got.slot, got.tally, kit.polls.length], ["string", { slots: 4000 }, 1], `before: ${before}`);
+        } finally { kit.stop(); }
+    }
+});
+
+test("run: a nested run's wait for a place that a change ends is journalled under nested, also when its parent ended", async () => {
+    for (const how of ["place freed", "parent ended", "place freed before the nap"]) {
+        const { box, blocker } = fullPlacesBox({ pollMs: 60_000 }), kit = wakeKit();
+        const { places: placesDir, slots: slotsDir } = box.ctx.files;
+        let now = NOW;
+        // The nested run says its place in line just before its first nap; with the third way, the place is freed then.
+        const said = [];
+        const say = (text) => {
+            said.push(text);
+            if (how === "place freed before the nap" && said.length === 1) { rmSync(blocker); kit.w.emit(placesDir, blocker.split("/").at(-1)); }
+        };
+        const d = nestedDeps(box, { now: () => now, sleep: kit.sleep, watchFolders: kit.watchFolders, readHealth: () => CALM, say });
+        const run = settle(runCommand(["run", "--label", "docs-site: unit tests", "--max-wait", "0", "--", NODE, "-e", "process.exit(0)"], box.ctx, d.deps));
+        try {
+            await until(() => kit.polls.length === 1);
+            assert.match(said[0], /^in line for a nested place: position 1, /);
+            now += 3 * MINUTE;
+            if (how === "place freed") { rmSync(blocker); kit.change(placesDir, blocker.split("/").at(-1)); }
+            else if (how === "parent ended") kit.change(slotsDir, rmParentSlot(box));
+            else kit.timers.fire();
+            assert.equal(await run.result, 0, how);
+            const [line] = journal(box);
+            assert.deepEqual([line.outcome, line.nested ?? false, line.waitBy.nested], ["ran", how !== "parent ended", 3], how);
+        } finally {
+            if (!run.done) { kit.stop(); d.signals.emit("SIGTERM"); }
+        }
+    }
+});
+
 // ---- realDeps ----
 
 test("realDeps: the real command reads git and stores notices through the same deps the tests replace", () => {
@@ -1064,6 +1118,8 @@ function fullPlacesBox(config = {}) {
     const blocker = takePlace(process.ppid, "docs-site: lint", placeKey({ file: slot, born: outer.born }), 1, box.ctx.files);
     return { box, blocker };
 }
+/** Ends the parent of fullPlacesBox() as far as the queue can tell: its slot is gone. Gives the slot's file name. */
+const rmParentSlot = (box) => { rmSync(join(box.home, "slots", "slot-0.json")); return "slot-0.json"; };
 
 test("run: a nested run whose parent's places are all taken waits for one, and gives up with exit 75 at its wait limit", async () => {
     const { box, blocker } = fullPlacesBox({ pollMs: 3000 }), clock = fakeClock();

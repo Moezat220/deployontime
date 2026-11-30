@@ -552,6 +552,11 @@ test("run: a nested run whose parent ends while it waits for a place waits for a
         + `const t = setInterval(() => { if (fs.existsSync(${J(f("next.release"))})) { clearInterval(t); ${stamp("next.end")} } }, 20);`;
     const next = start(box, ["run", "--label", "shop-api: e2e", "--max-wait", "0.5", "--", NODE, "-e", nextJob]);
     await until(() => readdirSync(join(box.home, "line")).length === 1 && nestedNotes(box).length === 2);
+    // Shard b's note is written before its first look at the places, so the note alone does not show that it waited.
+    // It says its place in line just before it naps, and that nap is booked to nested when it ends: only then does the
+    // parent end.
+    const sawPlaceTaken = /^dotime-queue: in line for a nested place: position 1, .*; no free nested place: 1 of 1 taken under "docs-site: test suite"/m;
+    await until(() => existsSync(f("b.err")) && sawPlaceTaken.test(readFileSync(f("b.err"), "utf8")));
     writeFileSync(f("outer.release"), "");
     assert.equal((await outer.done).code, 0);
     await until(() => existsSync(f("next.start")));
