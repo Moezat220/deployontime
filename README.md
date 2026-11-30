@@ -28,12 +28,11 @@ fail each other's test suites, and an agent then spends rounds fixing code that 
 with the part that makes those results trustworthy: **the machine queue** (macOS and Linux), which lets several agents
 share one computer without overloading it, and records every run, giving each failed run a reason class.
 
-Current release: **0.6.0** on npm, published with provenance. New in it: the MCP tool `queue_review`, which runs
-[`dotime-queue review`](queue/README.md#review) for an MCP client, and `kind` in `queue_passed`, as a field of a stamp
-and as an input that keeps only the stamps of one kind of job. It also gives 1 slot by default on a computer with a
-CPU budget under 2 CPUs, and fixes `review`, `cancel` and `releases`: upgrade if you read review verdicts, use
-`cancel`, or run the queue with a CPU budget under 2 CPUs. See the [changelog](CHANGELOG.md) for what you may
-notice when you upgrade.
+Current release: **0.7.0** on npm, published with provenance. New in it: a waiting job looks again as soon as a
+slot, the line or a place changes, not only every `pollMs` (3 seconds). It also fixes `release`, whose deploy was
+stopped halfway when its killed `release` process was not yet reaped, `cancel`, and `queue_review` in a folder with
+no commit on HEAD: upgrade if jobs often wait in line or you use `release`. See the [changelog](CHANGELOG.md) for
+what you may notice when you upgrade.
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the

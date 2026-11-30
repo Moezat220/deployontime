@@ -3,7 +3,16 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.7.0
+
+A waiting job now looks again as soon as a slot, the line or a place changes, instead of only every `pollMs`. Also:
+a killed `release` process that its parent has not reaped yet counts as gone, `cancel` removes the temporary file a
+killed `cancel` left, `queue_review` refuses a folder with no commit on HEAD at once, and the steps to remove the
+package name `dotime-queue schedule uninstall`.
+
+Upgrade if jobs often wait in line: they look again as soon as a slot is given back, not up to `pollMs` (3 seconds)
+later. Upgrade also if you use `release`: a deploy whose `release` process was killed and not yet reaped was stopped
+halfway.
 
 - **A waiting job looks again as soon as a slot or the line changes**, not only every `pollMs` (3 seconds), and a
   nested run that waits for a place as soon as a place is freed. Measured on one Mac with default settings: six
@@ -24,6 +33,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 - **`queue_review` in a repository with no commit on HEAD** was not refused, and its request kept no commit, so the
   HEAD moved check was skipped for that job. Like `dotime-queue review`, the tool now refuses such a folder as an
   argument error before anything starts: "there is no commit on HEAD to review; commit first".
+- **The steps to remove the package**, in the README and the manual, now start with `dotime-queue schedule
+  uninstall` for anyone who ran `schedule install`, and say to remove by hand a crontab line that `install` printed.
 
 ## 0.6.0
 
