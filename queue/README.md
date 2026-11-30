@@ -982,7 +982,8 @@ queued, with a message that names the field.
 
 When the `release` process dies while its job runs, the queue stops the job, and the job sees that the `release`
 process is gone: after its deploy began it writes an `unknown` end line and sends the notice before it ends, and
-before that it writes a `refused` one. The stop is not passed on to a deploy that runs then: a deploy stopped halfway
+before that it writes a `refused` one. A `release` process that has died and that its parent has not reaped yet (a
+zombie) counts as gone. The stop is not passed on to a deploy that runs then: a deploy stopped halfway
 is the worst state to leave the live target in, so it is left to finish on its own, and so are a rollback and a
 verify try. The claim stays held while that step lives, so no other release of the repository starts over it. A
 stop sent while the `release` process lives, such as Ctrl-C, still stops the deploy. Such a step writes through a

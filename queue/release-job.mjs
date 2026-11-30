@@ -17,7 +17,7 @@ import { gitState as readGitState, hasCommit, REPO_LOCATION_ENV, repoKey } from 
 import { NO_SKIP_MARKER, parentJob } from "./nested.mjs";
 import { notify as sendNotice } from "./notify.mjs";
 import { probeProcessTree } from "./probes.mjs";
-import { ancestors } from "./proctree.mjs";
+import { ancestors, zombie } from "./proctree.mjs";
 import { psRows } from "./ps.mjs";
 import { folderProject } from "./project.mjs";
 import { printable, redactedCommand } from "./redact.mjs";
@@ -403,9 +403,11 @@ export const say = (text) => process.stderr.write(`dotime-queue: ${printable(tex
 /** The real deps of a release job. ctx: { settings, files, tz, top, key, maxWait, outer }: outer is the claim entry of
  *  the `release` process that started the job, or null. */
 export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, outer = null }, watch) {
-    // Once the `release` process is found gone it stays gone, so the job and the step it runs answer alike.
+    // Once the `release` process is found gone it stays gone, so the job and the step it runs answer alike. A `release`
+    // process that died and that its parent has not reaped yet is a zombie, which processGone() still finds: the queue's
+    // stop comes as soon as it has died, so a zombie counts as gone, or that stop would reach the deploy.
     let left = false;
-    const orphaned = () => (left ||= !!outer && processGone(outer));
+    const orphaned = () => (left ||= !!outer && (processGone(outer) || zombie(outer.pid)));
     // The steps nested in the release are skipped by their own rule only: the release job is of a kind that is never
     // skipped, which would otherwise hand every step DOTIME_NO_SKIP.
     const env = { ...process.env };

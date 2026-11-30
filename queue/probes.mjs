@@ -124,6 +124,8 @@ export const probeProcessAges = (pids) => {
     if (!pids.length) return "";
     return runTool("ps", ["-o", "pid=,etime=", "-p", pids.join(",")]);
 };
+/** The state letters ps gives the pid (Z for a zombie), or empty text when ps has no answer. */
+export const probeProcessState = (pid) => runTool("ps", ["-o", "stat=", "-p", String(pid)], 3000);
 /** The process group of a pid, or null when ps has no answer. */
 export const probeGroupOf = (pid) => parseGroupId(runTool("ps", ["-o", "pgid=", "-p", String(pid)], 3000));
 

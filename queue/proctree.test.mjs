@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import { isolateProcess, track, until } from "./testkit.mjs";
 
 isolateProcess("proctree");
-const { alive, ancestors, descendants, jobCpu, killTree, signalGroup, stopGroup, stopLeftGroup, treeIndex, treePids } = await import("./proctree.mjs");
+const {
+    alive, ancestors, descendants, jobCpu, killTree, signalGroup, stopGroup, stopLeftGroup, treeIndex, treePids, zombie,
+} = await import("./proctree.mjs");
 const { psRows } = await import("./ps.mjs");
 
 const TABLE = [
@@ -20,6 +22,28 @@ const TABLE = [
 test("alive: true for this process, false for a pid above the pid range", () => {
     assert.equal(alive(process.pid), true);
     assert.equal(alive(2 ** 30 + 7), false);
+});
+
+test("zombie: true only for a state that starts with Z; a process that runs, sleeps or that ps has no answer for is not", () => {
+    const asked = [];
+    const state = (text) => (pid) => { asked.push(pid); return text; };
+    assert.equal(zombie(4100, { state: state("Z+\n") }), true);
+    assert.equal(zombie(4100, { state: state("Z") }), true);
+    for (const text of ["S\n", "R+", "Ss", "", undefined]) assert.equal(zombie(4100, { state: state(text) }), false, String(text));
+    assert.deepEqual([...new Set(asked)], [4100]);
+    assert.equal(zombie(process.pid), false, "this process runs");
+});
+
+test("zombie: a child that has ended and that its parent has not reaped yet", async () => {
+    // The parent shell starts a child that ends at once, then becomes sleep, which never waits for it.
+    const parent = track(spawn("/bin/sh", ["-c", "true & echo $!; exec sleep 600"], { stdio: ["ignore", "pipe", "ignore"] }));
+    const pid = await new Promise((done) => parent.stdout.once("data", (d) => done(Number(String(d).trim()))));
+    try {
+        await until(() => zombie(pid), 30_000);
+        assert.equal(alive(pid), true, "signal 0 still reaches a zombie");
+    } finally {
+        parent.kill("SIGKILL");
+    }
 });
 
 test("treePids: a leader's pids include a child that started a group of its own", () => {

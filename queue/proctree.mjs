@@ -1,6 +1,6 @@
 // Process trees and signals: which processes make up a job, and how a job or a process group is told to stop.
 // Every walk over a process table and every group signal of the queue goes through here.
-import { probeProcessAges, probeProcessTree } from "./probes.mjs";
+import { probeProcessAges, probeProcessState, probeProcessTree } from "./probes.mjs";
 import { parseElapsed, psRows } from "./ps.mjs";
 import { bootId, startTicks } from "./linux.mjs";
 
@@ -16,6 +16,10 @@ export function alive(pid) {
         return true;
     } catch (e) { return e.code === "EPERM"; }
 }
+
+/** True when the process with this pid has ended and only waits for its parent to reap it: a zombie, which alive()
+ *  still finds. False when ps has no answer. state: the ps reading of a pid (probeProcessState). */
+export const zombie = (pid, { state = probeProcessState } = {}) => String(state(pid) ?? "").trim().startsWith("Z");
 
 /** Whether the process with this pid started at the given clock tick since boot (see startTicks) of the given boot
  *  (see bootId): false when the given boot and this one are both known and differ, since a process of another boot

@@ -3,6 +3,13 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+- **A `release` process killed during the deploy** whose parent had not reaped it yet (a zombie) still counted as
+  running, so the stop the queue sends then reached the deploy: the deploy was stopped halfway and the end line said
+  `not-restored` in place of `unknown`. A zombie now counts as gone: the job writes the `unknown` line, sends the
+  notice, and leaves the deploy to finish.
+
 ## 0.6.0
 
 A new MCP tool, `queue_review`, which runs `review` for an MCP client, and `kind` in `queue_passed`, so a client can
