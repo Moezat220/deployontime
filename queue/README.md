@@ -72,6 +72,11 @@ needs nothing outside itself. The examples below use `dotime-queue`.
 
 To uninstall:
 
+If you ran `schedule install`, first run `dotime-queue schedule uninstall`. It stops and removes the system entry that
+starts the tick every minute, and it needs `dotime-queue`, so it comes before `npm uninstall`. A crontab line that
+`install` printed for you to add, you remove by hand with `crontab -e`; see `uninstall` in
+[Scheduled jobs](#scheduled-jobs). Then:
+
 ```
 npm uninstall -g deployontime
 rm -rf ~/.dotime        # or the folder DOTIME_HOME names
