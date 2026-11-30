@@ -326,7 +326,11 @@ test("run: a waiting job starts as soon as the slot is given back, long before i
     await until(() => second.seen.stderr.includes("in line: position 1"));
     writeFileSync(release, "");
     assert.equal((await first.done).code, 0);
-    await until(() => ended, 20_000);
+    // A watcher can begin to report a moment after it was opened (FSEvents on macOS) and miss the slot given back, so
+    // each round puts a new entry in the slots folder until the job ends: any change there wakes it, the queue reads
+    // only .json entries as slots, and without the wake-up the poll would still take a minute.
+    let n = 0;
+    await until(() => ended || void writeFileSync(join(box.home, "slots", `wake-${n++}`), ""), 20_000);
     assert.equal(ended.code, 0, ended.stderr);
     const [build, lint] = ["docs-site: build", "shop-api: lint"].map((label) => journal(box).find((line) => line.label === label));
     assert.deepEqual([build.outcome, lint.outcome], ["ran", "ran"]);

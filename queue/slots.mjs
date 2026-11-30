@@ -164,11 +164,12 @@ const lineOrder = (a, b) => Number(!!b.priority) - Number(!!a.priority) || a.at 
  *  leftInGroup. readGroup, kill and uid are the process table, the signal sender and this user, for tests. hasGroup: whether
  *  a process group still has a member, readTicks the start of a pid in clock ticks and readBoot this boot's id (see
  *  pidReused). An entry
- *  whose pid is not a whole number above 1 names no holder and is freed like one that is gone. */
+ *  whose pid is not a whole number above 1 names no holder and is freed like one that is gone. freed(file) is called
+ *  for each entry this reading frees, so a waiting job knows the change was its own. */
 export function snapshot({
     dirs, isAlive = alive, ages = processAges, now = Date.now(), prune = false, lost = !!(dirs.lost && dirs.journal), hasGroup = groupAlive,
     readTicks = startTicks, readBoot = bootId, readGroup = () => parseGroupUsers(probeGroupUsers()), kill = (pid, signal) => process.kill(pid, signal),
-    graceMs = DEFAULTS.limits.killGraceMs, uid = process.getuid(),
+    graceMs = DEFAULTS.limits.killGraceMs, uid = process.getuid(), freed = () => {},
 }) {
     const groupDeps = { isAlive, ages, now, readTicks, readBoot, readGroup, kill, graceMs, uid };
     if (prune) makeDirs(dirs);
@@ -198,13 +199,14 @@ export function snapshot({
                 const left = stopLeftInGroup(data, dirs, now, groupDeps);
                 if (left.hold) entries.push({ file, ...data, stopping: true, stop: left.stop });
                 else {
+                    freed(file);
                     recordLost(file, data, dirs, now, { fields: left.leftInGroup ? { leftInGroup: left.leftInGroup } : undefined });
                     if (left.note) rmSync(left.note, { force: true });
                 }
             }
             // A slot and a place are taken again under the same name, so they are freed through a claim.
-            else if (prune && (dir === dirs.slots || dir === dirs.places)) freeHolder(file, data, dirs, now);
-            else if (prune) rmSync(file, { force: true });
+            else if (prune && (dir === dirs.slots || dir === dirs.places)) { freed(file); freeHolder(file, data, dirs, now); }
+            else if (prune) { freed(file); rmSync(file, { force: true }); }
         }
         return entries;
     };

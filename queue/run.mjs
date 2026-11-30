@@ -181,7 +181,8 @@ export async function waitForSlot(job, deps) {
             if (signal) return { left: signal, tally };
             // Counted before the look, so a change during it ends the next wait at once.
             const seen = changes?.mark();
-            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
+            // What the look frees or writes itself wakes no one (own in wake.mjs).
+            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs, freed: (file) => changes?.own(file) });
             // One reading per poll, taken only when something needs it; the extra-slot rule and the message reuse it.
             let reading = null;
             let verdict = null;
@@ -202,7 +203,10 @@ export async function waitForSlot(job, deps) {
                 const slot = takeSlot(pid, label, room.limit ?? max, meta, files);
                 const crowded = slot && room.extra
                     && startCrowded({ ...snapshot({ dirs: files }), mine: slot, now: deps.now() }, plan);
-                if (crowded) releaseSlot(slot, pid);
+                if (crowded) {
+                    releaseSlot(slot, pid);
+                    changes?.own(slot);
+                }
                 else if (slot) return { slot, tally, waitFrom, ...(slotNumber(slot) >= base ? { extra: true } : {}) };
             }
             const heldBy = blockReason({ holders: snap.holders, health: gateHealth, ahead, room, base }, max);
@@ -263,7 +267,8 @@ export async function waitForPlace(job, deps) {
             const signal = deps.leaving?.() ?? null;
             if (signal) return { left: signal, tally };
             const seen = changes?.mark();
-            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs });
+            // What the look frees or writes itself wakes no one (own in wake.mjs).
+            const snap = snapshot({ dirs: files, prune: true, graceMs: settings.limits.killGraceMs, freed: (file) => changes?.own(file) });
             if (!stillRunning(parent, snap)) return { parentGone: true, tally, waitFrom };
             const taken = snap.places.filter((p) => p.parent === key).length;
             const waiters = snap.nested.filter((n) => n.waiting && under(n)).sort((a, b) => a.at - b.at || a.pid - b.pid);

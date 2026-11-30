@@ -151,6 +151,24 @@ test("watchChanges: a change between the look and the wait is remembered", async
     changes.close();
 });
 
+test("watchChanges: an entry the job wrote or removed itself in its look wakes no one until the next look", async () => {
+    const { w, timers, fallback, changes } = setup();
+    const seen = changes.mark();
+    changes.own("/state/slots/slot-2.json");
+    const slept = changes.sleep(3000, seen, fallback.sleep);
+    for (const event of ["rename", "rename", "change"]) w.emit("/state/slots", "slot-2.json", event);
+    assert.deepEqual([await state(slept), timers.made], ["waiting", 0], "its own take and release of a slot are no change");
+    w.emit("/state/slots", "slot-0.json");
+    assert.deepEqual(timers.pending, [SETTLE_MS], "another entry still wakes it");
+    timers.fire();
+    assert.equal(await state(slept), "ended");
+    const next = changes.sleep(3000, changes.mark(), fallback.sleep);
+    w.emit("/state/slots", "slot-2.json");
+    assert.deepEqual(timers.pending, [SETTLE_MS], "the next look forgets what the last one wrote");
+    changes.close();
+    assert.equal(await state(next), "ended");
+});
+
 test("watchChanges: with the real fs.watch and timers, a new entry in a folder wakes the wait", async () => {
     const dir = join(tempDir("wake"), "slots");
     mkdirSync(dir);

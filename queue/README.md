@@ -147,10 +147,11 @@ the wrapper, as after `pkill -9 node`, the next queue command that finds its slo
 A waiting job looks at the line again as soon as an entry in `slots/` or `line/` of the state folder changes, for
 example when a job ends and gives its slot back, and a nested run that waits for a place as soon as one in `places/`,
 `nested/` or `slots/` changes; otherwise it looks every `pollMs` (3 seconds). Changes that come close together give
-one look, and an event that names a temporary file being written gives none. A look woken this way is the same look
-as one after a poll: the same health gate, and the same health reading, shared between waiting jobs for up to
-`pollMs`. A change the system does not report is found at the next poll, and where a folder cannot be watched, or its
-watcher fails, the job looks every `pollMs`.
+one look, and an event that names a temporary file being written gives none. Nor does an entry the job wrote or
+removed itself in its last look, such as an extra slot it took and gave back, or the entry of an ended job it cleared
+away. A look woken this way is the same look as one after a poll: the same health gate, and the same health reading,
+shared between waiting jobs for up to `pollMs`. A change the system does not report is found at the next poll, and
+where a folder cannot be watched, or its watcher fails, the job looks every `pollMs`.
 
 | Option | Effect |
 | --- | --- |
@@ -2243,7 +2244,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `proctree.mjs` | Process trees: descendants, ancestors, a job's pids and CPU; group signals and stops, also of what a job left in its group. | library | Sends signals; runs `ps` when no listing is given. |
 | `files.mjs` | JSON read with warnings (regular files only), the read of a file another program wrote for the queue (a regular file of this user, or of any user when asked, no link followed, with a size cap), atomic JSON write, removal of abandoned temporary files, append with folder (to a regular file that is not a link, ending a cut-off last line first). | library | Reads, writes and removes the files it is handed. |
 | `timer.mjs` | Timers that can be cancelled, also ones longer than one Node timer can hold, and a sleep that can be ended early. | library | Sets and clears timers. |
-| `wake.mjs` | Wakes a waiting job as soon as an entry of a folder its turn depends on changes, with the poll as the fallback; events close together give one look, an event that names a temporary file none. | library | Watches folders without keeping the process alive; sets and clears timers. |
+| `wake.mjs` | Wakes a waiting job as soon as an entry of a folder its turn depends on changes, with the poll as the fallback; events close together give one look, an event that names a temporary file or an entry the job wrote itself none. | library | Watches folders without keeping the process alive; sets and clears timers. |
 | `clock.mjs` | Clock times, days and zone offsets. | library | None. |
 | `stats.mjs` | The percentile that limits and `history` share. | library | None. |
 | `units.mjs` | Time units and rounding. | library | None. |

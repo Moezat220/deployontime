@@ -4,8 +4,11 @@
 // that fails is closed, and a change that no event reports is found by the next poll as before. Changes are counted,
 // so one that comes between the look and the wait is not lost. Events close together give one look: each one starts
 // the short settle time again. An event that names a temporary file (tempName in files.mjs) is no change: it is a
-// write in progress, and the look itself writes such files when it tries a slot or place.
+// write in progress, and the look itself writes such files when it tries a slot or place. Nor is an entry the look
+// itself wrote or removed, such as an extra slot taken and given back or the ticket of a dead job pruned (own()): it
+// would wake the job for a look that changes nothing, again and again while the look writes it.
 import { watch as watchFolder } from "node:fs";
+import { basename } from "node:path";
 import { afterMs } from "./timer.mjs";
 
 /** How long the folders must stay quiet after a change before the waiting job looks, in ms. */
@@ -16,8 +19,11 @@ export const isTempName = (name) => String(name).includes(".tmp-");
 
 /** Watches the folders dirs for changes. options: watch, as fs.watch(dir, options, listener) and returning an
  *  emitter with close(); later(ms, fn), a timer that returns a function to cancel it; settleMs. Returns { mark,
- *  sleep, close, watching }:
- *  - mark() opens the watchers that are not open yet and gives the count of changes so far; call it before a look;
+ *  own, sleep, close, watching }:
+ *  - mark() opens the watchers that are not open yet, forgets the entries own() named, and gives the count of changes
+ *    so far; call it before a look;
+ *  - own(file) names an entry the look wrote or removed itself: an event that names it is no change until the next
+ *    mark();
  *  - sleep(ms, since, fallback) waits until a change after the count since has settled, or until fallback(ms,
  *    { signal }) has ended, whichever comes first; the signal aborts the fallback once the wait is over;
  *  - close() closes every watcher and timer and ends a sleep that is still waiting; it can be called again;
@@ -25,11 +31,12 @@ export const isTempName = (name) => String(name).includes(".tmp-");
  *  The watchers do not keep the process alive; while it sleeps, the fallback does. */
 export function watchChanges(dirs, { watch = watchFolder, later = afterMs, settleMs = SETTLE_MS } = {}) {
     const open = new Map();
+    const mine = new Set();
     let changes = 0;
     let waiting = null;
     let closed = false;
     const changed = (name) => {
-        if (name !== null && name !== undefined && isTempName(name)) return;
+        if (name !== null && name !== undefined && (isTempName(name) || mine.has(String(name)))) return;
         changes++;
         waiting?.poke();
     };
@@ -50,8 +57,12 @@ export function watchChanges(dirs, { watch = watchFolder, later = afterMs, settl
     openAll();
     return {
         mark() {
+            mine.clear();
             openAll();
             return changes;
+        },
+        own(file) {
+            mine.add(basename(String(file)));
         },
         sleep(ms, since, fallback) {
             return new Promise((resolve) => {

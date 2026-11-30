@@ -24,7 +24,7 @@ const { readHealth } = await import("./health.mjs");
 const { DEFAULTS, paths } = await import("./settings.mjs");
 const { capacityPlan } = await import("./capacity.mjs");
 const { alive } = await import("./proctree.mjs");
-const { enqueue, OWNER, takePlace, takeSlot } = await import("./slots.mjs");
+const { addNested, enqueue, OWNER, takePlace, takeSlot } = await import("./slots.mjs");
 const { placeKey } = await import("./nested.mjs");
 const { notify, runNotifyCommand } = await import("./notify.mjs");
 const { addNotice } = await import("./notices.mjs");
@@ -646,6 +646,41 @@ test("waitForSlot: a woken look that finds the slots full reads no health and is
     assert.equal((await waiting).left, "SIGTERM");
 });
 
+test("waitForSlot: what it writes itself in a look, a pruned ticket and an extra slot taken and given back, does not end its nap", async () => {
+    const box = sandbox({ slots: 2, maxSlots: 3, extraSlotSettleSec: 10 }), kit = wakeKit();
+    const { slots: slotsDir, waitingLine } = box.ctx.files;
+    const first = takeSlot(process.pid, "docs-site: build", 2, { startedAt: NOW - MINUTE }, box.ctx.files);
+    takeSlot(process.pid, "mobile-app: bundle", 2, { startedAt: NOW - MINUTE }, box.ctx.files);
+    const stale = enqueue(2 ** 30 + 9, "docs-site: lint", false, box.ctx.files, Date.now() - 5000);
+    enqueue(process.pid, "shop-api: lint", false, box.ctx.files);
+    // While this job reads the health, the first job ends and a --priority job takes its base slot, so the extra slot
+    // this job then takes is given back.
+    let calls = 0;
+    const readHealth = () => {
+        if (calls++ === 0) {
+            rmSync(first);
+            takeSlot(process.pid, "docs-site: hotfix", 1, { startedAt: NOW, priority: true }, box.ctx.files);
+        }
+        return { ...CALM, busyCpuPct: 20 };
+    };
+    const waiting = waitForSlot(waiter(box), slotDeps(kit, { readHealth }));
+    try {
+        await until(() => kit.polls.length === 1);
+        assert.deepEqual([existsSync(stale), slots(box).map((s) => s.label).sort()], [false, ["docs-site: hotfix", "mobile-app: bundle"]],
+            "the look pruned the stale ticket and gave the extra slot back");
+        // The events the folders give for those writes: the ticket removed, slot-2 linked and removed.
+        kit.w.emit(waitingLine, stale.split("/").at(-1));
+        kit.w.emit(slotsDir, "slot-2.json");
+        kit.w.emit(slotsDir, "slot-2.json");
+        assert.deepEqual([kit.timers.made, await state(waiting), kit.polls.length], [0, "waiting", 1], "no settle timer and no new look");
+        // The other job's change in that look still wakes it, and that look ends in a normal wait.
+        kit.change(slotsDir, "slot-0.json");
+        await until(() => kit.polls.length === 2);
+        assert.deepEqual([kit.timers.pending, await state(waiting)], [[], "waiting"]);
+    } finally { kit.stop(); }
+    assert.equal((await waiting).left, "SIGTERM");
+});
+
 test("waitForSlot: with a bad health reading a freed slot does not start the job; the poll starts it once the reading is good", async () => {
     const box = sandbox({ slots: 1, health: { minFreeDiskGB: 12 } }), kit = wakeKit();
     const blocker = takeSlot(process.pid, "docs-site: build", 1, {}, box.ctx.files);
@@ -741,6 +776,24 @@ test("run: a nested run starts as soon as its parent's place is freed, with no p
     } finally {
         if (!run.done) { kit.stop(); d.signals.emit("SIGTERM"); }
     }
+});
+
+test("run: a nested run that prunes a dead run's note in its look is not woken by that removal", async () => {
+    const { box } = fullPlacesBox({ pollMs: 60_000 }), kit = wakeKit();
+    const parent = JSON.parse(readFileSync(join(box.home, "slots", "slot-0.json"), "utf8"));
+    const dead = addNested(2 ** 30 + 9, "docs-site: lint", { marker: "slot-0", pid: parent.pid, born: parent.born }, box.ctx.files, { waiting: true });
+    const d = nestedDeps(box, { sleep: kit.sleep, watchFolders: kit.watchFolders });
+    const run = settle(runCommand(["run", "--label", "docs-site: unit tests", "--max-wait", "0", "--", NODE, "-e", "process.exit(0)"], box.ctx, d.deps));
+    try {
+        await until(() => kit.polls.length === 1);
+        assert.equal(existsSync(dead), false, "the look pruned the dead run's note");
+        kit.w.emit(box.ctx.files.nested, dead.split("/").at(-1));
+        assert.deepEqual([kit.timers.made, kit.polls.length, run.done], [0, 1, false], "no settle timer and no new look");
+    } finally {
+        kit.stop();
+        d.signals.emit("SIGTERM");
+    }
+    assert.equal(await run.result, EXIT.left);
 });
 
 test("run: a nested run that waits for a place closes its watchers when it gives up and when a signal takes it out", async () => {

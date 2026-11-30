@@ -65,6 +65,18 @@ test("snapshot: with prune it deletes the tickets and slots of processes that no
     assert.deepEqual([deadTicket, liveTicket, deadSlot, liveSlot].map(existsSync), [false, true, false, true]);
 });
 
+test("snapshot: with prune it names every file it frees to freed, and only those", () => {
+    const dirs = newDirs(), gone = new Set([730, 732]), freed = [];
+    const deadTicket = enqueue(730, "docs-site: build", false, dirs);
+    enqueue(731, "shop-api: lint", false, dirs);
+    const deadSlot = takeSlot(732, "mobile-app: bundle", 2, {}, dirs);
+    takeSlot(733, "shop-api: build", 2, {}, dirs);
+    snapshot({ dirs, isAlive: (pid) => !gone.has(pid), prune: true, freed: (file) => freed.push(file) });
+    assert.deepEqual(freed.sort(), [deadSlot, deadTicket].sort());
+    snapshot({ dirs, isAlive: (pid) => !gone.has(pid), prune: true, freed: (file) => freed.push(file) });
+    assert.equal(freed.length, 2, "a look that frees nothing names nothing");
+});
+
 test("snapshot: without prune it reports the same entries and leaves every file where it is", () => {
     const dirs = newDirs(), gone = new Set([725]);
     const deadSlot = takeSlot(725, "docs-site: build", 2, {}, dirs), liveTicket = enqueue(726, "shop-api: lint", false, dirs);
