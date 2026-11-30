@@ -9,7 +9,9 @@ import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { cleanEnv, fakeGitleaks, git as testGit, isolateProcess, makeRepo, tempDir, track, until } from "./testkit.mjs";
+import {
+    cleanEnv, ended, fakeGitleaks, git as testGit, isolateProcess, makeRepo, pidIn, savePid, tempDir, track, until,
+} from "./testkit.mjs";
 
 isolateProcess("release-home");
 const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
@@ -795,6 +797,35 @@ test("release: the release process killed during the deploy: unknown line and no
     await until(() => releaseHolderGone(releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key) ?? {}), 30_000);
     const third = await cli(box, ["release"]);
     assert.equal(third.code, 0, third.stderr);
+});
+
+test("release: cancelled by its pid while a check runs, it ends 5, refused, and the deploy never starts", async () => {
+    // A long grace, so the release job ends on the TERM and writes its own end line long before any KILL could come.
+    const box = sandbox({ settings: { limits: { killGraceMs: 10_000 } } });
+    const checkPid = join(box.live, "check.pid");
+    setConfig(box, fullConfig(box.live, { checks: [{ label: "tests", command: [NODE, "-e", savePid(checkPid)] }] }));
+    const release = cli(box, ["release"], { limitMs: 60_000 });
+    await until(() => existsSync(checkPid), 30_000);
+    const check = pidIn(checkPid);
+    const holder = JSON.parse(read(join(box.home, "slots", readdirSync(join(box.home, "slots")).find((n) => /^slot-\d+\.json$/.test(n)))));
+    assert.equal(holder.label, "shop: release");
+    const cancelled = await cli(box, ["cancel", String(holder.pid)], { limitMs: 30_000 });
+    assert.equal(cancelled.code, 0, cancelled.stderr);
+    assert.equal(cancelled.stdout, `cancelled: "shop: release", pid ${holder.pid}, was running; its slot is free\n`);
+    const ran = await release;
+    assert.equal(ran.code, RELEASE_EXIT.refused, ran.stderr);
+    assert.match(ran.stderr, /release: refused: exit 5; stopped by SIGTERM before the deploy; nothing was deployed/);
+    assert.match(ran.stderr, /dotime-queue: cancelled: exit 8, stopped after \d+ min run, as dotime-queue cancel asked/);
+    await until(() => ended(check), 10_000);
+    assert.deepEqual(calls(box.live).filter((c) => c.startsWith("deploy")), [], "the deploy fake was never started");
+    assert.equal(current(box.live), null);
+    const log = releaseLog(box);
+    assert.deepEqual(log.map((r) => [r.event, r.outcome, r.reason]), [["end", "refused", "stopped by SIGTERM before the deploy"]]);
+    const rows = journal(box);
+    assert.deepEqual(rows.filter((r) => r.label === "shop: release").map((r) => [r.outcome, r.exit, typeof r.cancelledAt]),
+        [["cancelled", 8, "string"]]);
+    assert.deepEqual(rows.filter((r) => r.label === "shop: tests" && r.exit === 0), [], "the cancelled check is no pass");
+    assert.deepEqual(readdirSync(join(box.home, "slots")).filter((n) => /^slot-\d+\.json$/.test(n)), []);
 });
 
 test("release: the release job killed during the deploy while the release process lives: the claim stays until the deploy ends", async () => {
