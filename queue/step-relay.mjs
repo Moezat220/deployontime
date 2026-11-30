@@ -2,7 +2,7 @@
 // stdout and stderr and copies both to its own, which are the release job's. A deploy left running after its
 // `release` process died would otherwise write into a pipe nobody reads any more and could die of SIGPIPE halfway.
 // So once the `release` process is gone (checked every orphanCheckMs, with the start marks of its claim entry, so a
-// reused pid does not count), or as soon as a write to the job's stdout or stderr fails, that stream goes to the file
+// reused pid does not count; a zombie counts as gone), or as soon as a write to the job's stdout or stderr fails, that stream goes to the file
 // it already writes to when it is a regular file (a file never breaks), and to /dev/null otherwise. The step never
 // sees a broken pipe. A stream moved off a pipe also lets go of the pipe itself: the relay writes to descriptors 1 and 2
 // directly, never through process.stdout, so it can close the descriptor and open /dev/null in its place, and the
@@ -16,6 +16,7 @@ import { closeSync, createWriteStream, openSync, write as fsWrite, writeSync } f
 import { Writable } from "node:stream";
 import { exitPlan } from "./job-wrapper.mjs";
 import { outputSinks } from "./outputfile.mjs";
+import { zombie } from "./proctree.mjs";
 import { isMainModule } from "./settings.mjs";
 import { processGone } from "./slots.mjs";
 
@@ -31,6 +32,13 @@ const DRAIN_MS = 2000;
  *  is known, and checkMs how often it is looked for. */
 export function relayWords(argv, { holder, checkMs }) {
     return [process.execPath, new URL(import.meta.url).pathname, JSON.stringify(holder ?? null), String(checkMs), "--", ...argv];
+}
+
+/** Whether the `release` process of the claim entry holder is gone: processGone() finds it gone, or it is a zombie, a
+ *  process that has died and that its parent has not reaped yet, which processGone() still finds. */
+export function holderGone(holder, deps = {}) {
+    const { processGone: gone = processGone, zombie: dead = zombie } = deps;
+    return gone(holder) || dead(holder.pid);
 }
 
 /** How the relay ends once the step has ended with code or signal: { exit } with a code, or { reraise, orExit } to die
@@ -104,7 +112,7 @@ function main() {
     child.stdout.on("close", closed);
     child.stderr.on("close", closed);
     const watch = holder ? setInterval(() => {
-        if (!processGone(holder)) return;
+        if (!holderGone(holder)) return;
         clearInterval(watch);
         for (const s of streams) s.moveAway();
     }, Math.max(50, Number(checkText) || 2000)) : null;

@@ -9,6 +9,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   running to the release job, so the stop the queue sends then reached the deploy: the deploy was stopped halfway
   and no `unknown` end line was written (for a first release, the end line said `not-restored`). To the job, a zombie
   now counts as gone: it writes the `unknown` line, sends the notice, and leaves the deploy to finish.
+- **The step relay of a release** still counted a killed `release` process that its parent had not reaped yet (a
+  zombie) as running, so a deploy left to finish kept writing into a pipe nobody read, and the caller's pipe was not let
+  go of. To the relay too, a zombie now counts as gone: the step's later output goes to the file or `/dev/null`, and
+  the pipes are let go of.
 
 ## 0.6.0
 

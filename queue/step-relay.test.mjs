@@ -4,12 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { isolateProcess, tempDir, track, until } from "./testkit.mjs";
 
 isolateProcess("step-relay-home");
-const { freeDescriptor, relayExit, relayWords } = await import("./step-relay.mjs");
+const { freeDescriptor, holderGone, relayExit, relayWords } = await import("./step-relay.mjs");
+const { zombie } = await import("./proctree.mjs");
 const { releaseSecurityWords, runDirect } = await import("./release-job.mjs");
 const { parseSecurityArgs } = await import("./security.mjs");
 const { DEFAULTS } = await import("./settings.mjs");
@@ -92,6 +93,42 @@ test("step relay: once the release process is gone it lets go of the pipes, so t
     const kept = await relayed(words, { holder: null });
     assert.match(kept.out, /after/);
     assert.ok(kept.closedMs >= 2000, `pipes closed after ${kept.closedMs} ms`);
+});
+
+test("holderGone: the release process counts as gone when processGone() finds it gone or it is a zombie", () => {
+    const holder = { pid: 4100 };
+    const asked = [];
+    const deps = (gone, dead) => ({
+        processGone: (entry) => { asked.push(["gone", entry]); return gone; },
+        zombie: (pid) => { asked.push(["zombie", pid]); return dead; },
+    });
+    assert.equal(holderGone(holder, deps(true, false)), true, "gone");
+    assert.equal(holderGone(holder, deps(false, true)), true, "a zombie");
+    assert.equal(holderGone(holder, deps(false, false)), false, "neither");
+    assert.deepEqual(asked.filter(([what]) => what === "zombie").map(([, pid]) => pid), [4100, 4100]);
+    assert.ok(asked.filter(([what]) => what === "gone").every(([, entry]) => entry === holder));
+});
+
+test("step relay: a release process that is a zombie counts as gone: the output goes away and the pipes are let go of", async () => {
+    // The parent shell starts a long child, then becomes sleep, which never reaps it, as in the zombie test of
+    // proctree.test.mjs: once killed, the child stays a zombie until the parent ends.
+    const parent = track(spawn("/bin/sh", ["-c", "sleep 600 & echo $!; exec sleep 600"], { stdio: ["ignore", "pipe", "ignore"] }));
+    const pid = track(await new Promise((done) => parent.stdout.once("data", (d) => done(Number(String(d).trim())))));
+    const command = () => spawnSync("ps", ["-o", "comm=", "-p", String(parent.pid)], { encoding: "utf8" }).stdout.trim();
+    try {
+        await until(() => command().endsWith("sleep"), 30_000);
+        process.kill(pid, "SIGKILL");
+        await until(() => zombie(pid), 30_000);
+        const left = await relayed(["/bin/sh", "-c", "echo before; echo also >&2; sleep 2; echo after"], { holder: { pid } });
+        assert.equal(left.code, 0);
+        assert.match(left.out, /before/);
+        assert.match(left.err, /also/);
+        assert.doesNotMatch(left.out, /after/, "the later output went away from the job's pipe");
+        assert.ok(left.closedMs < 1500 && left.ms >= 2000, `pipes closed after ${left.closedMs} ms, the relay ended after ${left.ms} ms`);
+    } finally {
+        try { process.kill(pid, "SIGKILL"); } catch { /* a zombie already, or gone */ }
+        parent.kill("SIGKILL");
+    }
 });
 
 test("freeDescriptor: puts /dev/null where the descriptor was, and never throws", () => {
