@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { isolateProcess, track, until } from "./testkit.mjs";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { isolateProcess, tempDir, track, until } from "./testkit.mjs";
 
 isolateProcess("proctree");
 const {
@@ -203,10 +205,13 @@ test("stopLeftGroup: nothing for an empty group; TERM, then KILL after the grace
 });
 
 test("stopLeftGroup: a real group is stopped with TERM, and one that ignores TERM with KILL", async () => {
+    const dir = tempDir("proctree-group");
     for (const ignore of [false, true]) {
-        const child = track(spawn("sh", ["-c", `${ignore ? "trap '' TERM; " : ""}sleep 47 & wait`], { detached: true, stdio: "ignore" }), { group: true });
-        await until(() => alive(child.pid));
-        await new Promise((done) => setTimeout(done, 100));
+        // The shell makes the ready file once its trap (if any) is in place and sleep has started.
+        const ready = join(dir, `ready-${ignore}`);
+        const script = `${ignore ? "trap '' TERM; " : ""}sleep 47 & : > "$1"; wait`;
+        const child = track(spawn("sh", ["-c", script, "sh", ready], { detached: true, stdio: "ignore" }), { group: true });
+        await until(() => existsSync(ready));
         const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
         const left = await stopLeftGroup(child.pid, { graceMs: 300, sleep });
         assert.deepEqual(left, { stoppedBy: ignore ? "SIGKILL" : "SIGTERM" });

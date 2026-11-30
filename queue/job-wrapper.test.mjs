@@ -261,8 +261,11 @@ test("wrapper: once the queue process is gone, a child in a session of its own t
     const home = tempDir("job-wrapper-stubborn");
     writeFileSync(join(home, "config.json"), JSON.stringify({ limits: { killGraceMs: 250, orphanCheckMs: 80 } }));
     const pidFile = join(home, "child.pid");
-    // The child ignores TERM; the job itself ends at TERM, so the child is no longer below the wrapper after it.
-    const stubborn = `process.on("SIGTERM", () => {}); ${FOREVER}`;
+    const readyFile = join(home, "child.ready");
+    // The child ignores TERM and makes its ready file once that handler is set; the job itself ends at TERM, so the
+    // child is no longer below the wrapper after it.
+    const stubborn = `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(`${readyFile}.part`)}, ""); `
+        + `require("node:fs").renameSync(${JSON.stringify(`${readyFile}.part`)}, ${JSON.stringify(readyFile)}); ${FOREVER}`;
     const job = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], `
         + `{ detached: true, stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(`${pidFile}.part`)}, String(c.pid)); `
         + `require("node:fs").renameSync(${JSON.stringify(`${pidFile}.part`)}, ${JSON.stringify(pidFile)}); ${FOREVER}`;
@@ -272,8 +275,7 @@ test("wrapper: once the queue process is gone, a child in a session of its own t
     const standIn = track(spawn(process.execPath, ["-e", queue], { env: cleanEnv(home), stdio: "ignore" }));
     await until(() => { try { return pidIn(pidFile); } catch { return false; } });
     const childPid = track(pidIn(pidFile));
-    // The child has its TERM handler in place once it has been up a moment.
-    await new Promise((done) => setTimeout(done, 300));
+    await until(() => existsSync(readyFile));
     standIn.kill("SIGKILL");
     await until(() => ended(childPid), 80 + 250 + 5000);
 });
