@@ -867,10 +867,12 @@ const jobBelow = (wrapper) => {
 };
 // A stand-in ps that, when the release job asks for the state of a zombie (-o stat= -p <pid>), writes the pid to the
 // file paused in marks and waits for the file go before it runs the real ps. It does this once. Every other call,
-// the step relay's among them, runs the real ps at once.
+// the step relay's among them, runs the real ps at once. While it waits it ignores TERM, so the time limit the job
+// reads ps with cannot end the wait early: spawnSync waits for it all the same.
 const pausingPs = (realPs, marks) => `#!/bin/sh
 if [ "$1 $2 $3" = "-o stat= -p" ] && [ ! -e "${marks}/paused" ] \\
     && "${realPs}" -o stat= -p "$4" | grep -q Z && "${realPs}" -o args= -p "$PPID" | grep -q 'release-job[.]mjs'; then
+    trap '' TERM
     echo "$4" > "${marks}/paused.part" && mv "${marks}/paused.part" "${marks}/paused"
     while [ ! -e "${marks}/go" ]; do sleep 0.01; done
 fi
@@ -1187,6 +1189,19 @@ test("stepWatch: a stop while the release process lives reaches the deploy; once
     watch.fire("SIGHUP");
     assert.equal(stepWatch(watch, () => true).stopped(), null, "an earlier stop is not the step's either");
     assert.equal(stepWatch(watch, () => false).stopped(), "SIGHUP");
+});
+
+test("stopWatch: every handler of one signal gets the same stop object, and the next signal a new one", () => {
+    const signals = new EventEmitter(), watch = stopWatch(signals), seen = [];
+    watch.onStop((signal, stop) => seen.push(["first", signal, stop]));
+    watch.onStop((signal, stop) => seen.push(["second", signal, stop]));
+    signals.emit("SIGTERM", "SIGTERM");
+    signals.emit("SIGTERM", "SIGTERM");
+    watch.drop();
+    assert.deepEqual(seen.map(([who, signal]) => [who, signal]), [["first", "SIGTERM"], ["second", "SIGTERM"], ["first", "SIGTERM"], ["second", "SIGTERM"]]);
+    assert.equal(seen[0][2], seen[1][2], "one object for the handlers of one signal");
+    assert.notEqual(seen[2][2], seen[0][2], "a new one for the next signal");
+    assert.equal(seen[2][2], seen[3][2]);
 });
 
 // The readings of releaseGone() as stand-ins: each takes the next answer of its list and is written down in asked.
