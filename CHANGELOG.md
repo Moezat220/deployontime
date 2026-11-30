@@ -7,9 +7,8 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 
 - **A waiting job looks again as soon as a slot or the line changes**, not only every `pollMs` (3 seconds), and a
   nested run that waits for a place as soon as a place is freed. Measured on one Mac with default settings: six
-  2-second jobs started together took 6.70, 6.77 and 6.71 s through the queue, against 17.55, 17.57 and 17.56 s
-  before; each of two jobs waiting behind two 12-second jobs used 0.35 and 0.36 CPU seconds, against 0.38 to 0.41
-  before. The health gate is the same, and where a folder cannot be watched the job looks every `pollMs` as before.
+  2-second jobs started together took 6.80, 6.83 and 6.82 s through the queue, against 17.67, 17.66 and 17.71 s
+  before; two jobs waiting behind two 12-second jobs used 0.40 and 0.26 CPU seconds, against 0.42 and 0.26 before. The health gate is the same, and where a folder cannot be watched the job looks every `pollMs` as before.
 - **A `release` process killed during the deploy** whose parent had not reaped it yet (a zombie) still counted as
   running to the release job, so the stop the queue sends then reached the deploy: the deploy was stopped halfway
   and no `unknown` end line was written (for a first release, the end line said `not-restored`). To the job, a zombie
