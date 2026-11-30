@@ -16,6 +16,10 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 - **A `cancel` killed between writing its request and moving it into place** left the temporary file in `cancel/`
   for good, as the clean-up of that folder skipped it. A `cancel` that signals a run now also removes such a file
   once it is a minute old; a younger one is a write still in progress and stays.
+- **`queue_review` in a repository with no commit on HEAD** started a job anyway, and if a commit was made before
+  the job began, the job reviewed that commit and `queue_job` gave `ok` true with no `headMoved`. Like
+  `dotime-queue review`, the tool now refuses such a folder as an argument error before anything starts: "there is
+  no commit on HEAD to review; commit first".
 
 ## 0.6.0
 

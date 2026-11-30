@@ -543,10 +543,10 @@ function committedFailOn(top, head) {
 /** Words as a choice: "low", "low or medium", "low, medium or high". */
 const orList = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`);
 
-/** Starts `dotime-queue review` in the folder, through the same runner as queue_run. The folder, a given label, the
- *  afterFix note and the base are checked here, the base by the same function the command uses, so a bad one is an
- *  argument error at once and nothing is started; the commit, dotime.release.json and its review.command are left to
- *  the command. With no label, none is passed and the command makes its own default; the request keeps that same
+/** Starts `dotime-queue review` in the folder, through the same runner as queue_run. The folder, that HEAD has a
+ *  commit, a given label, the afterFix note and the base are checked here, the base by the same function the command
+ *  uses, so a bad one is an argument error at once and nothing is started; dotime.release.json and its review.command
+ *  are left to the command. With no label, none is passed and the command makes its own default; the request keeps that same
  *  "<project>: review", so the job finds its journal line. The base is passed on as the ref that was given. A failOn
  *  weaker than the committed one is refused: the level the commit holds is the one for a caller of this tool, who
  *  could else put a pass at a weaker level in front of a failure at the committed one. */
@@ -555,6 +555,10 @@ function queueReview(args, ctx) {
     const where = repoTopOrWhy(cwd);
     if (where.slow) fail("git did not answer within 10 s; run it again when the computer is less busy");
     if (!where.top) fail("this folder is not in a git repository; a review is of the commit on HEAD of a checkout");
+    // The commit the tool is called on, which failOn is checked against: the job compares the commit it reviewed with it.
+    const head = git(where.top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim();
+    if (!isCommit(head)) fail("there is no commit on HEAD to review; commit first");
+    const commit = head;
     const label = args.label === undefined ? reviewLabel(where.top) : args.label.trim();
     if (args.label !== undefined) {
         const badLabel = labelProblem(args.label);
@@ -568,9 +572,6 @@ function queueReview(args, ctx) {
         const found = baseCommit(cwd, args.base);
         if (found.error) fail(found.error.replace(/^--base: /, "base "));
     }
-    // The commit the tool is called on, which failOn is checked against: the job compares the commit it reviewed with it.
-    const head = git(where.top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim();
-    const commit = isCommit(head) ? head : null;
     if (args.failOn !== undefined) {
         const level = committedFailOn(where.top, commit);
         if (REVIEW_LEVELS.indexOf(args.failOn) > REVIEW_LEVELS.indexOf(level)) {
@@ -583,7 +584,7 @@ function queueReview(args, ctx) {
         label: args.label === undefined ? null : label, base: args.base, failOn: args.failOn, maxWait: args.maxWait, noSkip: args.noSkip,
         afterFix: args.afterFix?.trim(),
     });
-    const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: REVIEW_KIND, ...(commit ? { commit } : {}) };
+    const request = { label, command: ["dotime-queue", ...words], cwd, queueArgs: words, kind: REVIEW_KIND, commit };
     const id = startJob(request, ctx, { ownWords: true });
     const lines = [
         `started job ${id}: "${label}", the project's own review command, on the commit of ${cwd}`,

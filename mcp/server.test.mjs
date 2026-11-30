@@ -1527,6 +1527,31 @@ test("queue_review: bad input is refused before anything starts, and no command 
     await server.close();
 });
 
+test("queue_review: a repository with no commit on HEAD is refused before anything starts", async () => {
+    const box = reviewSandbox();
+    const server = startServer(box);
+    const empty = join(tempDir("mcp-review-empty"), "shop");
+    mkdirSync(empty);
+    git(empty, "init", "-q");
+    const out = await server.call("queue_review", { cwd: empty }, TASKS_META);
+    assert.equal(out.isError, true, JSON.stringify(out));
+    assert.equal(out.content[0].text, "invalid arguments for queue_review: there is no commit on HEAD to review; commit first");
+    assert.equal(out.structuredContent?.jobId, undefined);
+    assert.equal(out.taskId, undefined);
+    assert.deepEqual(jobFilesOf(box), [], "nothing was started");
+    assert.equal(existsSync(join(box.home, "journal.jsonl")), false, "no journal line");
+    assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);
+    assert.deepEqual(reviewCalls(box), []);
+    await server.close();
+    // The refusals of a git that does not answer and of a folder outside git come first.
+    const slow = startServer(box, { nodeArgs: SLOW_GIT });
+    const late = await slow.call("queue_review", { cwd: empty }, TASKS_META);
+    assert.equal(late.content[0].text,
+        "invalid arguments for queue_review: git did not answer within 10 s; run it again when the computer is less busy");
+    await slow.close();
+    assert.deepEqual(jobFilesOf(box), [], "nothing was started");
+});
+
 test("queue_review: a waiting review leaves the line by its job id, ends cancelled, and its command never starts", async () => {
     const box = reviewSandbox({ config: { slots: 1 } });
     const server = startServer(box);
