@@ -6,9 +6,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
 ## Unreleased
 
 - **A `release` process killed during the deploy** whose parent had not reaped it yet (a zombie) still counted as
-  running, so the stop the queue sends then reached the deploy: the deploy was stopped halfway and the end line said
-  `not-restored` in place of `unknown`. A zombie now counts as gone: the job writes the `unknown` line, sends the
-  notice, and leaves the deploy to finish.
+  running to the release job, so the stop the queue sends then reached the deploy: the deploy was stopped halfway
+  and no `unknown` end line was written (for a first release, the end line said `not-restored`). To the job, a zombie
+  now counts as gone: it writes the `unknown` line, sends the notice, and leaves the deploy to finish.
 
 ## 0.6.0
 
