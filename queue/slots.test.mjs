@@ -75,6 +75,14 @@ test("snapshot: with prune it names every file it frees to freed, and only those
     assert.deepEqual(freed.sort(), [deadSlot, deadTicket].sort());
     snapshot({ dirs, isAlive: (pid) => !gone.has(pid), prune: true, freed: (file) => freed.push(file) });
     assert.equal(freed.length, 2, "a look that frees nothing names nothing");
+    // A run that started and is gone is freed as a lost run, through the claims folder, and named the same.
+    const home = tempDir("slots-freed-lost"), lostFreed = [];
+    const kept = { slots: join(home, "slots"), waitingLine: join(home, "line"), lost: join(home, "lost"), journal: join(home, "journal.jsonl") };
+    fs.mkdirSync(kept.slots, { recursive: true });
+    const lostSlot = join(kept.slots, "slot-0.json");
+    writeFileSync(lostSlot, JSON.stringify({ pid: 734, label: "docs-site: build", at: 1, startedAt: 2 }));
+    snapshot({ dirs: kept, isAlive: () => false, prune: true, readGroup: () => [], freed: (file) => lostFreed.push(file) });
+    assert.deepEqual([lostFreed, existsSync(lostSlot), JSON.parse(readFileSync(kept.journal, "utf8")).outcome], [[lostSlot], false, "lost"]);
 });
 
 test("snapshot: without prune it reports the same entries and leaves every file where it is", () => {

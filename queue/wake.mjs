@@ -6,7 +6,7 @@
 // the short settle time again. An event that names a temporary file (tempName in files.mjs) is no change: it is a
 // write in progress, and the look itself writes such files when it tries a slot or place. Nor is an entry the look
 // itself wrote or removed, such as an extra slot taken and given back or the ticket of a dead job pruned (own()): it
-// would wake the job for a look that changes nothing, again and again while the look writes it.
+// would wake the job for a look that changes nothing.
 import { watch as watchFolder } from "node:fs";
 import { basename } from "node:path";
 import { afterMs } from "./timer.mjs";
