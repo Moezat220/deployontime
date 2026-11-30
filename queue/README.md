@@ -428,9 +428,9 @@ exits 0, and the entry is freed once what the job left in its process group has 
 time is refused with exit 2.
 
 A `cancel` that signals a run also removes the requests in `cancel/` that are named for a pid no process has any
-more, without reading them. A request named for a live pid stays: a `run` removes its own request when it ends. It
-also removes a temporary file that a killed `cancel` left there between its write and its rename, once that file is
-a minute old; a younger one is a write still in progress and stays.
+more, without reading them, and a temporary file that a killed `cancel` left there between its write and its rename,
+once that file is a minute old; a younger one is a write still in progress and stays. A request named for a live pid
+stays: a `run` removes its own request when it ends.
 
 - A `run` of an older release of the queue that shares the state folder does not read the request: it takes the TERM
   as a plain stop, so the journal says `left` or `stopped`, and `cancel` may exit 1 after `limits.killGraceMs` plus
