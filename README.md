@@ -188,8 +188,9 @@ queue.
 
 The text before the colon in a label is the project name; limits and history are kept per project.
 
-To remove it: `npm uninstall -g deployontime`, delete `~/.dotime`, and take the reaper out of your scheduler if you
-added it.
+To remove it: if you ran `dotime-queue schedule install`, first run `dotime-queue schedule uninstall`, and remove by
+hand a crontab line it printed. Then `npm uninstall -g deployontime`, delete `~/.dotime`, and take the reaper out of
+your scheduler if you added it.
 
 Every command, flag, exit code and setting is in the [queue manual](queue/README.md).
 
