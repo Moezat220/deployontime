@@ -827,6 +827,10 @@ test("release: the release process killed during the deploy and not yet reaped b
     const release = pidIn(pidFile);
     const wrapper = wrapperBelow(release);
     assert.ok(wrapper > 1, "the release process runs its release job below a job wrapper");
+    // Kill the release process only once the parent runs sleep: a shell could still reap it, sleep never does, so it
+    // stays a zombie until the parent ends. ps -o comm= can print a path, hence endsWith.
+    const command = () => spawnSync("ps", ["-o", "comm=", "-p", String(parent.pid)], { encoding: "utf8" }).stdout.trim();
+    await until(() => command().endsWith("sleep"), 30_000);
     process.kill(release, "SIGKILL");
     await until(() => ended(release), 30_000);
     assert.equal(spawnSync("ps", ["-o", "stat=", "-p", String(release)], { encoding: "utf8" }).stdout.trim()[0], "Z",
