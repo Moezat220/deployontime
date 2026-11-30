@@ -35,6 +35,10 @@ halfway.
   argument error before anything starts: "there is no commit on HEAD to review; commit first".
 - **The steps to remove the package**, in the README and the manual, now start with `dotime-queue schedule
   uninstall` for anyone who ran `schedule install`, and say to remove by hand a crontab line that `install` printed.
+- **The exit code table of the manual** names for exit 1 also a `cancel` that could not read the process list
+  before the TERM, as the `cancel` section already said.
+- **The notes of 0.6.0** said that the MCP tool texts tell that `tasks/cancel` of a waiting release exits 130; they
+  do not, and that entry now says so.
 
 ## 0.6.0
 
