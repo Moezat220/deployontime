@@ -27,7 +27,9 @@ const {
 } = await import("./release.mjs");
 const { OWNER, takeSlot } = await import("./slots.mjs");
 const { previousRelease, readReleases, releaseLines, releasesOf } = await import("./release-log.mjs");
-const { outsideReleaseText, ownRelease, runDirect, runRelease, say: releaseSay, stepWatch } = await import("./release-job.mjs");
+const {
+    outsideReleaseText, ownRelease, releaseGone, runDirect, runRelease, say: releaseSay, stepWatch, stopWatch,
+} = await import("./release-job.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };
@@ -856,6 +858,72 @@ test("release: the release process killed during the deploy and not yet reaped b
     await until(() => ended(wrapper), 30_000);
 });
 
+// The release job below a job wrapper.
+const jobBelow = (wrapper) => {
+    const rows = spawnSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8" }).stdout.split("\n");
+    const row = rows.map((line) => line.trim().split(/\s+/))
+        .find(([, ppid, ...args]) => Number(ppid) === wrapper && args.some((arg) => arg.endsWith("release-job.mjs")));
+    return Number(row?.[0]);
+};
+// A stand-in ps that, when the release job asks for the state of a zombie (-o stat= -p <pid>), writes the pid to the
+// file paused in marks and waits for the file go before it runs the real ps. It does this once. Every other call,
+// the step relay's among them, runs the real ps at once.
+const pausingPs = (realPs, marks) => `#!/bin/sh
+if [ "$1 $2 $3" = "-o stat= -p" ] && [ ! -e "${marks}/paused" ] \\
+    && "${realPs}" -o stat= -p "$4" | grep -q Z && "${realPs}" -o args= -p "$PPID" | grep -q 'release-job[.]mjs'; then
+    echo "$4" > "${marks}/paused.part" && mv "${marks}/paused.part" "${marks}/paused"
+    while [ ! -e "${marks}/go" ]; do sleep 0.01; done
+fi
+exec "${realPs}" "$@"
+`;
+
+test("release: the release process reaped while the release job reads whether it is a zombie: unknown line, notice, the deploy left to run", async () => {
+    const box = sandbox({ settings: { limits: { killGraceMs: GRACE_MS, orphanCheckMs: 100 } } });
+    writeFileSync(join(box.live, "hold"), "");
+    const realPs = spawnSync("/bin/sh", ["-c", "command -v ps"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } }).stdout.trim();
+    const marks = tempDir("ps-marks"), standIn = tempDir("ps-stand-in");
+    writeFileSync(join(standIn, "ps"), pausingPs(realPs, marks));
+    chmodSync(join(standIn, "ps"), 0o755);
+    const env = { ...box.env, PATH: `${standIn}:${box.env.PATH}` };
+    const pidFile = join(box.live, "release.pid");
+    // As in the test above: a parent that never waits for its child, so the killed release process stays a zombie
+    // until the test ends the parent.
+    const parent = track(spawn("/bin/sh", ["-c", '"$0" "$1" release & echo $! > "$2.part" && mv "$2.part" "$2"; exec sleep 600', NODE, CLI, pidFile],
+        { cwd: box.repo, env, stdio: "ignore" }));
+    await until(() => calls(box.live).some((c) => c.startsWith("deploy")) && existsSync(pidFile), 30_000);
+    const release = pidIn(pidFile);
+    const wrapper = wrapperBelow(release);
+    assert.ok(wrapper > 1, "the release process runs its release job below a job wrapper");
+    const job = jobBelow(wrapper);
+    assert.ok(job > 1, "the job wrapper runs the release job");
+    const command = () => spawnSync("ps", ["-o", "comm=", "-p", String(parent.pid)], { encoding: "utf8" }).stdout.trim();
+    await until(() => command().endsWith("sleep"), 30_000);
+    const state = () => spawnSync("ps", ["-o", "stat=", "-p", String(release)], { encoding: "utf8" }).stdout.trim();
+    process.kill(release, "SIGKILL");
+    // The stop reaches the release job, which finds the release process a zombie and asks ps for its state: the
+    // stand-in holds that reading while the parent reaps the release process, then lets the real ps answer.
+    await until(() => existsSync(join(marks, "paused")), 30_000);
+    assert.equal(pidIn(join(marks, "paused")), release);
+    assert.equal(state()[0], "Z", "not reaped before the release job asked for its state");
+    parent.kill("SIGKILL");
+    await until(() => state() === "", 30_000);
+    writeFileSync(join(marks, "go"), "");
+    await until(() => ended(job), 30_000);
+    const unknownEnd = () => releaseLog(box).find((r) => r.event === "end" && r.outcome === "unknown");
+    assert.ok(unknownEnd(), JSON.stringify(releaseLog(box).filter((r) => r.event === "end")));
+    assert.match(unknownEnd().reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    assert.deepEqual(endOutcomes(box), ["unknown"], "one end line per release");
+    await until(() => /release outcome unknown/.test(read(join(box.home, "notify.log"))), 30_000);
+    const claim = releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key);
+    assert.ok(claim?.step?.pid, "the claim names the deploy step");
+    assert.equal(stepGone(claim.step), false, "the deploy step was stopped together with the release job");
+    assert.deepEqual(calls(box.live).filter((c) => c.startsWith("deploy")).length, 1);
+    rmSync(join(box.live, "hold"));
+    await until(() => current(box.live) !== null, 30_000);
+    assert.equal(current(box.live), gitState(box.repo).head);
+    await until(() => ended(wrapper), 30_000);
+});
+
 test("release: cancelled by its pid while a check runs, it ends 5, refused, and the deploy never starts", async () => {
     // A long grace, so the release job ends on the TERM and writes its own end line long before any KILL could come.
     const box = sandbox({ settings: { limits: { killGraceMs: 10_000 } } });
@@ -1119,6 +1187,105 @@ test("stepWatch: a stop while the release process lives reaches the deploy; once
     watch.fire("SIGHUP");
     assert.equal(stepWatch(watch, () => true).stopped(), null, "an earlier stop is not the step's either");
     assert.equal(stepWatch(watch, () => false).stopped(), "SIGHUP");
+});
+
+// The readings of releaseGone() as stand-ins: each takes the next answer of its list and is written down in asked.
+const goneReadings = (gone, zombie) => {
+    const asked = [];
+    const answer = releaseGone({
+        gone: () => { asked.push("gone"); return gone.shift(); },
+        zombie: () => { asked.push("zombie"); return zombie.shift(); },
+    });
+    return { answer, asked };
+};
+
+test("releaseGone: a release process that lives is not gone, after all three readings", () => {
+    assert.deepEqual(goneReadings([false, false], [false]), { answer: false, asked: ["gone", "zombie", "gone"] });
+});
+
+test("releaseGone: gone at the first reading, it is gone and nothing more is read", () => {
+    assert.deepEqual(goneReadings([true], []), { answer: true, asked: ["gone"] });
+});
+
+test("releaseGone: a zombie is gone, and the third reading is not taken", () => {
+    assert.deepEqual(goneReadings([false], [true]), { answer: true, asked: ["gone", "zombie"] });
+});
+
+test("releaseGone: reaped between the first and the second reading, it is gone at the third", () => {
+    assert.deepEqual(goneReadings([false, true], [false]), { answer: true, asked: ["gone", "zombie", "gone"] });
+});
+
+// A release job's stops as the job wrapper sends them: through stopWatch, with an emitter standing in for the process.
+const flowWithStops = (live, orphaned, more = {}) => {
+    const signals = new EventEmitter(), watch = stopWatch(signals), exits = [];
+    const box = flow({
+        live, ...more,
+        over: {
+            stopped: watch.stopped, onStop: watch.onStop, orphaned, exit: (code) => exits.push(code),
+            spawnStep: (argv, { env, limitMs, forward }) => runDirect(argv, {
+                cwd: live, env: { ...process.env, ...env }, limitMs, graceMs: 200, watch: forward ? stepWatch(watch, orphaned) : null,
+            }),
+        },
+    });
+    return { ...box, exits, stop: (signal) => signals.emit(signal, signal), drop: watch.drop };
+};
+
+test("release flow: one stop, and the release process reaped while the job reads whether it is a zombie: unknown, the deploy not stopped", async () => {
+    const live = liveTarget();
+    writeFileSync(join(live, "hold"), "");
+    // The release process lives, then dies and is a zombie, and its parent reaps it while the job reads its state.
+    let state = "alive";
+    const asked = [];
+    const orphaned = () => releaseGone({
+        gone: () => { asked.push(["gone", state]); return state === "reaped"; },
+        zombie: () => {
+            asked.push(["zombie", state]);
+            if (state === "zombie") state = "reaped";
+            return false;
+        },
+    });
+    const box = flowWithStops(live, orphaned, { deployLimitMs: 10_000 });
+    const going = box.go();
+    await until(() => calls(live).some((c) => c.startsWith("deploy")), 10_000);
+    state = "zombie";
+    asked.length = 0;
+    box.stop("SIGTERM");
+    assert.deepEqual(asked, [["gone", "zombie"], ["zombie", "zombie"], ["gone", "reaped"]], "one answer for the one stop");
+    assert.deepEqual(box.exits, [RELEASE_EXIT.notRestored]);
+    assert.deepEqual(outcomeOf(box.seen), ["unknown"]);
+    assert.match(box.seen.log.at(-1).reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    assert.match(box.seen.notices[0].title, /release outcome unknown/);
+    // The stop was not passed on: the deploy finishes once it is let go.
+    rmSync(join(live, "hold"));
+    await going;
+    box.drop();
+    assert.equal(current(live), box.plan.commit, "the deploy ran to its end");
+    assert.deepEqual(outcomeOf(box.seen), ["unknown"], "one end line per release");
+});
+
+test("release flow: one stop, one answer: read as not gone by the job, the stop reaches the deploy even if a later reading says gone", async () => {
+    const live = liveTarget();
+    writeFileSync(join(live, "deploy-hangs"), "");
+    // Not gone until the stop; after it, not gone at the first reading and gone at every later one, as when ps gave
+    // no answer for a zombie that its parent reaps just after.
+    let stopped = false;
+    const answers = [];
+    const orphaned = () => {
+        if (!stopped) return false;
+        answers.push(answers.length > 0);
+        return answers.at(-1);
+    };
+    const box = flowWithStops(live, orphaned, { deployLimitMs: 5000 });
+    const going = box.go();
+    await until(() => calls(live).some((c) => c.startsWith("deploy")), 10_000);
+    stopped = true;
+    box.stop("SIGTERM");
+    assert.deepEqual(answers, [false], "the job and the deploy step act on the one answer read for this stop");
+    assert.deepEqual(box.exits, []);
+    assert.equal(await going, RELEASE_EXIT.notRestored);
+    box.drop();
+    assert.deepEqual(outcomeOf(box.seen), ["not-restored"]);
+    assert.match(box.seen.log.at(-1).reason, /^deploy was stopped by SIGTERM; /);
 });
 
 test("redaction: -u and --user hide the password, -p and --password the value, and headers named like a key, token, secret or auth", () => {

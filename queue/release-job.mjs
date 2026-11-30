@@ -112,13 +112,15 @@ export function runDirect(argv, { cwd, env, limitMs, graceMs, watch = null, onSp
 }
 
 /** Watches the stop signals for the whole release: stopped() names the first one, or gives null; onStop(fn) calls fn
- *  on each and returns a function that ends that; drop() removes the handlers. */
+ *  on each and returns a function that ends that; drop() removes the handlers. fn gets the signal and an object made
+ *  for this one signal and handed to every fn of it, which goneAt() keeps the answer of the reading in. */
 export function stopWatch(signals = process) {
     let first = null;
     const subscribers = new Set();
     const handler = (signal) => {
         first ??= signal;
-        for (const fn of [...subscribers]) fn(signal);
+        const stop = {};
+        for (const fn of [...subscribers]) fn(signal, stop);
     };
     for (const signal of STOP_SIGNALS) signals.on(signal, handler);
     return {
@@ -138,8 +140,22 @@ export function stopWatch(signals = process) {
 export function stepWatch(watch, orphaned) {
     return {
         stopped: () => (orphaned() ? null : watch.stopped()),
-        onStop: (fn) => watch.onStop((signal) => { if (!orphaned()) fn(signal); }),
+        onStop: (fn) => watch.onStop((signal, stop) => { if (!goneAt(stop, orphaned)) fn(signal); }),
     };
+}
+
+/** Whether the `release` process is gone, for one stop signal: stop is the object stopWatch() made for it. The first
+ *  handler of that signal reads orphaned() and the others get the same answer, so the release job and the step it runs
+ *  never act on two answers for one signal: the job's "not gone" and then the step's "gone" would leave the deploy
+ *  running and no end line written. Without stop, it reads anew. */
+const goneAt = (stop, orphaned) => (stop ? (stop.gone ??= !!orphaned?.()) : !!orphaned?.());
+
+/** Whether the `release` process is gone, from up to three readings: gone() (processGone() of its claim entry), then
+ *  zombie() (it has died and its parent has not reaped it yet), then gone() once more. A process only goes from alive
+ *  to dead and not reaped to reaped, so gone at the third reading means it was reaped between the first two, which
+ *  would each have said no. A reading that already said gone ends it. */
+export function releaseGone({ gone, zombie }) {
+    return gone() || zombie() || gone();
 }
 
 /** The two variables only verify is given. */
@@ -194,7 +210,7 @@ async function verifyLoop(verify, deps, env, after, expected) {
 export async function runRelease(plan, deps) {
     // Set by releaseSteps() to the handler that knows how far the release got.
     let onOrphan = () => {};
-    const unwatch = deps.onStop?.((signal) => onOrphan(signal)) ?? (() => {});
+    const unwatch = deps.onStop?.((signal, stop) => onOrphan(signal, stop)) ?? (() => {});
     try {
         return await releaseSteps(plan, deps, (fn) => { onOrphan = fn; });
     } finally {
@@ -226,8 +242,8 @@ async function releaseSteps(plan, deps, setOrphanStop) {
         if (now.head !== commit) return `HEAD is at ${short(now.head)} ${when}, not at ${short(commit)}`;
         return now.clean === true ? null : `the working tree has uncommitted changes ${when}`;
     };
-    setOrphanStop((signal) => {
-        if (ended || !deps.orphaned?.()) return;
+    setOrphanStop((signal, stop) => {
+        if (ended || !goneAt(stop, deps.orphaned)) return;
         if (!started) {
             refuse(`the release process ended and the job was stopped by ${signal} during the ${phase}`);
             deps.exit?.(RELEASE_EXIT.refused);
@@ -405,9 +421,10 @@ export const say = (text) => process.stderr.write(`dotime-queue: ${printable(tex
 export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, outer = null }, watch) {
     // Once the `release` process is found gone it stays gone, so the job and the step it runs answer alike. A `release`
     // process that died and that its parent has not reaped yet is a zombie, which processGone() still finds: the queue's
-    // stop comes as soon as it has died, so a zombie counts as gone, or that stop would reach the deploy.
+    // stop comes as soon as it has died, so a zombie counts as gone, or that stop would reach the deploy. Its parent may
+    // reap it while it is read, which releaseGone() reads it once more for.
     let left = false;
-    const orphaned = () => (left ||= !!outer && (processGone(outer) || zombie(outer.pid)));
+    const orphaned = () => (left ||= !!outer && releaseGone({ gone: () => processGone(outer), zombie: () => zombie(outer.pid) }));
     // The steps nested in the release are skipped by their own rule only: the release job is of a kind that is never
     // skipped, which would otherwise hand every step DOTIME_NO_SKIP.
     const env = { ...process.env };
