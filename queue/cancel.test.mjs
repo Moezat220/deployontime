@@ -3,7 +3,7 @@
 // is not a job of this state folder is refused. Each test has a state folder of its own with a short kill grace.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -436,4 +436,20 @@ test("cancel: only requests named for a pid that no longer runs are dropped, unr
     assert.equal((await waiter.done).code, 8);
     assert.deepEqual(readdirSync(folder).sort(), [`${dead.pid}.json.tmp-${dead.pid}`, `${stranger.pid}.json`].sort());
     stranger.kill("SIGKILL");
+});
+
+test("cancel: a temporary file a killed cancel left in the cancel folder is removed once it is a minute old", async () => {
+    const box = sandbox(), folder = join(box.home, "cancel");
+    mkdirSync(folder, { recursive: true });
+    // Left by a cancel killed between its write and its rename, ten minutes ago: removed.
+    const left = join(folder, "4242.json.tmp-4343");
+    writeFileSync(left, "{");
+    const tenMinutesAgo = (Date.now() - 10 * 60_000) / 1000;
+    utimesSync(left, tenMinutesAgo, tenMinutesAgo);
+    // Written just now, so a write still in progress: it stays.
+    writeFileSync(join(folder, "4444.json.tmp-4545"), "{");
+    const waiter = await waiterIn(box);
+    assert.equal((await cli(box, ["cancel", String(waiter.child.pid)])).code, 0);
+    assert.equal((await waiter.done).code, 8);
+    assert.deepEqual(readdirSync(folder), ["4444.json.tmp-4545"]);
 });

@@ -13,6 +13,9 @@ What changed in each release of the `deployontime` package (`dotime-queue` and `
   zombie) as running, so a deploy left to finish kept writing into a pipe nobody read, and the caller's pipe was not let
   go of. To the relay too, a zombie now counts as gone: the step's later output goes to the file or `/dev/null`, and
   the pipes are let go of.
+- **A `cancel` killed between writing its request and moving it into place** left the temporary file in `cancel/`
+  for good, as the clean-up of that folder skipped it. A `cancel` that signals a run now also removes such a file
+  once it is a minute old; a younger one is a write still in progress and stays.
 
 ## 0.6.0
 

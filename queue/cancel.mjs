@@ -6,7 +6,7 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
-import { readJson, writeJsonAtomic } from "./files.mjs";
+import { dropOldTemp, readJson, writeJsonAtomic } from "./files.mjs";
 import { readWindow } from "./journal-window.mjs";
 import { bootId, startTicks } from "./linux.mjs";
 import { alive, sameProcess, sameTicks } from "./proctree.mjs";
@@ -55,11 +55,17 @@ export function dropCancel(owner, dirs) {
 // Removes the requests named for a pid that no process has any more, without reading them, so the folder holds no
 // more than the runs being cancelled. A request named for a live pid is left: it is either that run's own, or one for
 // an earlier process with the same pid, which cancelAsked() never matches and the next cancel of that pid replaces.
-// Any other name, such as the temporary file of a write still in progress, is left as well.
-function dropStale(dirs, isAlive) {
+// The temporary file of a request, <pid>.json.tmp-<writer pid>, goes once it is older than STALE_TEMP_MS, as a cancel
+// killed between its write and its rename leaves it behind; a younger one is a write still in progress and stays.
+// Any other name is left as well.
+function dropStale(dirs, isAlive, now) {
     let names = [];
     try { names = readdirSync(dirs.cancels); } catch { return; }
     for (const name of names) {
+        if (/^[1-9]\d*\.json\.tmp-[1-9]\d*$/.test(name)) {
+            dropOldTemp(join(dirs.cancels, name), now);
+            continue;
+        }
         const pid = /^([1-9]\d*)\.json$/.exec(name)?.[1];
         if (pid && !isAlive(Number(pid))) rmSync(join(dirs.cancels, name), { force: true });
     }
@@ -167,7 +173,7 @@ export async function cancelJob(pid, { settings, files, tz }, {
         return ended(entry.label, `cancel: "${entry.label}", pid ${pid}, already ended: its run process is gone and pid ${pid} belongs to `
             + "another process now; nothing was signalled, and its entry in the queue is freed once what it left in its process group has ended");
     }
-    dropStale(files, isAlive);
+    dropStale(files, isAlive, now());
     askCancel(entry, files, now());
     try {
         kill(pid, "SIGTERM");
