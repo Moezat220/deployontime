@@ -1,7 +1,7 @@
 // Real signals go only to processes that this file starts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { isolateProcess, track, until } from "./testkit.mjs";
 
 isolateProcess("proctree");
@@ -35,13 +35,18 @@ test("zombie: true only for a state that starts with Z; a process that runs, sle
 });
 
 test("zombie: a child that has ended and that its parent has not reaped yet", async () => {
-    // The parent shell starts a child that ends at once, then becomes sleep, which never waits for it.
-    const parent = track(spawn("/bin/sh", ["-c", "true & echo $!; exec sleep 600"], { stdio: ["ignore", "pipe", "ignore"] }));
-    const pid = await new Promise((done) => parent.stdout.once("data", (d) => done(Number(String(d).trim()))));
+    // The parent shell starts a long child, then becomes sleep, which never waits for it. The child is killed only once
+    // the parent runs sleep: a shell could still reap it, sleep never does, so the child stays a zombie until the end.
+    const parent = track(spawn("/bin/sh", ["-c", "sleep 600 & echo $!; exec sleep 600"], { stdio: ["ignore", "pipe", "ignore"] }));
+    const pid = track(await new Promise((done) => parent.stdout.once("data", (d) => done(Number(String(d).trim())))));
+    const command = () => spawnSync("ps", ["-o", "comm=", "-p", String(parent.pid)], { encoding: "utf8" }).stdout.trim();
     try {
+        await until(() => command().endsWith("sleep"), 30_000);
+        process.kill(pid, "SIGKILL");
         await until(() => zombie(pid), 30_000);
         assert.equal(alive(pid), true, "signal 0 still reaches a zombie");
     } finally {
+        try { process.kill(pid, "SIGKILL"); } catch { /* a zombie already, or gone */ }
         parent.kill("SIGKILL");
     }
 });

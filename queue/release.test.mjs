@@ -774,16 +774,27 @@ test("release flow: told to stop after its release process died, the job writes 
 // must write its end line in between. A long grace, so even a slow machine writes it long before the KILL could come;
 // the job ends on the TERM itself, so the grace only bounds how long the wrapper waits after it.
 const GRACE_MS = 10_000;
+// The job wrapper below a release process. It may outlive the release job by up to the grace, so a test waits for it.
+const wrapperBelow = (pid) => {
+    const rows = spawnSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8" }).stdout.split("\n");
+    const row = rows.map((line) => line.trim().split(/\s+/))
+        .find(([, ppid, ...args]) => Number(ppid) === pid && args.some((arg) => arg.endsWith("job-wrapper.mjs")));
+    return Number(row?.[0]);
+};
+const endOutcomes = (box) => releaseLog(box).filter((r) => r.event === "end").map((r) => r.outcome);
 
 test("release: the release process killed during the deploy: unknown line and notice, and the claim held while the deploy runs", async () => {
     const box = sandbox({ settings: { limits: { killGraceMs: GRACE_MS, orphanCheckMs: 100 } } });
     writeFileSync(join(box.live, "hold"), "");
     const child = track(spawn(NODE, [CLI, "release"], { cwd: box.repo, env: box.env, stdio: "ignore" }));
     await until(() => calls(box.live).some((c) => c.startsWith("deploy")), 30_000);
+    const wrapper = wrapperBelow(child.pid);
+    assert.ok(wrapper > 1, "the release process runs its release job below a job wrapper");
     child.kill("SIGKILL");
     const unknownEnd = () => releaseLog(box).find((r) => r.event === "end" && r.outcome === "unknown");
     await until(() => !!unknownEnd(), 30_000);
     assert.match(unknownEnd().reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    assert.deepEqual(endOutcomes(box), ["unknown"], "one end line per release");
     // The deploy step runs in its own session: stopping the job must leave it running, and the claim must name it.
     const claim = releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key);
     assert.ok(claim?.step?.pid, "the claim names the deploy step");
@@ -802,6 +813,7 @@ test("release: the release process killed during the deploy: unknown line and no
     await until(() => releaseHolderGone(releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key) ?? {}), 30_000);
     const third = await cli(box, ["release"]);
     assert.equal(third.code, 0, third.stderr);
+    await until(() => ended(wrapper), 30_000);
 });
 
 test("release: the release process killed during the deploy and not yet reaped by its parent: unknown line, notice, the deploy left to run", async () => {
@@ -813,6 +825,8 @@ test("release: the release process killed during the deploy and not yet reaped b
         { cwd: box.repo, env: box.env, stdio: "ignore" }));
     await until(() => calls(box.live).some((c) => c.startsWith("deploy")), 30_000);
     const release = pidIn(pidFile);
+    const wrapper = wrapperBelow(release);
+    assert.ok(wrapper > 1, "the release process runs its release job below a job wrapper");
     process.kill(release, "SIGKILL");
     await until(() => ended(release), 30_000);
     assert.equal(spawnSync("ps", ["-o", "stat=", "-p", String(release)], { encoding: "utf8" }).stdout.trim()[0], "Z",
@@ -821,6 +835,7 @@ test("release: the release process killed during the deploy and not yet reaped b
     await until(() => releaseLog(box).some((r) => r.event === "end"), 30_000);
     assert.ok(unknownEnd(), JSON.stringify(releaseLog(box).filter((r) => r.event === "end")));
     assert.match(unknownEnd().reason, /the release process ended and the job was stopped by SIGTERM during the deploy/);
+    assert.deepEqual(endOutcomes(box), ["unknown"], "one end line per release");
     await until(() => /release outcome unknown/.test(read(join(box.home, "notify.log"))), 30_000);
     const claim = releaseLockHolder({ releaseLocks: join(box.home, "release-locks") }, box.key);
     assert.ok(claim?.step?.pid, "the claim names the deploy step");
@@ -830,6 +845,7 @@ test("release: the release process killed during the deploy and not yet reaped b
     rmSync(join(box.live, "hold"));
     await until(() => current(box.live) !== null, 30_000);
     assert.equal(current(box.live), gitState(box.repo).head);
+    await until(() => ended(wrapper), 30_000);
 });
 
 test("release: cancelled by its pid while a check runs, it ends 5, refused, and the deploy never starts", async () => {
