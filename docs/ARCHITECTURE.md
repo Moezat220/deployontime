@@ -57,8 +57,8 @@ flowchart LR
 - **Decision.** The package has no dependencies: plain JavaScript ESM on Node's own modules, with no build step. The
   MCP server speaks JSON-RPC 2.0 written by hand, with no SDK.
 - **Why.** The repository's rules require it (`AGENTS.md`). The docs give no further reason.
-- **What it costs.** The MCP protocol is code of this repository: the server serves two protocol revisions side by
-  side, the one without a handshake and the earlier ones that open with `initialize`.
+- **What it costs.** The MCP protocol is code of this repository: the server serves two styles of it side by side,
+  revision 2026-07-28, which has no handshake, and 2025-11-25 and earlier, which open with `initialize`.
 - **Where.** `package.json`, `mcp/server.mjs`. Manual: "Install".
 
 ### 3. How many jobs run at once
