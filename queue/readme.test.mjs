@@ -94,9 +94,10 @@ test("readme: the code block under ## Demo holds only lines of docs/demo/demo.tx
     assert.ok(lines.some((line) => line.startsWith("$ dotime-queue status")), "the block shows the status");
 });
 
-test("readme: the pages that hold the moved sections exist and the README links to each", () => {
+test("readme: the pages that hold the moved sections, and the two about the design, exist and the README links to each", () => {
     const readme = read("README.md");
-    for (const page of ["docs/mcp.md", "docs/faq.md", "docs/install.md", "docs/how-it-works.md"]) {
+    const pages = ["docs/mcp.md", "docs/faq.md", "docs/install.md", "docs/how-it-works.md", "docs/ARCHITECTURE.md", "docs/HOW-THIS-WAS-BUILT.md"];
+    for (const page of pages) {
         assert.equal(existsSync(join(ROOT, page)), true, page);
         assert.ok(readme.includes(`](${page})`) || readme.includes(`href="${page}"`), `README.md links to ${page}`);
     }

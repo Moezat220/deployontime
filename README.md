@@ -16,8 +16,8 @@
   <a href="https://deployontime.com">Website</a> ·
   <a href="#demo">Demo</a> ·
   <a href="#install">Install</a> ·
-  <a href="docs/how-it-works.md">How it works</a> ·
-  <a href="docs/faq.md">FAQ</a> ·
+  <a href="docs/how-it-works.md">How it works</a> · <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/HOW-THIS-WAS-BUILT.md">How this was built</a> · <a href="docs/faq.md">FAQ</a> ·
   <a href="queue/README.md">Manual</a> ·
   <a href="#roadmap">Roadmap</a>
 </p>
