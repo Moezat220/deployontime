@@ -13,15 +13,10 @@
 </p>
 
 <p align="center">
-  <a href="https://deployontime.com">Website</a> ·
-  <a href="#demo">Demo</a> ·
-  <a href="#install">Install</a> ·
+  <a href="https://deployontime.com">Website</a> · <a href="#demo">Demo</a> · <a href="#install">Install</a> ·
   <a href="docs/how-it-works.md">How it works</a> · <a href="docs/ARCHITECTURE.md">Architecture</a> ·
-  <a href="docs/HOW-THIS-WAS-BUILT.md">How this was built</a> · <a href="docs/faq.md">FAQ</a> ·
-  <a href="queue/README.md">Manual</a> ·
-  <a href="#roadmap">Roadmap</a>
+  <a href="docs/HOW-THIS-WAS-BUILT.md">How this was built</a> · <a href="docs/faq.md">FAQ</a> · <a href="queue/README.md">Manual</a> · <a href="#roadmap">Roadmap</a>
 </p>
-
 <br>
 
 **You built it with AI, but is it actually done?** When several coding agents run their checks on one computer, they
@@ -38,6 +33,11 @@ what you may notice when you upgrade.
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the
 [roadmap](#roadmap) and [what it does not do](#what-it-does-not-do-yet)).
+
+<p align="center">
+  <img src="docs/assets/status.svg" alt="dotime-queue status: two jobs running, one waiting for a free slot" width="860">
+  <br><sub>Example output, shortened.</sub>
+</p>
 
 ## The problem
 
