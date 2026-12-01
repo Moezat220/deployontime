@@ -4,9 +4,6 @@ When several coding agents run their checks on one computer, they fail each othe
 spends rounds fixing code that was never broken. The machine queue lets several agents share one computer without
 overloading it, and records every run, giving each failed run a reason class.
 
-This page shows the shape of the queue and the judgment behind it. The manual, [`queue/README.md`](../queue/README.md),
-holds every command, flag and setting.
-
 ## One job, end to end
 
 ```mermaid
@@ -46,8 +43,8 @@ flowchart LR
 
 - **Decision.** All state lives in one folder, `~/.dotime`, or the folder `DOTIME_HOME` names. Slots and the line
   are small JSON files; a slot is claimed with a hard link, and every file is written under a temporary name and then
-  moved into place. No process of the queue keeps running: each command reads the files and ends. The folder is
-  made private (mode 700), and a folder of another user is not used.
+  moved into place. No queue process keeps running for scheduled jobs: a system entry starts the tick. The folder
+  is made private (mode 700), and a folder of another user is not used.
 - **Why.** Unrelated processes can share the files without a server.
 - **What it costs.** The queue tells a live job by its process id, so only processes that see one process list may
   share a folder. A container, a virtual machine or a second computer gets a queue of its own. Scheduled jobs need
@@ -69,8 +66,8 @@ flowchart LR
 - **Decision.** There are 2 base slots by default (`slots`). While `slots` is not set and the CPU budget is under 2
   CPUs, the base is 1. With neither `slots` nor `maxSlots` set, the most is half the cores, at least 2; a computer
   with 2 to 5 cores therefore has no extra slots. An extra slot is given only while the live CPU reading is below
-  `extraSlotCpuPct` (60) percent and no job started in the last `extraSlotSettleSec` (5) seconds. A `slots` set by
-  hand is used as is and gets no extra slots; `maxSlots` sets the most.
+  `extraSlotCpuPct` (60) percent and no job started in the last `extraSlotSettleSec` (5) seconds. A `maxSlots` set
+  by hand sets the most; a `slots` set by hand without `maxSlots` is used as is and gets no extra slots.
 - **Why.** On one many-core computer, a fixed higher count made heavy work 2 to 3 times slower, and a fixed 2 left
   cores idle with light work (`bench/slots.mjs`).
 - **What it costs.** A job keeps its extra slot until it ends, also when the CPU gets busy later. With no CPU reading
@@ -84,7 +81,8 @@ flowchart LR
   `health.loadPerCore` (1.0) per core and the CPU is at least `health.busyCpuPct` (90) percent busy, while free memory
   is below `health.minFreeMemPct` (20), while free disk is below `health.minFreeDiskGB` (10 GB), or while it runs on a
   battery at or below `health.minBatteryPct` (15). The gate holds every job that takes a slot, base or extra, with
-  `--priority` too. A nested run is the one exception: its outer job was already let through.
+  `--priority` too. A nested run is the one exception: its outer job was already let through. Without a CPU
+  reading, a load above its limit holds the job on its own.
 - **Why.** On a busy computer, tests that pass on their own start timing out. The load lags behind, so a high load
   holds a job only while the CPU is also busy now.
 - **What it costs.** The gate is checked only before a job starts; a running job is never stopped because the
@@ -95,7 +93,7 @@ flowchart LR
 ### 5. Time limits learned from earlier passed runs
 
 - **Decision.** A job runs under a limit taken from passed runs of its project in the last `limits.windowDays` (14)
-  days. With `limits.minSamples` (5) passed runs of the same command, the limit is `limits.p90Factor` (1.5) times
+  days, unless `--max-run` gives one or it is a `debug` job, which gets `limits.debugMin` (15) minutes. With `limits.minSamples` (5) passed runs of the same command, the limit is `limits.p90Factor` (1.5) times
   their 90th percentile; else the same over the job's kind; else `limits.defaultMin` (30) minutes. A measured limit
   is at least `limits.floorMin` (10) minutes. At the limit the whole process group gets TERM, and KILL
   `limits.killGraceMs` (10 seconds) later; `run` exits 124.
@@ -119,13 +117,13 @@ flowchart LR
 
 - **Decision.** A `test`, `lint` or `review` job is skipped, with exit 0, when the same label and command passed in
   the same folder on this commit, from a clean tree, with the same fingerprint, the tree is still clean, and no run
-  of it failed on that commit since. `--no-skip` runs it anyway.
-- **Never skipped.** Builds, deploys and every other kind; a guessed `test` or `lint` kind whose label or command also
-  names a build or deploy; `security` and `release`, which never stamp; isolated runs; a command with a hidden secret
-  value; a pass older than the journal window.
+  of it failed on that commit since. `--no-skip` runs it anyway. Never skipped: builds, deploys and every other
+  kind; a guessed `test` or `lint` kind whose label or command also names a build or deploy; `security` and
+  `release`, which never stamp; isolated runs; a command with a hidden secret value.
 - **Why.** A check that already has a green run on this commit would otherwise run again.
-- **What it costs.** A skip trusts the earlier run. Only the commit, the clean tree and the fingerprint are compared,
-  so a change outside them, such as another tool version on the computer, does not stop a skip.
+- **What it costs.** Things outside git are not part of the check: files the command reads without naming them,
+  installed packages in an ignored folder, tools, the environment and a live target. A test against a deployed site
+  is skipped on the same commit even after a redeploy, unless it gets `--no-skip` or `--kind other`.
 - **Where.** `journal.mjs` (`skipStamp`, `SKIPPABLE_KINDS`), `run.mjs` (`skipFor`, `canSkip`). Manual: "Checks that
   already passed" under `run`.
 
