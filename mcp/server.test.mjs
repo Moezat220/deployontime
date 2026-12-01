@@ -1359,10 +1359,10 @@ test("queue_review: HEAD that moved while the review command ran is not checked,
     await server.close();
 });
 
-test("queue_review: the README, the manual and the changelog say what a move of HEAD does at each moment, as the tests show it", () => {
+test("queue_review: the MCP page, the manual and the changelog say what a move of HEAD does at each moment, as the tests show it", () => {
     const read = (name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8").replace(/\s+/g, " ");
     const docs = {
-        "README.md": [
+        "docs/mcp.md": [
             "if HEAD moves before the review job starts, so that the job runs on, or its review names, another commit, `queue_job` gives `headMoved`",
             "If HEAD is on another commit when the review command ends, the review is not checked (4), never a pass, with the reason in `review` and "
                 + "no `headMoved`.",
@@ -1391,6 +1391,7 @@ test("queue_review: the README, the manual and the changelog say what a move of 
         // No move of HEAD is told by headMoved up to the end of the job, and no verdict but pass follows the exit code.
         assert.doesNotMatch(text, /before the job has ended|follows (the|its) exit code|HEAD moves while the review command runs/, name);
     }
+    assert.equal(read("README.md").includes("(docs/mcp.md)"), true, "README.md links to the MCP page");
 });
 
 test("queue_job: HEAD that moves after a review job has ended changes nothing in its result, which stays that of the commit in review", async () => {
