@@ -56,19 +56,19 @@ $ dotime-queue run --label "shop-app: build" -- npm run build > agent-2.log 2>&1
 $ dotime-queue run --label "shop-app: lint" -- npm run lint > agent-3.log 2>&1 &
 $ dotime-queue status
 slots: 2 of 2 taken, 1 waiting; 2, set in settings
-running "shop-app: tests": pid 9767, kind test, 0 min so far, limit 30 min, 30 min left
-running "shop-app: build": pid 10411, kind build, 0 min so far, limit 30 min, 30 min left
-waiting 1 "shop-app: lint": pid 11071, 0 min so far
+running "shop-app: tests": pid 48262, kind test, 0 min so far, limit 30 min, 30 min left
+running "shop-app: build": pid 49111, kind build, 0 min so far, limit 30 min, 30 min left
+waiting 1 "shop-app: lint": pid 50016, 0 min so far
 gate: shut; no free slot: 2 of 2 taken, by "shop-app: tests" and "shop-app: build"
 ...
 $ dotime-queue run --label "shop-app: tests" -- npm test; echo "exit code: $?"
-dotime-queue: skipped: "shop-app: tests" already passed on commit 0b64b1a4 (0 min ago); --no-skip runs it anyway
+dotime-queue: skipped: "shop-app: tests" already passed on commit cdb01336 (0 min ago); --no-skip runs it anyway
 exit code: 0
 ```
 
-Recorded from a real session in a fresh state folder and a small example project. After the skipped run,
-[record.sh](docs/demo/record.sh) changes the expected sum in `test/cart.test.mjs` and commits it, a step demo.txt
-does not show; the rest, with that test failing and its reason class, is in [demo.txt](docs/demo/demo.txt).
+Recorded from a real session in a fresh state folder and a small example project. [record.sh](docs/demo/record.sh)
+first makes that project; from there on every command it runs is in [demo.txt](docs/demo/demo.txt), with the change
+that breaks the test, the failing run and its reason class.
 
 ## Measured
 

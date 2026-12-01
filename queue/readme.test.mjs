@@ -109,19 +109,29 @@ function section(text, heading) {
     return body.split("\n## ")[0];
 }
 
-test("readme: the note under the demo names the step of record.sh that demo.txt does not show", () => {
-    const note = section(read("README.md"), "Demo").split("\n```\n").at(-1);
-    assert.equal(note.includes("nothing is edited"), false);
-    assert.equal(note.includes("The whole session"), false);
+test("readme: after the example project's first commit, every command of record.sh is shown in demo.txt, as the note says", () => {
+    const note = section(read("README.md"), "Demo").split("\n```\n").at(-1).replace(/\n/g, " ");
+    assert.match(note, /first makes that project; from there on every command it runs is in \[demo\.txt\]/);
     const script = read("docs/demo/record.sh").split("\n");
-    const edited = script.map((line) => line.match(/^sed .* > \S+ && mv \S+ (\S+)$/)).filter(Boolean).map((m) => m[1]);
-    assert.ok(edited.length > 0, "record.sh edits a file outside show()");
-    assert.ok(script.some((line) => line.startsWith("commit -am ")), "record.sh commits that edit outside show()");
-    for (const file of edited) {
-        assert.ok(note.includes(`\`${file}\``), `the note names ${file}`);
-        assert.equal(read("docs/demo/demo.txt").includes(file), false, `demo.txt does not show the edit of ${file}`);
+    const start = script.findIndex((line) => line.includes('git commit -q -m "Start the shop app"'));
+    assert.ok(start > 0, "record.sh makes the first commit of the example project");
+    // After that commit a line is a comment, a helper's definition, a silent wait, or a command handed to show().
+    const silent = /^(#.*|show\(\) \{.*|seen\(\) \{.*|seen "[^"]+"|wait|)$/;
+    const shown = [];
+    for (const line of script.slice(start + 1)) {
+        const m = line.match(/^show (['"])(.*)\1$/);
+        if (m) shown.push(m[2]);
+        else assert.match(line, silent, `record.sh runs this outside show(): ${line}`);
     }
-    assert.match(note.replace(/\n/g, " "), /changes .* and commits it, a step demo\.txt does not show/);
+    const demo = read("docs/demo/demo.txt").split("\n");
+    const at = shown.map((command) => demo.indexOf(`$ ${command}`));
+    assert.ok(shown.length >= 8 && at.every((n) => n >= 0), "demo.txt shows every command handed to show()");
+    assert.deepEqual(at, [...at].sort((x, y) => x - y), "in the order record.sh runs them");
+    // The change that breaks the test and its commit come before the failing run.
+    const edit = demo.findIndex((line) => line.startsWith("$ sed ") && line.endsWith("test/cart.test.mjs"));
+    const commit = demo.findIndex((line) => line.startsWith("$ git commit "));
+    const failed = demo.indexOf("exit code: 1");
+    assert.ok(edit > 0 && edit < commit && commit < failed, "the edit, its commit, then the failing run");
 });
 
 test("readme: moved text points to the README for what it once found above it", () => {
