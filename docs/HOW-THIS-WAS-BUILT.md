@@ -10,7 +10,7 @@ The tool comes from the author's own problem: several coding agents ran their ch
 other's test suites, and an agent then spent rounds fixing code that was never broken.
 The machine queue lets several agents share one computer without overloading it.
 
-## What every change had to pass
+## What a change has to pass at version 0.7.0
 
 - It comes with tests: a change of behaviour has a test that fails before it and passes after
   ([AGENTS.md](../AGENTS.md)).
@@ -18,9 +18,11 @@ The machine queue lets several agents share one computer without overloading it.
   main ([test.yml](../.github/workflows/test.yml)).
 - The package has no dependencies, is plain JavaScript and has no build step ([package.json](../package.json),
   [AGENTS.md](../AGENTS.md)).
-- A workflow stages each release on npm, and npm adds a provenance statement that ties the published files to this
-  repository, that workflow and that commit ([publish.yml](../.github/workflows/publish.yml)).
-- A staged version goes live only when a maintainer approves it, with two-factor authentication (same file).
+- From version 0.4.0 on, a workflow stages each release on npm, and npm adds a provenance statement that ties the
+  published files to this repository, that workflow and that commit ([publish.yml](../.github/workflows/publish.yml),
+  [CHANGELOG.md](../CHANGELOG.md) at 0.4.0).
+- From 0.4.0 on, a staged version goes live only when a maintainer approves it, with two-factor authentication
+  (same files).
 - The rules an agent follows in this repository are in [AGENTS.md](../AGENTS.md).
 
 ## The numbers at version 0.7.0
@@ -38,6 +40,11 @@ The machine queue lets several agents share one computer without overloading it.
 ## What this page does not claim
 
 The first commits reached main before the first pull request, so not every change went through a pull request.
+The checks above did not all exist from the start: the test workflow came with the third commit and its
+Linux jobs with the 108th (`git rev-list --count` of the two oldest commits that `git log -- .github/workflows/test.yml`
+lists).
+The 5 versions published before 0.4.0 (0.1.0, 0.1.1, 0.2.0, 0.3.0, 0.3.2) were not staged by a workflow and had no
+approval step.
 Reviews of the changes ran outside GitHub, so a pull request page shows the checks and the commits, not review comments.
 The numbers are for 0.7.0 and will be out of date after it.
 
