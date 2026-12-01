@@ -342,7 +342,14 @@ test("parseGitleaks: keeps the rule, file, line and short commit only", () => {
 
 const gitleaksOnPath = spawnSync("gitleaks", ["version"], { encoding: "utf8" }).status === 0;
 
-const realOnly = { skip: !gitleaksOnPath && "gitleaks is not on PATH" };
+// With REQUIRE_GITLEAKS=1, as one CI job sets it, a missing gitleaks fails these tests in place of skipping them: each
+// is stopped with the message below, and the guard test fails with it too.
+const gitleaksRequired = process.env.REQUIRE_GITLEAKS === "1";
+const missingGitleaks = "REQUIRE_GITLEAKS is 1 but gitleaks is not on PATH";
+const realOnly = gitleaksOnPath || !gitleaksRequired
+    ? { skip: !gitleaksOnPath && "gitleaks is not on PATH" }
+    : { signal: AbortSignal.abort(new Error(missingGitleaks)) };
+if (gitleaksRequired) test("scan: gitleaks is on PATH, as REQUIRE_GITLEAKS=1 asks", () => assert.ok(gitleaksOnPath, missingGitleaks));
 test("scan: the real gitleaks finds a committed key and one marked gitleaks:allow, and prints neither", realOnly, () => {
     const key = fakeKey();
     const repo = makeRepo(tempDir("scan-real"), { "notes.txt": "first\n" });
