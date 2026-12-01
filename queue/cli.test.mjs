@@ -503,22 +503,32 @@ const saveMarker = (file, next = null) => `const e = process.env; require("node:
 test("run: one job that starts 20 nested runs side by side never has more than nestedPerJob of them running", async () => {
     const box = sandbox({ config: { slots: 1, nestedPerJob: 2 } }), times = join(box.work, "times");
     mkdirSync(times);
-    // Each shard, once started, holds its place until all 20 runs have come in: each has a note in the nested folder
-    // from the moment it arrives, and a shard that ended has its end file. So a slow machine that brings the runs up
-    // one by one still has a second shard start beside the first and the rest wait, as many as the places allow.
-    // The hold is bounded, so a run that never comes in fails the counts below instead of hanging the test.
+    // Each shard, once started, holds its place on what it can see in the files, never on a clock. It holds until all
+    // 20 runs have come in (each has a note in the nested folder from the moment it arrives, and a shard that ended
+    // has its end file), so the rest wait for a place. And it holds until another shard runs beside it (a start file
+    // with no end file) or every other shard has ended, so however slowly a machine brings the runs up or starts
+    // them, two shards always run at once. A shard still holding after 120 s writes what it saw to a stuck file and
+    // ends, so a run that never comes in fails the test with that message instead of hanging it.
     const shard = (i) => `const fs = require("node:fs"), dir = ${J(times)}, notes = ${J(join(box.home, "nested"))}; `
         + `fs.writeFileSync(dir + "/${i}.start", String(Date.now())); `
         + `const count = (folder, re) => fs.readdirSync(folder).filter((name) => re.test(name)).length; `
         + `const arrived = () => count(notes, /^nested-\\d+\\.json$/) + count(dir, /\\.end$/); `
-        + `const holdUntil = Date.now() + 10000; `
-        + `const t = setInterval(() => { if (arrived() < 20 && Date.now() < holdUntil) return; clearInterval(t); `
+        + `const has = (name) => fs.existsSync(dir + "/" + name), others = [...Array(20).keys()].filter((n) => n !== ${i}); `
+        + `const beside = () => others.some((n) => has(n + ".start") && !has(n + ".end")); `
+        + `const restEnded = () => others.every((n) => has(n + ".end")); `
+        + `const guard = Date.now() + 120000; `
+        + `const t = setInterval(() => { if (Date.now() > guard) { `
+        + `fs.writeFileSync(dir + "/${i}.stuck", "shard ${i} held 120 s: " + arrived() + " of 20 runs came in, " `
+        + `+ (beside() ? "one" : "none") + " ran beside it"); process.exit(1); } `
+        + `if (arrived() < 20 || !(beside() || restEnded())) return; clearInterval(t); `
         + `setTimeout(() => fs.writeFileSync(dir + "/${i}.end", String(Date.now())), 250); }, 20);`;
     const words = Array.from({ length: 20 }, (_, i) => [CLI, "run", "--label", `docs-site: shard ${i}`, "--max-wait", "0", "--", NODE, "-e", shard(i)]);
     const fanOut = `const { spawn } = require("node:child_process"); const all = ${J(words)}; `
         + `Promise.all(all.map((words) => new Promise((done) => spawn(${J(NODE)}, words, { stdio: "ignore" }).on("exit", done))))`
         + `.then((codes) => { console.log(JSON.stringify(codes)); process.exit(codes.every((c) => c === 0) ? 0 : 1); });`;
     const outer = await cli(box, ["run", "--label", "docs-site: test suite", "--", NODE, "-e", fanOut]);
+    const stuck = readdirSync(times).filter((name) => name.endsWith(".stuck")).map((name) => readFileSync(join(times, name), "utf8"));
+    assert.deepEqual(stuck, [], "no shard held its place until the 120 s guard");
     assert.equal(outer.code, 0, outer.stderr);
     assert.deepEqual(JSON.parse(outer.stdout), Array(20).fill(0), "all 20 finished with exit 0");
     const events = [];
