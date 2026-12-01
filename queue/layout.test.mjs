@@ -179,7 +179,7 @@ test("layout: the cycle check finds a made-up cycle, and none in a graph without
     assert.equal(findCycle({ "a.mjs": ["b.mjs", "c.mjs"], "b.mjs": ["c.mjs"], "c.mjs": [], "d.mjs": ["a.mjs"] }), null);
 });
 
-/** The lines of a text, counted as `wc -l` counts them: a last line without a line break still counts. */
+/** The lines of a text: a line break ends a line, and a last line without a line break counts as a line too. */
 const lineCount = (text) => text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 
 /** What is listed over a ceiling: a file or function longer than its ceiling, longer than the default without a
