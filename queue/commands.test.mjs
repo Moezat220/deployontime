@@ -1,7 +1,14 @@
 import "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LAUNCHER_RE, SHELL_PROGRAM_RE, SHELLS, STRAY_TEST_RE, TEST_KIND_RE, isTestRun } from "./commands.mjs";
+import { cmdString, LAUNCHER_RE, SHELL_PROGRAM_RE, SHELLS, STRAY_TEST_RE, TEST_KIND_RE, isTestRun } from "./commands.mjs";
+
+test("cmdString: quotes an argument only when it holds unusual characters", () => {
+    assert.equal(cmdString(["pnpm", "run", "test:integration", "--shard=2/4"]), "pnpm run test:integration --shard=2/4");
+    assert.equal(cmdString(["sh", "-c", "make lint && make docs"]), 'sh -c "make lint && make docs"');
+    assert.equal(cmdString(["grep", "", 'say "hi"']), 'grep "" "say \\"hi\\""');
+    assert.equal(cmdString(undefined), "");
+});
 
 test("node --test: a test kind and a one-shot test, but never a process of a stray run", () => {
     assert.deepEqual([TEST_KIND_RE.test("node --test queue/"), isTestRun("node --test queue/")], [true, true]);

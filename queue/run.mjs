@@ -27,9 +27,8 @@ import { healthVerdict } from "./health.mjs";
 import { GROUP_FILE, NO_START_EXIT, readReason, readStartFailure, wrapperEnd } from "./job-wrapper.mjs";
 import { failReason } from "./failreason.mjs";
 import { isFailure } from "./reasons.mjs";
-import {
-    addWait, append, cmdString, isFailedRun, jobEnd, record, SKIPPABLE_KINDS, skipStamp,
-} from "./journal.mjs";
+import { cmdString } from "./commands.mjs";
+import { addWait, append, isFailedRun, jobEnd, record, SKIPPABLE_KINDS, skipStamp } from "./journal.mjs";
 import { journalWarning, readWindow, runWindowMs } from "./journal-window.mjs";
 import { alsoBuilds, cmdStem, kindOf, UNSTAMPED_KINDS } from "./kinds.mjs";
 import { decideLimit, kindStats, stemStats } from "./limits.mjs";

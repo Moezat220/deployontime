@@ -36,11 +36,6 @@ export function addWait(tally, blocks, ms) {
     return tally;
 }
 
-/** Joins arguments with spaces, JSON-quoting any that a shell would not read as one plain word. */
-export function cmdString(args) {
-    return (args ?? []).map((arg) => (arg === "" || /[^\w@%+=:,./-]/.test(arg) ? JSON.stringify(arg) : arg)).join(" ");
-}
-
 // Signals that mean someone stopped the job, and the exit codes (128 + number) that shells report for them.
 const STOP_SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
 const STOP_EXITS = Object.fromEntries(Object.entries(STOP_SIGNALS).map(([name, number]) => [128 + number, name]));

@@ -2235,7 +2235,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `notify.mjs` | Sends a notice: log line, desktop notice, `DOTIME_NOTIFY_CMD`. | library | Appends `notify.log`, runs `osascript` or `notify-send` and the notify command. |
 | `idle.mjs` | Idle verdicts from CPU samples; the dev-server test. | library | None. |
 | `stray.mjs` | Finds large test runs outside the queue. | library | None. |
-| `commands.mjs` | The test, shell and launcher command patterns, each with its reason, and the one-shot test check, in time linear in the command's length. | library | None. |
+| `commands.mjs` | The test, shell and launcher command patterns, each with its reason, the one-shot test check, in time linear in the command's length, and `cmdString`, which writes an argument list as one command line. | library | None. |
 | `git.mjs` | The queue's git calls, read-only and with time limits; whether a tree is clean, skip-worktree and assume-unchanged marks included; the repository's top folder for `setup`, the common git folder that names a repository for `release`, and whether a file is tracked. | library | Runs `git`. |
 | `project.mjs` | The project of a job: label prefix, repository name or folder name. | library | Runs `git` through `git.mjs`. |
 | `probes.mjs` | Readings from the operating system, one function each, with a macOS and a Linux branch where they differ; finds a system tool on the absolute PATH entries. | library | Runs `ps`, on macOS also `memory_pressure`, `sysctl`, `pmset`, `osascript`, `launchctl`, `plutil`, on Linux `notify-send`; reads `/proc/meminfo` and the disk through `statfs`. |

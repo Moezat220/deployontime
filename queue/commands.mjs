@@ -8,6 +8,11 @@ const SHELL_NAMES = [...SHELLS].join("|");
 /** A process whose program is a shell, in any folder: "sh -c jest" names a test tool but is only its launcher. */
 export const SHELL_PROGRAM_RE = new RegExp(`^(\\S*\\/)?(${SHELL_NAMES})(\\s|$)`);
 
+/** Joins arguments with spaces, JSON-quoting any that a shell would not read as one plain word. */
+export function cmdString(args) {
+    return (args ?? []).map((arg) => (arg === "" || /[^\w@%+=:,./-]/.test(arg) ? JSON.stringify(arg) : arg)).join(" ");
+}
+
 /** Job kind "test": the words of a label or command that make a test job. Wide on purpose, because a wrong kind
  *  only means a less fitting run limit. `node --test` counts. */
 export const TEST_KIND_RE = /\b(tests?|check|suite|spec|e2e|vitest|jest|playwright)\b|node --test/i;

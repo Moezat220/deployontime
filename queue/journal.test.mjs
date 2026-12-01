@@ -7,7 +7,7 @@ import { isolateProcess, tempDir } from "./testkit.mjs";
 
 isolateProcess("journal");
 const {
-    addWait, append, clockMinutes, cmdString, findStamp, historyWindow, isFailedRun, isStopped, isTickNote, jobEnd,
+    addWait, append, clockMinutes, findStamp, historyWindow, isFailedRun, isStopped, isTickNote, jobEnd,
     lineProject, parseLines, readLines, record, skipStamp, summarize,
 } = await import("./journal.mjs");
 const commandKeys = await import("./redact.mjs");
@@ -29,13 +29,6 @@ test("addWait: adds the time to every gate in the blocks", () => {
     addWait(tally, [{ gate: "load" }, { gate: "disk" }], 1_500);
     addWait(tally, [], 9_000);
     assert.deepEqual(addWait(tally, [{ gate: "slots" }, { gate: "load" }], 500), { slots: 4_500, load: 2_000, disk: 1_500 });
-});
-
-test("cmdString: quotes an argument only when it holds unusual characters", () => {
-    assert.equal(cmdString(["pnpm", "run", "test:integration", "--shard=2/4"]), "pnpm run test:integration --shard=2/4");
-    assert.equal(cmdString(["sh", "-c", "make lint && make docs"]), 'sh -c "make lint && make docs"');
-    assert.equal(cmdString(["grep", "", 'say "hi"']), 'grep "" "say \\"hi\\""');
-    assert.equal(cmdString(undefined), "");
 });
 
 test("jobEnd: stopped for a stop signal, its exit code, or a signal the queue received", () => {

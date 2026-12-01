@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { cleanEnv, git, makeRepo, tempDir, track } from "./testkit.mjs";
 
 const { PRIVATE_DIR, PRIVATE_FILE, privateState } = await import("./statedir.mjs");
-const { cmdString } = await import("./journal.mjs");
+const { cmdString } = await import("./commands.mjs");
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)), NODE = process.execPath;
 const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0, minBatteryPct: 0 };

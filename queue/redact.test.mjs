@@ -10,7 +10,7 @@ import { isolateProcess, tempDir, track } from "./testkit.mjs";
 
 isolateProcess("redact");
 const { COMMAND_KEY_FILE, commandHash, commandKey, oneLine, printable, redactArgs } = await import("./redact.mjs");
-const { cmdString } = await import("./journal.mjs");
+const { cmdString } = await import("./commands.mjs");
 
 // A made-up value, new on every run, so no real-looking key is ever written down.
 const fake = () => `fake${randomBytes(6).toString("hex")}`;

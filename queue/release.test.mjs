@@ -16,7 +16,8 @@ import {
 isolateProcess("release-home");
 const { DEFAULTS, loadSettings, paths } = await import("./settings.mjs");
 const { gitState, REPO_LOCATION_ENV, repoKey } = await import("./git.mjs");
-const { cmdString, findStamp } = await import("./journal.mjs");
+const { cmdString } = await import("./commands.mjs");
+const { findStamp } = await import("./journal.mjs");
 const { planJob, runCommand } = await import("./run.mjs");
 const { runDeps } = await import("./cli.mjs");
 const { REDACTED, redactArgs, redactedCommand } = await import("./redact.mjs");

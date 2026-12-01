@@ -10,7 +10,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dropOldTemp, tempName } from "./files.mjs";
 import { join } from "node:path";
-import { cmdString } from "./journal.mjs";
+import { cmdString } from "./commands.mjs";
 import { PRIVATE_FILE } from "./statedir.mjs";
 
 /** What a hidden value is replaced with. */
