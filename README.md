@@ -66,9 +66,9 @@ dotime-queue: skipped: "shop-app: tests" already passed on commit 0b64b1a4 (0 mi
 exit code: 0
 ```
 
-Recorded from a real session in a fresh state folder and a small example project; nothing is edited. The whole
-session, with a failing test and its reason class: [demo.txt](docs/demo/demo.txt). To record it yourself:
-[record.sh](docs/demo/record.sh).
+Recorded from a real session in a fresh state folder and a small example project. After the skipped run,
+[record.sh](docs/demo/record.sh) changes the expected sum in `test/cart.test.mjs` and commits it, a step demo.txt
+does not show; the rest, with that test failing and its reason class, is in [demo.txt](docs/demo/demo.txt).
 
 ## Measured
 
@@ -160,7 +160,8 @@ server settings:
 It offers nine tools: `queue_status`, `queue_passed`, `queue_history`, `queue_run`, `queue_security`, `queue_review`,
 `queue_release`, `queue_job` and `queue_cancel`.
 
-Client settings, every tool with its arguments, tasks and protocol revisions: [MCP page](docs/mcp.md).
+Client settings, every tool with its arguments (`rerunIfLost` too), tasks and protocol revisions:
+[MCP page](docs/mcp.md).
 
 ## What it does not do (yet)
 

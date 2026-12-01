@@ -101,3 +101,46 @@ test("readme: the pages that hold the moved sections exist and the README links 
         assert.ok(readme.includes(`](${page})`) || readme.includes(`href="${page}"`), `README.md links to ${page}`);
     }
 });
+
+/** The text of one `## ` section of a Markdown file, up to the next `## ` heading. */
+function section(text, heading) {
+    const body = text.split(`\n## ${heading}\n`)[1];
+    assert.ok(body, `a ## ${heading} section`);
+    return body.split("\n## ")[0];
+}
+
+test("readme: the note under the demo names the step of record.sh that demo.txt does not show", () => {
+    const note = section(read("README.md"), "Demo").split("\n```\n").at(-1);
+    assert.equal(note.includes("nothing is edited"), false);
+    assert.equal(note.includes("The whole session"), false);
+    const script = read("docs/demo/record.sh").split("\n");
+    const edited = script.map((line) => line.match(/^sed .* > \S+ && mv \S+ (\S+)$/)).filter(Boolean).map((m) => m[1]);
+    assert.ok(edited.length > 0, "record.sh edits a file outside show()");
+    assert.ok(script.some((line) => line.startsWith("commit -am ")), "record.sh commits that edit outside show()");
+    for (const file of edited) {
+        assert.ok(note.includes(`\`${file}\``), `the note names ${file}`);
+        assert.equal(read("docs/demo/demo.txt").includes(file), false, `demo.txt does not show the edit of ${file}`);
+    }
+    assert.match(note.replace(/\n/g, " "), /changes .* and commits it, a step demo\.txt does not show/);
+});
+
+test("readme: moved text points to the README for what it once found above it", () => {
+    const howItWorks = read("docs/how-it-works.md").replace(/\s+/g, " ");
+    const faq = read("docs/faq.md").replace(/\s+/g, " ");
+    assert.equal(howItWorks.includes("run it on"), false);
+    assert.equal(howItWorks.includes("Mac above"), false);
+    assert.ok(howItWorks.includes("run [the benchmark](../README.md#measured) on GitHub's macOS runner"));
+    assert.ok(howItWorks.includes("the Mac of [Measured](../README.md#measured)"));
+    assert.equal(faq.includes("instruction above"), false);
+    assert.ok(faq.includes("the instruction in [Install](../README.md#install)"));
+});
+
+test("readme: what the manual and AGENTS.md send to the README's MCP section is named there", () => {
+    const mcp = section(read("README.md"), "Use with an MCP client");
+    assert.ok(mcp.includes("](docs/mcp.md)"), "the section links to the MCP page");
+    // The term written just before each pointer: "`queue_cancel` (see "Use with an MCP client" in the README)".
+    const pointer = /`([^`]+)`[^`]*?\bsee\s+"Use with an MCP client" in (?:the README|README\.md)/g;
+    const named = ["queue/README.md", "AGENTS.md"].flatMap((file) => [...read(file).matchAll(pointer)].map((m) => m[1]));
+    assert.ok(named.includes("rerunIfLost") && named.includes("queue_cancel"), `pointer lines found: ${named}`);
+    assert.deepEqual(named.filter((term) => !mcp.includes(`\`${term}\``)), []);
+});

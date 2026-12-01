@@ -33,7 +33,8 @@ cores while the CPU has room, and the number in your settings when you set one; 
 <details>
 <summary><strong>Does it work with my coding agent?</strong></summary>
 
-Yes, with any agent that can run a shell command. There is no plugin; the agent only needs the instruction above.
+Yes, with any agent that can run a shell command. There is no plugin; the agent only needs the instruction in
+[Install](../README.md#install).
 </details>
 
 <details>
