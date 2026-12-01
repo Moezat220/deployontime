@@ -93,8 +93,9 @@ flowchart LR
 ### 5. Time limits learned from earlier passed runs
 
 - **Decision.** A job runs under a limit taken from passed runs of its project in the last `limits.windowDays` (14)
-  days, unless `--max-run` gives one or it is a `debug` job, which gets `limits.debugMin` (15) minutes. With `limits.minSamples` (5) passed runs of the same command, the limit is `limits.p90Factor` (1.5) times
-  their 90th percentile; else the same over the job's kind; else `limits.defaultMin` (30) minutes. A measured limit
+  days, unless `--max-run` gives one or it is a `debug` job, which gets `limits.debugMin` (15) minutes.
+  With `limits.minSamples` (5) passed runs of the same command, the limit is `limits.p90Factor` (1.5) times their
+  90th percentile; else the same over the job's kind; else `limits.defaultMin` (30) minutes. A measured limit
   is at least `limits.floorMin` (10) minutes. At the limit the whole process group gets TERM, and KILL
   `limits.killGraceMs` (10 seconds) later; `run` exits 124.
 - **Why.** A job that hangs would otherwise run until someone notices.
