@@ -22,7 +22,7 @@ The machine queue lets several agents share one computer without overloading it.
   published files to this repository, that workflow and that commit ([publish.yml](../.github/workflows/publish.yml),
   [CHANGELOG.md](../CHANGELOG.md) at 0.4.0).
 - From 0.4.0 on, a staged version goes live only when a maintainer approves it, with two-factor authentication
-  (same files).
+  ([publish.yml](../.github/workflows/publish.yml)).
 - The rules an agent follows in this repository are in [AGENTS.md](../AGENTS.md).
 
 ## The numbers at version 0.7.0
