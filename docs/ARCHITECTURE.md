@@ -7,7 +7,7 @@ overloading it, and records every run, giving each failed run a reason class.
 ## One job, end to end
 
 ```mermaid
-flowchart LR
+flowchart TD
     agents["Coding agents"] --> cli["dotime-queue (queue/cli.mjs)"]
     clients["MCP clients"] --> mcp["dotime-mcp (mcp/server.mjs)"]
     mcp -->|"queue_run, queue_security, queue_review, queue_release"| runner["mcp/runner.mjs, detached"]
