@@ -155,3 +155,25 @@ test("readme: what the manual and AGENTS.md send to the README's MCP section is 
     assert.ok(named.includes("rerunIfLost") && named.includes("queue_cancel"), `pointer lines found: ${named}`);
     assert.deepEqual(named.filter((term) => !mcp.includes(`\`${term}\``)), []);
 });
+
+/** The one paragraph of a Markdown file (text between blank lines) that holds marker, with its whitespace made single. */
+function paragraphWith(file, marker) {
+    const found = read(file).split(/\n[ \t]*\n/).map((p) => p.replace(/\s+/g, " ")).filter((p) => p.includes(marker));
+    assert.equal(found.length, 1, `${file}: one paragraph holds ${marker}`);
+    return found[0];
+}
+
+test("readme: each page that says what the queue does in your repository also names setup --write", () => {
+    const claims = [
+        ["queue/README.md", "**Your repository.**"],
+        ["docs/faq.md", "Its own state (slots, journal, settings) lives in `~/.dotime`."],
+        ["docs/how-it-works.md", "it keeps its state in `~/.dotime`."],
+    ];
+    for (const [file, marker] of claims) {
+        assert.ok(paragraphWith(file, marker).includes("`setup --write`"), `${file}: the paragraph names setup --write`);
+    }
+    for (const file of ["README.md", "queue/README.md", ...docsPages()]) {
+        const says = read(file).replace(/\s+/g, " ").includes("never edits your repository");
+        assert.equal(says, false, `${file} says the queue never edits your repository`);
+    }
+});

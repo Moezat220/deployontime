@@ -26,13 +26,16 @@ by its process id. A container, a virtual machine or a second computer must ther
 it would take the host's jobs for finished, delete their slots and let too many jobs run. Each user account has its
 own `~/.dotime`, and two computers must not share one.
 
-**Your repository.** The queue never edits your repository. It runs read-only git commands and reads files to tell
-whether the code changed between runs. The one exception is the [isolated run](#isolated-runs), which you ask for with
-`--isolate`: it adds a worktree and a branch, and only `integrate` moves your branch, by a fast-forward. The commands
-you run through it do what they always do. The queue opens no network connection of its own, with one exception you
-start yourself: the dependency part of [`security`](#security) (and so `release`, which runs it) sends the package list
-of your lockfile to the npm registry (npm audit) or to OSV (osv-scanner), unless you give `--offline`. Only a
-`DOTIME_NOTIFY_CMD` that you set can send notices elsewhere.
+**Your repository.** The queue does not change your code. In your repository it runs read-only git commands and reads
+files to tell whether the code changed between runs. It writes there only when you ask: `setup --write` adds the
+queue instruction to the project's agent files, such as `AGENTS.md` or `CLAUDE.md`, or creates `AGENTS.md` when there
+is none (without `--write` it only shows the change), and the [isolated run](#isolated-runs), which you ask for with
+`--isolate`, adds a worktree and a branch and commits the job's changes on that branch. Only `integrate` moves your
+branch, by a fast-forward to a merge commit after the check passed; `integrate` and `discard` remove the worktree and
+the branch. The commands you run through it do what they always do. The queue opens no network connection of its own,
+with one exception you start yourself: the dependency part of [`security`](#security) (and so `release`, which runs
+it) sends the package list of your lockfile to the npm registry (npm audit) or to OSV (osv-scanner), unless you give
+`--offline`. Only a `DOTIME_NOTIFY_CMD` that you set can send notices elsewhere.
 
 ## Install
 

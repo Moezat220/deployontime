@@ -37,7 +37,10 @@ Scheduled jobs, such as the full suite every night or a lint every hour, go thro
 `dotime-queue schedule tick` every minute, which starts what is due, reports a missed run and catches up only once.
 
 Only commands started through the queue are queued. A command an agent runs directly, such as a plain `npm test`, is
-not. The queue never edits your repository; it keeps its state in `~/.dotime`.
+not. The queue does not change your code. In your repository it reads, and writes only when you ask: `setup --write`
+adds the queue instruction to the project's agent files (without `--write` it only shows the change), and
+`run --isolate` adds a worktree and a branch, where only `integrate` moves your branch, by a fast-forward after the
+check passed; it keeps its state in `~/.dotime`.
 
 ## The benchmark on GitHub's runner
 

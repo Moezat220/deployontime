@@ -47,9 +47,11 @@ and only if you schedule them: the reaper (idle dev servers) and the scheduled-j
 <details>
 <summary><strong>Does it change my code or my files?</strong></summary>
 
-No. In your repository it only reads: read-only git commands, and files to tell whether a check's code changed. Its
-own state (slots, journal, settings) lives in `~/.dotime`. Only `run --isolate` adds a worktree and a branch, and only
-`integrate` moves your branch, by a fast-forward after the check passed.
+Not your code. In your repository it reads: read-only git commands, and files to tell whether a check's code changed.
+Its own state (slots, journal, settings) lives in `~/.dotime`. It writes in your repository only when you ask:
+`setup --write` adds the queue instruction to the project's agent files (without `--write` it only shows the change),
+and `run --isolate` adds a worktree and a branch, where only `integrate` moves your branch, by a fast-forward after the
+check passed. The commands you run through the queue do what they always do.
 </details>
 
 <details>
