@@ -47,8 +47,8 @@ was never broken. Each agent sees only its own run, so neither you nor the agent
 
 ## Demo
 
-Three agents start a heavy job at the same moment in one project: tests, a build and a lint. The queue has two slots,
-so the third job waits in line. The same check on the same commit is not run twice: it is skipped and exits 0.
+Three agents start a heavy job one right after another in one project: tests, a build and a lint. The queue has two
+slots, so the third job waits in line. The same check on the same commit is not run twice: it is skipped and exits 0.
 
 ```
 $ dotime-queue run --label "shop-app: tests" -- npm test > agent-1.log 2>&1 &
@@ -56,19 +56,19 @@ $ dotime-queue run --label "shop-app: build" -- npm run build > agent-2.log 2>&1
 $ dotime-queue run --label "shop-app: lint" -- npm run lint > agent-3.log 2>&1 &
 $ dotime-queue status
 slots: 2 of 2 taken, 1 waiting; 2, set in settings
-running "shop-app: tests": pid 48262, kind test, 0 min so far, limit 30 min, 30 min left
-running "shop-app: build": pid 49111, kind build, 0 min so far, limit 30 min, 30 min left
-waiting 1 "shop-app: lint": pid 50016, 0 min so far
+running "shop-app: tests": pid 20822, kind test, 0 min so far, limit 30 min, 30 min left
+running "shop-app: build": pid 21635, kind build, 0 min so far, limit 30 min, 30 min left
+waiting 1 "shop-app: lint": pid 22585, 0 min so far
 gate: shut; no free slot: 2 of 2 taken, by "shop-app: tests" and "shop-app: build"
 ...
 $ dotime-queue run --label "shop-app: tests" -- npm test; echo "exit code: $?"
-dotime-queue: skipped: "shop-app: tests" already passed on commit cdb01336 (0 min ago); --no-skip runs it anyway
+dotime-queue: skipped: "shop-app: tests" already passed on commit d308affd (0 min ago); --no-skip runs it anyway
 exit code: 0
 ```
 
 Recorded from a real session in a fresh state folder and a small example project. [record.sh](docs/demo/record.sh)
-first makes that project; from there on every command it runs is in [demo.txt](docs/demo/demo.txt), with the change
-that breaks the test, the failing run and its reason class.
+first makes that project; from there on every command it runs, apart from waits that print nothing, is in
+[demo.txt](docs/demo/demo.txt), with the change that breaks the test, the failing run and its reason class.
 
 ## Measured
 

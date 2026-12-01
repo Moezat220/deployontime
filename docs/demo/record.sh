@@ -2,9 +2,10 @@
 # Records a real session of dotime-queue, for the demo in the README.
 # It needs dotime-queue on the path. It works in a new temporary folder: a fresh state folder (DOTIME_HOME) and a
 # small example project, so nothing of this computer's own queue shows. The folder is removed at the end.
-# Not in the recording: making the example project (below, up to its first commit), and the waits between the three
-# starts, which print nothing. From there on, every line after a "$" prompt is a command this script ran as shown,
-# and every other line is what that command printed. Run it as: bash record.sh > demo.txt 2>&1
+# Not in the recording: making the example project (below, up to its first commit), and the waits, which print
+# nothing: for a started job to show in status, and for the three jobs to end. From there on, every line after a
+# "$" prompt is a command this script ran as shown, and every other line is what that command printed.
+# Run it as: bash record.sh > demo.txt 2>&1
 set -u
 WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
@@ -39,7 +40,7 @@ show() { printf '\n$ %s\n' "$1"; eval "$1"; }
 # seen <label>: waits, without printing, until status lists the job, so the three start in the order shown.
 seen() { for _ in $(seq 1 100); do dotime-queue status 2>/dev/null | grep -q "\"$1\"" && return 0; sleep 0.1; done; }
 
-# Three agents start a heavy job at the same moment. Two slots: the third waits in line.
+# Three agents start a heavy job one right after another. Two slots: the third waits in line.
 show 'dotime-queue run --label "shop-app: tests" -- npm test > agent-1.log 2>&1 &'
 seen "shop-app: tests"
 show 'dotime-queue run --label "shop-app: build" -- npm run build > agent-2.log 2>&1 &'

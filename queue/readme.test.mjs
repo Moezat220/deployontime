@@ -111,7 +111,7 @@ function section(text, heading) {
 
 test("readme: after the example project's first commit, every command of record.sh is shown in demo.txt, as the note says", () => {
     const note = section(read("README.md"), "Demo").split("\n```\n").at(-1).replace(/\n/g, " ");
-    assert.match(note, /first makes that project; from there on every command it runs is in \[demo\.txt\]/);
+    assert.match(note, /first makes that project; from there on every command it runs, apart from waits that print nothing, is in \[demo\.txt\]/);
     const script = read("docs/demo/record.sh").split("\n");
     const start = script.findIndex((line) => line.includes('git commit -q -m "Start the shop app"'));
     assert.ok(start > 0, "record.sh makes the first commit of the example project");
