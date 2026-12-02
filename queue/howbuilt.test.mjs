@@ -57,7 +57,8 @@ test("how built: staging with provenance and a person's approval is claimed from
 test("how built: the page counts the published versions before 0.4.0 that no workflow staged", () => {
     const early = published.filter((version) => before(version, "0.4.0"));
     assert.deepEqual(early, ["0.3.2", "0.3.0", "0.2.0", "0.1.1", "0.1.0"]);
-    assert.equal(published.length, 11);
+    // The page gives its numbers at 0.7.0, so later versions are not counted.
+    assert.equal(published.filter((version) => !before("0.7.0", version)).length, 11);
     const notClaimed = section(PAGE, "What this page does not claim");
     assert.match(notClaimed, new RegExp(`The ${early.length} versions published before 0\\.4\\.0 `
         + `\\(${[...early].reverse().join(", ").replace(/\./g, "\\.")}\\) were not staged`));

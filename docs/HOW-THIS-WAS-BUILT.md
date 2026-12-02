@@ -32,7 +32,7 @@ The machine queue lets several agents share one computer without overloading it.
 | Commits at the 0.7.0 tag | 332 | `git rev-list --count v0.7.0` |
 | Test files | 62 | `git ls-tree -r --name-only v0.7.0 \| grep -c '\.test\.mjs$'` |
 | Tests | 1354 | the `tests` line that `npm test` (`node --test`) prints at the tag |
-| Published versions | 11 | the 12 version sections of [CHANGELOG.md](../CHANGELOG.md), less 0.3.1, "tagged, not published" |
+| Published versions | 11 | the 12 version sections of [CHANGELOG.md](../CHANGELOG.md) up to 0.7.0, less 0.3.1, "tagged, not published" |
 | Merged pull requests | 84, counted on GitHub by the maintainer when this page was written | [pull requests](https://github.com/Moezat220/deployontime/pulls?q=is%3Apr+is%3Amerged) |
 | Lines in `.mjs` files that are not `*.test.mjs` | 14765 | `git grep -h -c '' v0.7.0 -- '*.mjs' ':!*.test.mjs' \| awk '{s+=$1} END {print s}'` |
 | Lines in `*.test.mjs` files | 22207 | `git grep -h -c '' v0.7.0 -- '*.test.mjs' \| awk '{s+=$1} END {print s}'` |

@@ -3,6 +3,25 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## 0.7.1
+
+No change to what the queue does. The manual now says exactly when the queue writes in your repository, and the
+README is shorter, with the longer parts moved to pages of their own.
+
+Upgrade if you read the manual from the package: 0.7.0 said the queue never edits your repository.
+
+- **When the queue writes in your repository.** The manual said the queue never edits your repository. It does when
+  you ask: `setup --write` adds the queue instruction to the project's agent files, or creates `AGENTS.md` when there
+  is none, and an isolated run (`--isolate`) adds a worktree and a branch and commits the job's changes on that
+  branch. The manual now says so, and that only `integrate` moves your branch.
+- **A shorter README.** The README is cut to one screen of about 200 lines. How it works, the MCP setup, the FAQ, the
+  install steps and the tests moved word for word to pages under `docs/`, which the README links to, with a page on
+  the architecture, a page on how the project was built and checked, and a demo recorded from a real session.
+- **The tests that need the real gitleaks run in CI** on Linux with Node 22 and Node 24, and fail there in place of
+  skipping when gitleaks is missing.
+- **Inside the code**, `cmdString` moved from the journal module to the commands module, so the modules import each
+  other in no cycle; a test keeps it that way and keeps files and functions under a length limit.
+
 ## 0.7.0
 
 A waiting job now looks again as soon as a slot, the line or a place changes, instead of only every `pollMs`. Also:
