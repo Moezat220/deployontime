@@ -342,8 +342,8 @@ test("parseGitleaks: keeps the rule, file, line and short commit only", () => {
 
 const gitleaksOnPath = spawnSync("gitleaks", ["version"], { encoding: "utf8" }).status === 0;
 
-// With REQUIRE_GITLEAKS=1, as one CI job sets it, a missing gitleaks fails these tests in place of skipping them: each
-// is stopped with the message below, and the guard test fails with it too.
+// With REQUIRE_GITLEAKS=1, as two Linux CI jobs set it, a missing gitleaks fails these tests in place of skipping
+// them: each is stopped with the message below, and the guard test fails with it too.
 const gitleaksRequired = process.env.REQUIRE_GITLEAKS === "1";
 const missingGitleaks = "REQUIRE_GITLEAKS is 1 but gitleaks is not on PATH";
 const realOnly = gitleaksOnPath || !gitleaksRequired

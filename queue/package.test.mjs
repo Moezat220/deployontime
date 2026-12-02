@@ -28,6 +28,19 @@ test("package: every action in every workflow is pinned to a full commit", () =>
     }
 });
 
+test("package: the Linux job runs the real gitleaks on the lowest and the middle Node version, and requires it there", () => {
+    const tests = read(".github/workflows/test.yml");
+    const linux = tests.slice(tests.indexOf("test-linux:"));
+    const step = linux.match(/^      - if: (.+)\n((?:        .*\n)+)/m);
+    assert.ok(step, "the Linux job has a step with a condition");
+    assert.match(step[2], /GITLEAKS_SHA256: [0-9a-f]{64}/);
+    assert.match(step[2], /sha256sum -c -/);
+    assert.match(step[2], /REQUIRE_GITLEAKS=1/);
+    // The condition is read as written, one "matrix.node == N" per version, joined by "||".
+    assert.match(step[1], /^matrix\.node == \d+( \|\| matrix\.node == \d+)*$/);
+    assert.deepEqual([...step[1].matchAll(/== (\d+)/g)].map((hit) => Number(hit[1])), [22, 24]);
+});
+
 test("package: only publish.yml asks for an identity token, and it starts only by hand from the version's tag", () => {
     for (const file of workflows) {
         const text = read(`.github/workflows/${file}`);
