@@ -24,11 +24,8 @@ fail each other's test suites, and an agent then spends rounds fixing code that 
 with the part that makes those results trustworthy: **the machine queue** (macOS and Linux), which lets several agents
 share one computer without overloading it, and records every run, giving each failed run a reason class.
 
-Current release: **0.7.0** on npm, published with provenance. New in it: a waiting job looks again as soon as a
-slot, the line or a place changes, not only every `pollMs` (3 seconds). It also fixes `release`, whose deploy was
-stopped halfway when its killed `release` process was not yet reaped, `cancel`, and `queue_review` in a folder with
-no commit on HEAD: upgrade if jobs often wait in line or you use `release`. See the [changelog](CHANGELOG.md) for
-what you may notice when you upgrade.
+Current release: **0.7.1** on npm, with provenance; its manual says when the queue writes in your repository. 0.7.0
+starts waiting jobs as soon as a slot frees and fixes `release`, `cancel` and `queue_review`: [changelog](CHANGELOG.md).
 
 DeployOnTime is an open-source software factory in the making, published one part at a time. The direction is a
 factory where you define what "done" means and checks verify it automatically; those checks are not built yet (see the
@@ -36,7 +33,10 @@ factory where you define what "done" means and checks verify it automatically; t
 
 <p align="center">
   <img src="docs/assets/status.svg" alt="dotime-queue status: two jobs running, one waiting for a free slot" width="860">
-  <br><sub>Example output, shortened.</sub>
+  <br><sub>Example output, shortened.</sub><br><br>
+  <img src="docs/assets/dashboard-preview.png" width="860" alt="Preview of the coming live dashboard with example data">
+  <br><sub>Coming next: the live dashboard, shown here with example data. It is not in the npm package yet; see the
+  <a href="#roadmap">roadmap</a>.</sub>
 </p>
 
 ## The problem
@@ -160,8 +160,7 @@ server settings:
 It offers nine tools: `queue_status`, `queue_passed`, `queue_history`, `queue_run`, `queue_security`, `queue_review`,
 `queue_release`, `queue_job` and `queue_cancel`.
 
-Client settings, every tool with its arguments (`rerunIfLost` too), tasks and protocol revisions:
-[MCP page](docs/mcp.md).
+Client settings, each tool and its arguments (`rerunIfLost` too), tasks, protocol revisions: [MCP page](docs/mcp.md).
 
 ## What it does not do (yet)
 
@@ -184,6 +183,7 @@ The machine queue is complete and usable on its own. These parts come next, in t
 | Next | What it will do |
 | --- | --- |
 | Release engine | In 0.4.0: `dotime-queue security` and `dotime-queue release` (checks, a full security check, build, deploy, health check and rollback on one commit). Now also `dotime-queue review`: the queue runs your own review command and a release can require its pass; it brings no reviewer. Still to come: a reviewer for an agent's pull request before it is released (stages 03 and 04 in the banner) |
+| Live dashboard | A page that shows the queue, the health of each machine and the controls to pause, resume and turn on safe mode |
 | Install and quickstart | Set everything up with one command, with a trial mode that changes nothing |
 | Docker | Run the queue in containers |
 | Orchestration | Plan the work and hand it out to several coding agents (stage 02 in the banner) |
