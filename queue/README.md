@@ -2264,7 +2264,10 @@ node --test queue/slots.test.mjs # one file
 
 The code has no switch for the tests. A test that needs a made-up health reading, or a clock that jumps ahead, runs
 the steps of `run` inside the test process and hands them stand-ins for the clock, the health reading and the
-signals (see `queue/run.test.mjs`). Every test file gets a state folder of its own inside the temp folder.
+signals (see `queue/run.testkit.mjs` and the `queue/run*.test.mjs` files). Every test file gets a state folder of its
+own inside the temp folder. Each test file holds one topic. Helpers that the files of one area share live beside them
+in `<area>.testkit.mjs` (such as `queue/run.testkit.mjs` or `mcp/server.testkit.mjs`); like `testkit.mjs`, they are
+left out of the package.
 
 The tests run on macOS and on Linux, and CI runs them on both. The Linux readers are tested on sample text on any
 computer, and a few tests start a script as if on the other platform. The tests that need launchd and `plutil` are
