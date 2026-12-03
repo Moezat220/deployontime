@@ -10,193 +10,34 @@
 // to finish; the job writes an `unknown` end line and sends a notice before it ends, since the step it leaves behind
 // may still change the live state. A stop that arrives while the `release` process lives stops the deploy. Every
 // direct step writes through step-relay.mjs, so a step left to finish never dies of a pipe nobody reads.
-import { spawn as spawnProcess } from "node:child_process";
+//
+// The direct steps are run in release-step.mjs, the words and result rules of security and review are in
+// release-checks.mjs, and the real deps in release-job-deps.mjs; this module keeps the order of the steps and main().
 import { opt, USAGE_EXIT } from "./args.mjs";
-import { runDeps } from "./cli.mjs";
-import { gitState as readGitState, hasCommit, REPO_LOCATION_ENV, repoKey } from "./git.mjs";
-import { NO_SKIP_MARKER, parentJob } from "./nested.mjs";
-import { notify as sendNotice } from "./notify.mjs";
-import { probeProcessTree } from "./probes.mjs";
-import { ancestors, zombie } from "./proctree.mjs";
-import { psRows } from "./ps.mjs";
+import { repoKey } from "./git.mjs";
 import { folderProject } from "./project.mjs";
-import { printable, redactedCommand } from "./redact.mjs";
-import { appendRelease, previousRelease, readReleases } from "./release-log.mjs";
+import { redactedCommand } from "./redact.mjs";
+import { previousRelease } from "./release-log.mjs";
 import {
-    afterDeployNeedMs, checkLabel, committedReleaseConfig, missingBaseText, RELEASE_EXIT, releaseLockHolder, stepEntry, stepLimit,
+    afterDeployNeedMs, checkLabel, committedReleaseConfig, missingBaseText, RELEASE_EXIT, releaseLockHolder, stepLimit,
     updateReleaseLock,
 } from "./release.mjs";
 import { runWindowRows } from "./journal-window.mjs";
-import { runCommand } from "./run.mjs";
-import { cmdReview } from "./review.mjs";
-import { REVIEW_EXIT } from "./review-run.mjs";
-import { cmdSecurity } from "./security.mjs";
 import { SCAN_EXIT } from "./security-scan.mjs";
 import { isMainModule, loadSettings, paths, timeZone } from "./settings.mjs";
 import { privateState } from "./statedir.mjs";
-import { BORN, OWNER, processGone, snapshot } from "./slots.mjs";
-import { RELAY_NO_START, relayWords } from "./step-relay.mjs";
+import { BORN, OWNER } from "./slots.mjs";
 import { MINUTE } from "./units.mjs";
+import { reviewLine, reviewRefusal } from "./release-checks.mjs";
+import { dropRepoVars, dropVerifyVars, ownRelease, outsideReleaseText, realReleaseDeps, say } from "./release-job-deps.mjs";
+import { goneAt, minutes, stepFailure, stopWatch, verifyLoop } from "./release-step.mjs";
 
-const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+export { releaseReviewWords, releaseSecurityWords, reviewLine, reviewRefusal } from "./release-checks.mjs";
+export { outsideReleaseText, ownRelease, realReleaseDeps, say } from "./release-job-deps.mjs";
+export { releaseGone, runDirect, stepFailure, stepWatch, stopWatch } from "./release-step.mjs";
+
 const short = (commit) => (commit ? String(commit).slice(0, 8) : "none");
 const iso = (ms) => new Date(ms).toISOString();
-const minutes = (ms) => Math.round((ms / MINUTE) * 10) / 10;
-
-/** How a direct step ended, as a few words, or null when it exited 0. ran: from runDirect(). */
-export function stepFailure(name, ran) {
-    if (ran.startFailed) return `${name} could not start: ${ran.startFailed}`;
-    if (ran.timedOut) {
-        const limit = ran.limitSec !== undefined && ran.limitSec < 60 ? `${ran.limitSec} s` : `${ran.limitMin} min`;
-        return `${name} was cut off at its run limit of ${limit}`;
-    }
-    if (ran.stopped) return `${name} was stopped by ${ran.stopped}`;
-    if (ran.signal) return `${name} ended by ${ran.signal}`;
-    return ran.code === 0 ? null : `${name} exited ${ran.code}`;
-}
-
-/** Runs the words directly, in a process group of their own, and resolves with { code, signal, timedOut, stopped,
- *  startFailed, limitMin, limitSec }. After limitMs the group gets TERM, and KILL graceMs later. With watch, a stop
- *  signal that the release job receives is passed on the same way and named in stopped, and a stop that was received
- *  already starts nothing at all. onSpawn(child) is called once the child is started. stdin is closed, so a step can
- *  never wait for input. With relay ({ holder, checkMs }), the step runs through step-relay.mjs, which leads its group
- *  and keeps its output flowing once the `release` process (holder) is gone, so a step left to finish never dies of a
- *  broken pipe. */
-export function runDirect(argv, { cwd, env, limitMs, graceMs, watch = null, onSpawn = null, relay = null }, spawn = spawnProcess) {
-    return new Promise((resolve) => {
-        const limitMin = minutes(limitMs), limitSec = Math.round(limitMs / 1000);
-        const already = watch?.stopped?.() ?? null;
-        if (already) {
-            resolve({ code: null, signal: null, timedOut: false, stopped: already, limitMin, limitSec });
-            return;
-        }
-        let child;
-        try {
-            const words = relay ? relayWords(argv, relay) : argv;
-            const stdio = ["ignore", "inherit", "inherit", ...(relay ? ["pipe"] : [])];
-            child = spawn(words[0], words.slice(1), { cwd, env, stdio, detached: true });
-        } catch (e) {
-            resolve({ startFailed: e.message, limitMin, limitSec });
-            return;
-        }
-        try { onSpawn?.(child); } catch { /* the step runs all the same */ }
-        let timedOut = false, stopped = null, done = false, killer = null;
-        const group = (signal) => {
-            try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
-        };
-        const stop = () => {
-            group("SIGTERM");
-            killer ??= setTimeout(() => group("SIGKILL"), graceMs);
-        };
-        const timer = setTimeout(() => { timedOut = true; stop(); }, Math.min(limitMs, 2 ** 31 - 1));
-        const unwatch = watch?.onStop((signal) => { stopped ??= signal; stop(); }) ?? (() => {});
-        const finish = (result) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            if (killer) clearTimeout(killer);
-            unwatch();
-            resolve({ ...result, limitMin, limitSec });
-        };
-        // The relay names on descriptor 3 a step it could not start.
-        let notStarted = "";
-        child.stdio?.[3]?.on("data", (chunk) => { notStarted += chunk; });
-        child.on("error", (e) => finish({ startFailed: e.message }));
-        child.on(relay ? "close" : "exit", (code, signal) => {
-            // A step that was cut off may have left processes in its group behind.
-            if (timedOut || stopped) group("SIGKILL");
-            if (relay && code === RELAY_NO_START && notStarted.trim()) finish({ startFailed: notStarted.trim() });
-            else finish({ code, signal, timedOut, stopped });
-        });
-    });
-}
-
-/** Watches the stop signals for the whole release: stopped() names the first one, or gives null; onStop(fn) calls fn
- *  on each and returns a function that ends that; drop() removes the handlers. fn gets the signal and an object made
- *  for this one signal and handed to every fn of it, which goneAt() keeps the answer of the reading in. */
-export function stopWatch(signals = process) {
-    let first = null;
-    const subscribers = new Set();
-    const handler = (signal) => {
-        first ??= signal;
-        const stop = {};
-        for (const fn of [...subscribers]) fn(signal, stop);
-    };
-    for (const signal of STOP_SIGNALS) signals.on(signal, handler);
-    return {
-        stopped: () => first,
-        onStop(fn) {
-            subscribers.add(fn);
-            return () => subscribers.delete(fn);
-        },
-        drop: () => { for (const signal of STOP_SIGNALS) signals.off(signal, handler); },
-    };
-}
-
-/** The watch a direct step is given (see runDirect): the stops of watch, but only those that arrive while the
- *  `release` process lives. A stop that arrives once it has died (orphaned() is true) is the queue clearing up after
- *  it, not a person's choice: a deploy stopped halfway is the worst state the live target can be left in, so the step
- *  is left to finish, and the claim stays held while it runs. */
-export function stepWatch(watch, orphaned) {
-    return {
-        stopped: () => (orphaned() ? null : watch.stopped()),
-        onStop: (fn) => watch.onStop((signal, stop) => { if (!goneAt(stop, orphaned)) fn(signal); }),
-    };
-}
-
-/** Whether the `release` process is gone, for one stop signal: stop is the object stopWatch() made for it. The first
- *  handler of that signal reads orphaned() and the others get the same answer, so the release job and the step it runs
- *  never act on two answers for one signal: the job's "not gone" and then the step's "gone" would leave the deploy
- *  running and no end line written. Without stop, it reads anew. */
-const goneAt = (stop, orphaned) => (stop ? (stop.gone ??= !!orphaned?.()) : !!orphaned?.());
-
-/** Whether the `release` process is gone, from up to three readings: gone() (processGone() of its claim entry), then
- *  zombie() (it has died and its parent has not reaped it yet), then gone() once more. A process only goes from alive
- *  to dead and not reaped to reaped, so gone at the third reading means it was reaped between the first two, which
- *  would each have said no. A reading that already said gone ends it. */
-export function releaseGone({ gone, zombie }) {
-    return gone() || zombie() || gone();
-}
-
-/** The two variables only verify is given. */
-const VERIFY_VARS = ["DOTIME_VERIFY_COMMIT", "DOTIME_VERIFY_AFTER"];
-
-/** Takes the verify variables out of env. The release job does this to its own environment before any step, which
- *  every step inherits: ones it was started with (an exported shell variable, or a release started from inside the
- *  verify of another) would otherwise reach the checks, the deploy and the rollback, and tell verify the wrong commit. */
-function dropVerifyVars(env) {
-    for (const name of VERIFY_VARS) delete env[name];
-    return env;
-}
-
-/** Takes the variables that name a repository to git (REPO_LOCATION_ENV) out of env. The release job does this to its
- *  own environment before any step: ones it was started with, as inside a git hook of another repository, would
- *  otherwise make the git commands of a check, the build, the deploy, verify or the rollback read that repository in
- *  place of the released one. Only a release does this: the job of a plain run gets its environment as it is. */
-function dropRepoVars(env) {
-    for (const name of REPO_LOCATION_ENV) delete env[name];
-    return env;
-}
-
-/** Runs verify up to its tries, everySec apart: { ok, tries }, ok at the first exit 0. after is "deploy" or
- *  "rollback", and expected the commit that should be live by then: verify alone gets both, as DOTIME_VERIFY_AFTER and
- *  DOTIME_VERIFY_COMMIT, since after a rollback the commit to find is the previous release, not the release commit. */
-async function verifyLoop(verify, deps, env, after, expected) {
-    const when = `after the ${after}`;
-    const verifyEnv = { ...env, DOTIME_VERIFY_COMMIT: expected, DOTIME_VERIFY_AFTER: after };
-    for (let n = 1; n <= verify.tries; n++) {
-        const limitMs = verify.timeoutSec * 1000;
-        const ran = await deps.spawnStep(verify.command, { env: verifyEnv, limitMs, name: "verify" });
-        const failed = stepFailure("verify", ran);
-        if (!failed) {
-            deps.say(`release: verify ${when}: passed on try ${n} of ${verify.tries}`);
-            return { ok: true, tries: n };
-        }
-        deps.say(`release: verify ${when}: try ${n} of ${verify.tries} failed, ${failed}`);
-        if (n < verify.tries) await deps.sleep(verify.everySec * 1000);
-    }
-    return { ok: false, tries: verify.tries };
-}
 
 /** Takes the steps of a release and resolves with its exit code: 0 released, 5 refused (nothing was deployed), 6 rolled
  *  back (the previous release is live again), 7 not restored. plan: { top, key, commit, id, project, config,
@@ -370,149 +211,6 @@ async function releaseSteps(plan, deps, setOrphanStop) {
     say(`release: rolled back: exit ${RELEASE_EXIT.rolledBack}; ${failure}; commit ${short(previous.commit)} is live again`);
     return RELEASE_EXIT.rolledBack;
 }
-
-/** Why the review step refuses the release, or null when it passed. reviewed: { exit, summary, ran }, where ran is
- *  false only for a review that was skipped on its pass stamp; commit: the commit of the release. A review that ran
- *  must have left a summary, and for this commit: else it is not checked, whatever its exit code. */
-export function reviewRefusal({ exit, summary, ran }, failOn, commit) {
-    if (exit === 0 && ran === false) return null;
-    if (exit === 0 && !summary) return "review ran and left no result that could be read; not checked is never a pass";
-    if (exit === 0 && summary.commit !== commit) {
-        return `review was of commit ${short(summary.commit)}, not of ${short(commit)}, the commit of this release; not checked is never a pass`;
-    }
-    if (exit === 0) return null;
-    if (exit === REVIEW_EXIT.fail) return `review found a problem (exit 1): verdict fail, or a finding at or above ${failOn}`;
-    if (exit === REVIEW_EXIT.notChecked) {
-        const reason = summary?.reason ? `: ${summary.reason}` : "";
-        return `review was not checked (exit 4)${reason}; not checked is never a pass`;
-    }
-    if (exit === 3) {
-        return "review was refused (exit 3): it failed twice on unchanged code; change the code, or run "
-            + 'dotime-queue review --after-fix "<note>" and release again';
-    }
-    return `review exited ${exit}`;
-}
-
-/** The review on the started line: the verdict and the four counts, or for a review skipped on its pass stamp (ran
- *  is false), verdict pass and skipped. A review that ran and left no summary is not checked; reviewRefusal() has
- *  refused the release before a line is written for it. */
-export function reviewLine(reviewed) {
-    const r = reviewed?.summary;
-    if (!r) return reviewed?.ran === false ? { verdict: "pass", skipped: true } : { verdict: "not-checked" };
-    return { verdict: r.verdict, critical: r.critical, high: r.high, medium: r.medium, low: r.low };
-}
-
-/** The words of the release's security step: always the full check, so never --base, which would skip the
- *  dependencies when no lockfile changed. */
-export const releaseSecurityWords = ({ failOn, label, maxWait }) =>
-    ["security", `--fail-on=${failOn}`, `--label=${label}`, `--max-wait=${maxWait}`];
-
-/** The words of the release's review step: the committed command after `--`, so it is the one the commit holds, and
- *  the previous release as the base when there is one. */
-export const releaseReviewWords = ({ command, failOn, base, label, maxWait }) =>
-    ["review", `--fail-on=${failOn}`, `--label=${label}`, `--max-wait=${maxWait}`, ...(base ? [`--base=${base}`] : []), "--", ...command];
-
-/** A line of the release job on stderr. It goes through printable(): a check label, a command or a reason may hold
- *  another program's words, whose control characters must not reach the terminal. */
-export const say = (text) => process.stderr.write(`dotime-queue: ${printable(text)}\n`);
-
-/** The real deps of a release job. ctx: { settings, files, tz, top, key, maxWait, outer }: outer is the claim entry of
- *  the `release` process that started the job, or null. */
-export function realReleaseDeps({ settings, files, tz, top, key = top, maxWait, outer = null }, watch) {
-    // Once the `release` process is found gone it stays gone, so the job and the step it runs answer alike. A `release`
-    // process that died and that its parent has not reaped yet is a zombie, which processGone() still finds: the queue's
-    // stop comes as soon as it has died, so a zombie counts as gone, or that stop would reach the deploy. Its parent may
-    // reap it while it is read, which releaseGone() reads it once more for.
-    let left = false;
-    const orphaned = () => (left ||= !!outer && releaseGone({ gone: () => processGone(outer), zombie: () => zombie(outer.pid) }));
-    // The steps nested in the release are skipped by their own rule only: the release job is of a kind that is never
-    // skipped, which would otherwise hand every step DOTIME_NO_SKIP.
-    const env = { ...process.env };
-    delete env[NO_SKIP_MARKER];
-    const nested = { ...runDeps({ settings, files }), env };
-    const ctx = { settings, files, tz, cwd: top, redact: true };
-    const step = ({ label, command, kind }) => runCommand(
-        ["run", `--label=${label}`, ...(kind ? [`--kind=${kind}`] : []), `--max-wait=${maxWait}`, "--", ...command], ctx, nested,
-    );
-    return {
-        say,
-        now: Date.now,
-        gitState: readGitState,
-        log: { rows: () => readReleases(files.releases), append: (row) => appendRelease(row, files.releases) },
-        check: step,
-        build: step,
-        async security({ failOn, label }) {
-            let summary = null;
-            const run = (runArgs, more) => runCommand(runArgs, {
-                ...more, endFields: (ended) => {
-                    const fields = more.endFields(ended);
-                    summary = fields.security ?? null;
-                    return fields;
-                },
-            }, nested);
-            const words = releaseSecurityWords({ failOn, label, maxWait });
-            const exit = await cmdSecurity(words, { settings, files, tz, cwd: top }, { say, cwd: () => top, run });
-            return { exit, summary };
-        },
-        commitKnown: (sha) => hasCommit(top, sha),
-        async review({ command, failOn, base, label, commit }) {
-            let summary = null;
-            // The job's fields are asked for only when the job ran and ended: a review skipped on its stamp never asks.
-            let ran = false;
-            const run = (runArgs, more) => runCommand(runArgs, {
-                ...more, endFields: (ended) => {
-                    ran = true;
-                    const fields = more.endFields(ended);
-                    summary = fields.review ?? null;
-                    return fields;
-                },
-            }, nested);
-            const words = releaseReviewWords({ command, failOn, base, label, maxWait });
-            const exit = await cmdReview(words, { settings, files, tz, cwd: top, commit }, { say, cwd: () => top, run });
-            return { exit, summary, ran };
-        },
-        async spawnStep(argv, { env: extra, limitMs, forward, name }) {
-            // The step's group goes into the claim while it runs, so a step left behind by a job that died still holds it.
-            const onSpawn = (child) => {
-                if (outer) updateReleaseLock(files, key, outer, { step: stepEntry(child, name, argv) });
-            };
-            const ran = await runDirect(argv, {
-                cwd: top, env: { ...process.env, ...extra }, limitMs, graceMs: settings.limits.killGraceMs,
-                watch: forward ? stepWatch(watch, orphaned) : null, onSpawn,
-                // Every direct step may be left to finish once the job has ended, so each writes through the relay.
-                relay: { holder: outer, checkMs: settings.limits.orphanCheckMs },
-            });
-            if (outer) updateReleaseLock(files, key, outer, { step: null });
-            return ran;
-        },
-        sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-        stopped: watch.stopped,
-        onStop: watch.onStop,
-        orphaned,
-        // Later in the same turn, so the stop is passed on to the running step first.
-        exit: (code) => setImmediate(() => process.exit(code)),
-        notify: (title, message) => sendNotice(title, message, { env: process.env, logFile: files.notifyLog }),
-    };
-}
-
-/** Whether this process runs inside the release job that holds the claim of the repository: a genuine queue job, and
- *  the claim held by one of its ancestors. A release job started by hand is refused, so the claim cannot be passed by.
- *  Returns { inside, listed }: listed is the number of process rows both checks went by, and with 0, a listing that
- *  came back empty, no ancestor is found and inside is false. rows: the process rows, by default one fresh listing. */
-export function ownRelease(files, key, { env = process.env, pid = process.pid, rows = psRows(probeProcessTree()) } = {}) {
-    const listed = rows.length;
-    const job = parentJob({ env, pid, rows, ...snapshot({ dirs: files }) });
-    if (!job) return { inside: false, listed };
-    const holder = releaseLockHolder(files, key)?.pid;
-    if (!Number.isInteger(holder) || holder <= 1) return { inside: false, listed };
-    return { inside: ancestors(rows, pid).slice(1).some((row) => row.pid === holder), listed };
-}
-
-/** What a release job says when it is not inside its own release; listed: from ownRelease(). An empty process listing
- *  is named, so a refusal that came from it can be told from a release job started by hand. */
-export const outsideReleaseText = (listed) => "release job: not inside a release job that holds this repository's claim"
-    + `${listed ? "" : ", and the process listing came back empty, so no process above this one was found"}`
-    + "; start it with dotime-queue release";
 
 async function main(args = process.argv.slice(2)) {
     if (privateState(paths().home).foreign) return 1;

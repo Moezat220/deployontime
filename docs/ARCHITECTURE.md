@@ -12,7 +12,7 @@ flowchart TD
     clients["MCP clients"] --> mcp["dotime-mcp (mcp/server.mjs)"]
     mcp -->|"queue_run, queue_security, queue_review, queue_release"| runner["mcp/runner.mjs, detached"]
     runner --> cli
-    cli --> plan["Plan: limit, refusal, pass stamp (run.mjs)"]
+    cli --> plan["Plan: limit, refusal, pass stamp (run-plan.mjs)"]
     plan --> line["Waiting line: ~/.dotime/line/"]
     line --> slots["Slots: ~/.dotime/slots/ (capacity.mjs, gate.mjs)"]
     slots --> gate["Health gate: load, memory, disk, battery (health.mjs)"]
@@ -28,11 +28,12 @@ flowchart TD
     mcp -.->|"read tools"| journal
 ```
 
-1. `cli.mjs` reads the words; `planJob` in `run.mjs` sets the limit (`limits.mjs`) or refuses (`failstop.mjs`), and
+1. `cli.mjs` reads the words; `planJob` in `run-plan.mjs` sets the limit (`limits.mjs`) or refuses (`failstop.mjs`), and
    `skipFor` looks for a pass stamp (`journal.mjs`).
-2. `waitForSlot` in `run.mjs` joins `line/` and takes a file in `slots/` (`slots.mjs`) once `gate.mjs`,
+2. `waitForSlot` in `run-wait.mjs` joins `line/` and takes a file in `slots/` (`slots.mjs`) once `gate.mjs`,
    `capacity.mjs` and `health.mjs` let it; `wake.mjs` ends the wait early when those folders change.
-3. `runJob` starts `job-wrapper.mjs` detached, in a process group of its own, and stops the group at the limit.
+3. `runJob` in `run-job.mjs` starts `job-wrapper.mjs` detached, in a process group of its own, and stops the group at
+   the limit.
 4. After a failure the wrapper sends a reason class from `failreason.mjs`, never the output.
 5. `journal.mjs` adds one line to `journal.jsonl`; `history`, `reasons`, `flaky`, the run limits and later pass
    stamps read it back through `journal-window.mjs`.
@@ -88,7 +89,7 @@ flowchart TD
 - **What it costs.** The gate is checked only before a job starts; a running job is never stopped because the
   computer got busy. A reading that cannot be taken is left out and protects nothing until it can be read again. A
   held job gives up after `maxWaitMin` (60) minutes with exit 75.
-- **Where.** `health.mjs`, `gate.mjs`, `run.mjs` (`waitForSlot`, `waitForPlace`). Manual: "Health gate".
+- **Where.** `health.mjs`, `gate.mjs`, `run-wait.mjs` (`waitForSlot`, `waitForPlace`). Manual: "Health gate".
 
 ### 5. Time limits learned from earlier passed runs
 
@@ -125,7 +126,7 @@ flowchart TD
 - **What it costs.** Things outside git are not part of the check: files the command reads without naming them,
   installed packages in an ignored folder, tools, the environment and a live target. A test against a deployed site
   is skipped on the same commit even after a redeploy, unless it gets `--no-skip` or `--kind other`.
-- **Where.** `journal.mjs` (`skipStamp`, `SKIPPABLE_KINDS`), `run.mjs` (`skipFor`, `canSkip`). Manual: "Checks that
+- **Where.** `journal.mjs` (`skipStamp`, `SKIPPABLE_KINDS`), `run-plan.mjs` (`skipFor`, `canSkip`). Manual: "Checks that
   already passed" under `run`.
 
 ### 8. Failure reason classes, never the output
@@ -170,7 +171,7 @@ flowchart TD
 - **Why.** The job looks again at once, not only when its poll time has passed.
 - **What it costs.** A new health reading wakes no one, so a job held only by the health gate looks again at its next
   poll. A change the system does not report is also found only at the next poll.
-- **Where.** `wake.mjs`, `run.mjs`, `timer.mjs`. Manual: `run`, the paragraph on a waiting job.
+- **Where.** `wake.mjs`, `run-wait.mjs`, `timer.mjs`. Manual: `run`, the paragraph on a waiting job.
 
 ### 12. What the queue deliberately does not do
 
