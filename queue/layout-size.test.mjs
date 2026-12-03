@@ -48,7 +48,6 @@ const LONG_FILES = {
     "queue/security-scan.mjs": 873,
     "queue/security-scan.test.mjs": 1404,
     "queue/security.test.mjs": 463,
-    "queue/settings.test.mjs": 426,
     "queue/setup.test.mjs": 583,
     "queue/slots.test.mjs": 439,
     "queue/testkit.mjs": 324,
