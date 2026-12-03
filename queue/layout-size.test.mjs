@@ -32,7 +32,6 @@ const MAX_FILE_LINES = 300;
 // Files over it when the limit was set, each with its line count then: they may only shrink, and come off the list
 // once they fit. Split by topic, never by cutting at a line number.
 const LONG_FILES = {
-    "mcp/tools.mjs": 1091,
     "queue/run.mjs": 546,
 };
 // Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
