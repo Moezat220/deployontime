@@ -34,7 +34,6 @@ const MAX_FILE_LINES = 300;
 const LONG_FILES = {
     "mcp/tools.mjs": 1091,
     "queue/release-job.mjs": 573,
-    "queue/release.mjs": 520,
     "queue/run.mjs": 1003,
     "queue/security-scan.mjs": 873,
 };
