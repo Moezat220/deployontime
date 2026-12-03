@@ -32,7 +32,6 @@ const MAX_FILE_LINES = 300;
 // Files over it when the limit was set, each with its line count then: they may only shrink, and come off the list
 // once they fit. Split by topic, never by cutting at a line number.
 const LONG_FILES = {
-    "mcp/server.test.mjs": 2514,
     "mcp/tools.mjs": 1091,
     "queue/cli.mjs": 419,
     "queue/release-job.mjs": 573,
