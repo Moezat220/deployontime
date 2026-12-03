@@ -199,20 +199,52 @@ function overCeilings(lengths, listed, limit) {
     return found;
 }
 
-// The size of these files is known and may only go down: each ceiling is its line count when the list was made.
+// Most lines one file of code or tests may have, so that a new reader, person or agent, can take in one file at a
+// time. Tests count too: the MCP server tests reached 2,514 lines while only production modules were checked.
+const MAX_FILE_LINES = 300;
+// Files over it when the limit was set, each with its line count then: they may only shrink, and come off the list
+// once they fit. Split by topic, never by cutting at a line number.
 const LONG_FILES = {
+    "mcp/server.test.mjs": 2514,
     "mcp/tools.mjs": 1091,
+    "queue/cancel.test.mjs": 455,
+    "queue/cli.mjs": 419,
+    "queue/cli.test.mjs": 1234,
+    "queue/health.test.mjs": 415,
+    "queue/integrate.test.mjs": 528,
+    "queue/job-wrapper.test.mjs": 387,
+    "queue/journal.test.mjs": 348,
+    "queue/layout.test.mjs": 402,
+    "queue/lost.test.mjs": 449,
+    "queue/reaper.test.mjs": 372,
     "queue/release-job.mjs": 573,
     "queue/release.mjs": 520,
+    "queue/release.test.mjs": 1560,
+    "queue/review.test.mjs": 1182,
     "queue/run.mjs": 1003,
+    "queue/run.test.mjs": 2055,
     "queue/security-scan.mjs": 873,
+    "queue/security-scan.test.mjs": 1404,
+    "queue/security.test.mjs": 463,
+    "queue/settings.test.mjs": 426,
+    "queue/setup.test.mjs": 583,
+    "queue/slots.test.mjs": 439,
+    "queue/testkit.mjs": 324,
+    "queue/tick.mjs": 347,
+    "queue/tick.test.mjs": 672,
+    "queue/worktree.mjs": 420,
+    "queue/worktree.test.mjs": 324,
 };
+// Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
+const CODE_FOLDERS = ["queue", "mcp", "bench"];
+const ALL_FILES = CODE_FOLDERS.flatMap((folder) =>
+    readdirSync(join(TOP, folder)).filter((name) => /\.m?js$/.test(name)).map((name) => `${folder}/${name}`));
 
-test("layout: no production module is longer than 500 lines, except the listed ones, each up to its ceiling", () => {
-    const lengths = Object.fromEntries(SHAPED.map((path) => [path, lineCount(shapedSource(path))]));
-    assert.deepEqual(overCeilings(lengths, LONG_FILES, 500), []);
+test(`layout: no file of code or tests is longer than ${MAX_FILE_LINES} lines, except the listed ones, each up to its ceiling`, () => {
+    assert.equal(ALL_FILES.includes("mcp/server.test.mjs") && ALL_FILES.includes("bench/run.mjs"), true);
+    const lengths = Object.fromEntries(ALL_FILES.map((path) => [path, lineCount(shapedSource(path))]));
+    assert.deepEqual(overCeilings(lengths, LONG_FILES, MAX_FILE_LINES), []);
 });
-
 test("layout: a file over its ceiling, or a listed file that fits, fails the length check", () => {
     assert.equal(lineCount("a\nb\n"), 2);
     assert.equal(lineCount("a\nb"), 2);
