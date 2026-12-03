@@ -67,6 +67,6 @@ means not checked and is never a pass. MCP clients with tasks support get the re
 - Update `queue/README.md` when documented behaviour changes. Its code layout table has one row per module.
 - Keep prose lines in the READMEs at 120 characters or less; tables and code blocks may be longer.
 - Keep every file of code or tests at 300 lines or less, one topic per file: split by topic before a file passes
-  it. `queue/layout.test.mjs` fails on a longer file; the older long files listed there may only shrink.
+  it. `queue/layout-size.test.mjs` fails on a longer file; the older long files listed there may only shrink.
 
 The full manual, with every command, flag, exit code and setting, is `queue/README.md`.

@@ -37,9 +37,10 @@
   "files": [
     "queue/*.mjs",
     "!queue/*.test.mjs",
-    "!queue/testkit.mjs",
+    "!queue/*testkit.mjs",
     "mcp/*.mjs",
     "!mcp/*.test.mjs",
+    "!mcp/*testkit.mjs",
     "README.md",
     "LICENSE",
     "SECURITY.md",
