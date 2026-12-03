@@ -1,7 +1,6 @@
-// Checks on the shape of the code itself. Settings, file locations and the time zone are read in the entry points
-// only (the modules that end by running main() when started as a script), and handed down from there: a library
-// function that read them by itself would read config.json again on every call. The other layout checks are in
-// layout-text, layout-imports and layout-size.
+// Settings, file locations and the time zone are read only in the main() of an entry point and handed down from
+// there: a library function that read them itself would read config.json again on every call. The other layout
+// checks are in layout-text, layout-imports and layout-size.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";

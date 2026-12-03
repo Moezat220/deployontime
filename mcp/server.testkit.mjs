@@ -1,7 +1,6 @@
-// What the MCP server tests share: a state folder of their own, a sandbox whose config.json sets short polls and
-// health limits so wide that no reading of this computer shuts the gate, a temp git repository, the real
-// mcp/server.mjs started and spoken to over its standard streams, one JSON message per line, and jobs run through the
-// real dotime-queue. Signals are sent only to processes started here.
+// What the MCP server tests share: a state folder of their own, a sandbox with short polls and a gate that never
+// shuts, a temp git repository, and the real mcp/server.mjs spoken to over its standard streams, one JSON message
+// per line, with jobs run through the real dotime-queue. Signals go only to processes started here.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

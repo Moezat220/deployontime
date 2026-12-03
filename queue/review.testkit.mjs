@@ -1,7 +1,6 @@
-// What the review tests share: the review command, a small node script written here whose plan comes from a JSON
-// file named in FAKE_REVIEW and whose calls are logged beside it, a sandbox repository, the real cli.mjs, and readers
-// of the journal. The queue brings no reviewer: the script writes the verdict file itself, a good one, a bad one, a
-// link, a FIFO or a folder, as the plan says. Every fake review command must end with its test file.
+// What the review tests share: a sandbox repository, the real cli.mjs, journal readers, and the review command, a
+// node script written here that follows a JSON plan named in FAKE_REVIEW and writes a good, bad or broken verdict
+// file itself, as the queue brings no reviewer. Every fake review command must end with its test file.
 import { after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -1,7 +1,6 @@
-// What the release tests share. Nothing real is ever deployed: the target is a temp folder "live" whose deploy
-// script writes the commit it was handed, whose rollback writes back the previous one, and whose verify reads it.
-// flow() drives runRelease() with real deploy, verify and rollback processes and stand-ins for the checks, the
-// security scan and the build; sandbox() and cli() run the real CLI with a fake gitleaks first on PATH.
+// What the release tests share. Nothing real is deployed: the target is a temp folder "live" written by the deploy,
+// rollback and verify scripts. flow() drives runRelease() with those real processes and stand-ins for the checks,
+// the scan and the build; sandbox() and cli() run the real CLI with a fake gitleaks first on PATH.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

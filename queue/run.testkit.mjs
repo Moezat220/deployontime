@@ -1,7 +1,6 @@
-// What the run tests share. The steps of `run` are driven in this process: a made-up health reading, a clock that
-// moves only when a test moves it, and a timer in minutes that the test fires by hand. Jobs are real processes
-// started through the real wrapper; signals go only to processes started here, and a stand-in takes the signal
-// handlers instead of this process.
+// What the run tests share: the steps of `run` driven in this process with a made-up health reading, a clock and a
+// timer in minutes that the test moves by hand. Jobs are real processes started through the real wrapper; signals go
+// only to processes started here, and a stand-in takes the signal handlers instead of this process.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
