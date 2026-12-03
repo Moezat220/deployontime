@@ -37,7 +37,6 @@ const LONG_FILES = {
     "queue/cancel.test.mjs": 455,
     "queue/cli.mjs": 419,
     "queue/cli.test.mjs": 1234,
-    "queue/health.test.mjs": 415,
     "queue/integrate.test.mjs": 528,
     "queue/lost.test.mjs": 449,
     "queue/release-job.mjs": 573,
