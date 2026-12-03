@@ -34,7 +34,6 @@ const MAX_FILE_LINES = 300;
 const LONG_FILES = {
     "mcp/server.test.mjs": 2514,
     "mcp/tools.mjs": 1091,
-    "queue/cancel.test.mjs": 455,
     "queue/cli.mjs": 419,
     "queue/cli.test.mjs": 1234,
     "queue/integrate.test.mjs": 528,
