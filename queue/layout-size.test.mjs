@@ -38,8 +38,6 @@ const LONG_FILES = {
     "queue/release.mjs": 520,
     "queue/run.mjs": 1003,
     "queue/security-scan.mjs": 873,
-    "queue/security-scan.test.mjs": 1404,
-    "queue/security.test.mjs": 463,
     "queue/tick.mjs": 347,
     "queue/worktree.mjs": 420,
 };
