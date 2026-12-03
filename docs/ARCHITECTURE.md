@@ -32,7 +32,8 @@ flowchart TD
    `skipFor` looks for a pass stamp (`journal.mjs`).
 2. `waitForSlot` in `run-wait.mjs` joins `line/` and takes a file in `slots/` (`slots.mjs`) once `gate.mjs`,
    `capacity.mjs` and `health.mjs` let it; `wake.mjs` ends the wait early when those folders change.
-3. `runJob` starts `job-wrapper.mjs` detached, in a process group of its own, and stops the group at the limit.
+3. `runJob` in `run-job.mjs` starts `job-wrapper.mjs` detached, in a process group of its own, and stops the group at
+   the limit.
 4. After a failure the wrapper sends a reason class from `failreason.mjs`, never the output.
 5. `journal.mjs` adds one line to `journal.jsonl`; `history`, `reasons`, `flaky`, the run limits and later pass
    stamps read it back through `journal-window.mjs`.

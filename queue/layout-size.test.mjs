@@ -31,9 +31,7 @@ function overCeilings(lengths, listed, limit) {
 const MAX_FILE_LINES = 300;
 // Files over it when the limit was set, each with its line count then: they may only shrink, and come off the list
 // once they fit. Split by topic, never by cutting at a line number.
-const LONG_FILES = {
-    "queue/run.mjs": 546,
-};
+const LONG_FILES = {};
 // Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
 const CODE_FOLDERS = ["queue", "mcp", "bench"];
 const ALL_FILES = CODE_FOLDERS.flatMap((folder) =>
@@ -162,7 +160,7 @@ const LONG_FUNCTIONS = {
     "queue/release-job.mjs:releaseSteps": 152,
     "queue/review.mjs:cmdReview": 106,
     "queue/run.mjs:runCommand": 150,
-    "queue/run.mjs:runJob": 206,
+    "queue/run-job.mjs:runJob": 206,
 };
 
 test("layout: no function of a production module is longer than 100 lines, except the listed ones", () => {

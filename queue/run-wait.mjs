@@ -1,14 +1,17 @@
 // How a run waits: in line until it holds a slot, or, nested, until a place under its parent job is free; and the
 // hint for a wait held by low memory or disk. Its own module because the wait is the one loop that polls and sleeps.
+// runInLine and runNested, the two ways a job gets its turn, wait here and then hand the job to runJob.
+import { rmSync } from "node:fs";
 import { minutesSince } from "./clock.mjs";
 import { blockReason, blockText, decide, extraInQuestion, gateBlocks, shouldGiveUp, slotRoom, startCrowded } from "./gate.mjs";
 import { healthVerdict } from "./health.mjs";
 import { addWait } from "./journal.mjs";
-import { markerOf, placeKey, stillRunning } from "./nested.mjs";
+import { markerOf, placeKey, slotMarkerOf, stillRunning } from "./nested.mjs";
 import { capacityOf } from "./settings.mjs";
-import { releaseSlot, slotNumber, snapshot, takePlace, takeSlot } from "./slots.mjs";
+import { addNested, enqueue, releaseSlot, slotNumber, snapshot, takePlace, takeSlot, updateSlot } from "./slots.mjs";
 import { MINUTE } from "./units.mjs";
-import { EXIT } from "./run-end.mjs";
+import { endOfWait, EXIT } from "./run-end.mjs";
+import { runJob } from "./run-job.mjs";
 
 const REPEAT_WAIT_LINE_MS = MINUTE;
 
@@ -187,4 +190,82 @@ export async function waitForPlace(job, deps) {
             addWait(tally, [{ gate: "nested" }], deps.now() - sleptFrom);
         }
     } finally { changes?.close(); }
+}
+
+/** Runs a job that waits in line for a slot. job is the one runJob takes, with maxWait, and with waitFrom and tally
+ *  only when it carries on an earlier wait. waitDeps are deps with the wakeable sleep and leaving() of runCommand. */
+export async function runInLine(job, waitDeps, deps) {
+    const { pid, label, priority, kind, limit, project, cwd, settings, files, journal, maxWait } = job;
+    const { signals } = deps;
+    const queuedFrom = deps.now();
+    const ticket = enqueue(pid, label, priority, files);
+    let slot = null;
+    const leaveLine = () => {
+        rmSync(ticket, { force: true });
+        releaseSlot(slot, pid);
+    };
+    signals.on("exit", leaveLine);
+    const slotMeta = {
+        kind, limitMin: limit.limitMin, killMin: limit.killMin, longRunMin: limit.longRunMin, project, cwd,
+        ...(priority ? { priority: true } : {}),
+    };
+    try {
+        const { waitFrom, tally } = job;
+        const { capacity } = job;
+        const waited = await waitForSlot({ pid, label, maxWait, slotMeta, settings, capacity, files, waitFrom, tally }, waitDeps);
+        slot = waited.slot ?? null;
+        const ended = endOfWait(waited, journal, waitDeps.leaving(), {
+            job, say: deps.say, now: deps.now, where: "the line", waitFrom: waitFrom ?? queuedFrom,
+        });
+        if (ended !== null) return ended;
+        rmSync(ticket, { force: true });
+        if (waited.extra) {
+            journal.addDetails({ extraSlot: true });
+            const { base } = capacity ?? capacityOf(settings);
+            deps.say(`extra slot: starts beyond the ${base} base slot${base === 1 ? "" : "s"} while the CPU has room`);
+        }
+        return await runJob({ ...job, waitFrom: waited.waitFrom }, slot, deps);
+    } finally {
+        leaveLine();
+        signals.off("exit", leaveLine);
+    }
+}
+
+/** Runs a nested job: in no slot, but in one of the places under its parent job, the one in outer, waiting for one
+ *  when all are taken. It is noted in the nested folder from the start, so `status` can show it under its parent, and
+ *  the note is the marker its own job is handed. job is the one runJob takes, without waitFrom, and with outer and
+ *  maxWait; waitDeps are as for runInLine. While it waits, INT and TERM take it out as they take a job out of the
+ *  line; from the handlers runJob adds onwards everything is the same as for a job in a slot. Resolves with { exit },
+ *  or with { parentGone: true, tally, waitFrom } when the parent ended while the run waited; its note is removed
+ *  then, and the caller sends it to the line. */
+export async function runNested(job, waitDeps, deps) {
+    const { pid, label, outer, files, journal, maxWait, settings } = job;
+    const { signals, say } = deps;
+    const intro = `nested: inside "${outer.label}", pid ${outer.pid}`;
+    const parent = { marker: markerOf(outer.file), pid: outer.pid, born: outer.born, slot: slotMarkerOf(outer) };
+    const noteFrom = deps.now();
+    const note = addNested(pid, label, parent, files, { waiting: true });
+    let place = null;
+    const leave = () => {
+        rmSync(note, { force: true });
+        releaseSlot(place, pid);
+    };
+    signals.on("exit", leave);
+    try {
+        const waited = await waitForPlace({ pid, label, parent: outer, maxWait, settings, files }, waitDeps);
+        place = waited.place ?? null;
+        if (waited.parentGone && !waitDeps.leaving()) return waited;
+        const ended = endOfWait(waited, journal, waitDeps.leaving(), {
+            job, say, now: deps.now, where: "the wait for a nested place", waitFrom: noteFrom,
+        });
+        if (ended !== null) return { exit: ended };
+        say(waited.atOnce ? `${intro}; starts at once: no slot, no place in line, no health gate`
+            : `${intro}; starts now that a nested place is free: no slot, no place in line, no health gate`);
+        // The start is noted with the end of the wait, so the settle time of extra slots counts this run at once.
+        updateSlot(note, pid, { waiting: undefined, startedAt: deps.now() });
+        return { exit: await runJob({ ...job, waitFrom: waited.waitFrom, slotMarker: parent.slot }, note, deps) };
+    } finally {
+        leave();
+        signals.off("exit", leave);
+    }
 }
