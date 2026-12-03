@@ -9,87 +9,33 @@
 // A due time is saved before its run is started, so a tick that cannot save starts nothing rather than the same run
 // every minute. A problem that stops the tick each minute (a schedule that cannot be saved, read or trusted) is sent
 // as one notice, which schedule-notes.json remembers until the problem changes or goes away.
-import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, statSync } from "node:fs";
-import { join } from "node:path";
+//
+// What is due and whether the last run still goes is judged in tick-due.mjs, the run is started in tick-start.mjs,
+// and the notices that must not come every minute are kept in tick-notes.mjs.
+import { statSync } from "node:fs";
 import { dateTime } from "./clock.mjs";
-import { dueBetween } from "./cron.mjs";
-import { readJson, writeJsonAtomic } from "./files.mjs";
+import { readJson } from "./files.mjs";
 import { cmdString } from "./commands.mjs";
-import { append, isTickNote, record } from "./journal.mjs";
+import { append, record } from "./journal.mjs";
 import { readWindow } from "./journal-window.mjs";
 import { bootId, startMarks, startTicks } from "./linux.mjs";
-import { claimPending, lostReason } from "./lost.mjs";
-import { JOB_MARKER, NO_SKIP_MARKER, PARENT_MARKER } from "./nested.mjs";
+import { lostReason } from "./lost.mjs";
 import { folderProject } from "./project.mjs";
 import { snapshot } from "./slots.mjs";
-import { jobProblem, OWNER_ONLY, readSchedule, scheduleTrust, takeLock, writeSchedule } from "./timetable.mjs";
+import { GRACE_MS, lastRunLost, oddLastDue, planTick, stillGoing } from "./tick-due.mjs";
+import { noticeBook } from "./tick-notes.mjs";
+import { startRun } from "./tick-start.mjs";
+import { jobProblem, readSchedule, scheduleTrust, takeLock, writeSchedule } from "./timetable.mjs";
 import { DAY, MINUTE } from "./units.mjs";
 
-/** How recent one missed due time may be and still be a tick that came a few seconds late, which gets its journal line
- *  but no notice; also how far ahead a lastDue may lie before it counts as odd. */
-export const GRACE_MS = 2 * MINUTE;
-/** The environment variable that tells `run` which scheduled job started it. */
-export const SCHEDULED_MARKER = "DOTIME_SCHEDULED";
+export { GRACE_MS, lastRunLost, NO_PID_MS, oddLastDue, planTick, stillGoing } from "./tick-due.mjs";
+export { noticeBook } from "./tick-notes.mjs";
+export { SCHEDULED_MARKER, startRun } from "./tick-start.mjs";
+
 /** The exit code journalled for a scheduled job that could not be started, as for a command that could not start. */
 const NO_START = 127;
-/** How long a run that was started but whose pid could not be saved counts as still going, at most: until its journal
- *  line comes, or this long after its start. */
-export const NO_PID_MS = 24 * 60 * MINUTE;
 
 const iso = (ms) => new Date(ms).toISOString();
-
-/** What one tick does for a job, from its stored times alone: null when nothing is due, else { due, missed }, where
- *  due is the newest due time, the one that starts now, and missed is { count, oldest, newest } for every due time
- *  before it, or null: a due time is either started or reported, never dropped without a word. Due times count from
- *  lastDue, or from createdAt for a job that was never due. */
-export function planTick(job, now, wall) {
-    if (!job.enabled) return null;
-    const from = Date.parse(job.lastDue ?? job.createdAt);
-    const due = dueBetween(job, from, now, wall);
-    if (!due.count) return null;
-    const before = due.count > 1 ? dueBetween(job, from, due.newest - 1, wall) : null;
-    return { due: due.newest, missed: before?.count ? before : null };
-}
-
-/** Why a job's lastDue cannot be counted from, or null: it is not a time, or it lies further ahead than GRACE_MS. */
-export function oddLastDue(job, now) {
-    if (job.lastDue === undefined) return null;
-    const due = Date.parse(job.lastDue);
-    if (!Number.isFinite(due)) return "is not a time";
-    return due > now + GRACE_MS ? "lies ahead of now" : null;
-}
-
-// The identity of the last run a job started, as isGone takes it: lastTicks is its start in clock ticks and lastBoot
-// the boot they count from (Linux).
-const lastRunOf = (job) => ({
-    pid: job.lastPid, born: job.lastBorn,
-    ...(Number.isInteger(job.lastTicks) ? { ticks: job.lastTicks } : {}), ...(typeof job.lastBoot === "string" ? { boot: job.lastBoot } : {}),
-});
-
-/** Is the last run this job started still waiting or running? Its pid must be alive and belong to the process
- *  that was started then. isGone({ pid, born, ticks, boot }) is the same check the slots use. A run started without its pid saved
- *  counts as going until a journal line of this job from then on comes, or NO_PID_MS has passed; rows() gives the
- *  journal lines. */
-export function stillGoing(job, isGone, now = 0, rows = () => []) {
-    if (Number.isInteger(job.lastPid)) return !isGone(lastRunOf(job));
-    const started = Date.parse(job.lastStart);
-    if (!Number.isFinite(started) || now - started >= NO_PID_MS) return false;
-    return !rows().some((r) => r.scheduled === job.id && !isTickNote(r) && Date.parse(r.queuedAt) >= started);
-}
-
-/** Was the last run this job started cut off, with no journal line of its own? Its pid, saved, is gone (isGone), no
- *  line of this job from a run with that pid exists (one queued more than a day before lastStart is from an earlier
- *  process with the same pid), and no claim of its slot is still being settled (see lost.mjs; such a claim writes the
- *  line itself). rows() gives the journal lines, or null when they could not be read whole, which is never lost; the
- *  tick's own lines do not count. */
-export function lastRunLost(job, isGone, rows, files) {
-    if (!Number.isInteger(job.lastPid) || !isGone(lastRunOf(job))) return false;
-    const started = Date.parse(job.lastStart);
-    if (!Number.isFinite(started) || claimPending(files, job.lastPid)) return false;
-    const own = (r) => r.scheduled === job.id && !r.byTick && r.pid === job.lastPid && Date.parse(r.queuedAt) >= started - 24 * 60 * MINUTE;
-    const list = rows();
-    return list !== null && !list.some(own);
-}
 
 /** A journal line written by the tick itself, for a job it did not start as a run: missed, busy, could-not-start, or
  *  lost for a run it started that was cut off with no line of its own. */
@@ -100,72 +46,7 @@ export function tickRow(job, outcome, now, extra = {}, exit = null) {
     });
 }
 
-/** Starts the job as `dotime-queue run` in its folder, in a process group of its own that the tick does not wait for,
- *  with SCHEDULED_MARKER set and the markers of any job the tick itself runs in removed. Its output replaces the
- *  last one in schedule-runs/<id>.log; a link or anything else that is no regular file there is refused. Returns
- *  { pid } or { error }. deps: { spawn, env, node, cli }. */
-export function startRun(job, files, deps) {
-    try {
-        if (!statSync(job.cwd).isDirectory()) return { error: `${job.cwd} is not a folder` };
-    } catch {
-        return { error: `the folder ${job.cwd} is missing` };
-    }
-    mkdirSync(files.scheduleRuns, { recursive: true, mode: 0o700 });
-    // The log is opened without following a link and without waiting on a FIFO, and emptied only once it is known
-    // to be a regular file: a link or a FIFO put in its place is refused, and what it points to is never written.
-    const path = join(files.scheduleRuns, `${job.id}.log`);
-    let log;
-    try {
-        log = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, OWNER_ONLY);
-    } catch (e) {
-        return { error: `the log ${path} cannot be opened (${e.code ?? e.message})` };
-    }
-    try {
-        if (!fstatSync(log).isFile()) return { error: `the log ${path} is not a regular file` };
-        ftruncateSync(log, 0);
-        fchmodSync(log, OWNER_ONLY);
-        const env = { ...deps.env, [SCHEDULED_MARKER]: job.id };
-        for (const name of [JOB_MARKER, PARENT_MARKER, NO_SKIP_MARKER]) delete env[name];
-        const flags = [...(job.isolate ? ["--isolate"] : []), ...(job.noSkip ? ["--no-skip"] : [])];
-        const words = [deps.cli, "run", `--label=${job.label}`, ...flags, "--", ...job.command];
-        const child = deps.spawn(deps.node, words, { cwd: job.cwd, env, detached: true, stdio: ["ignore", log, log] });
-        child.on?.("error", () => { /* reported through the missing pid */ });
-        child.unref?.();
-        return Number.isInteger(child.pid) ? { pid: child.pid } : { error: "the run could not be started" };
-    } finally {
-        closeSync(log);
-    }
-}
-
 const runs = (n) => `${n} ${n === 1 ? "run" : "runs"}`;
-
-/** The notices the tick sends for a problem that would otherwise come back every minute, kept in a file by a key:
- *  once(key, value, title, message) sends one only when the key had another value, and only once that is saved, so
- *  it is never sent each minute; clear(key) forgets it when the problem is gone. When even that file cannot be saved,
- *  as on a full disk, the notice goes out on the tick in minute 0 of each hour only, so it is still told, at most
- *  once an hour. now: the time of this tick in ms. */
-export function noticeBook(file, notify, now = Date.now()) {
-    const kept = readJson(file, {}) ?? {};
-    const save = () => {
-        try { writeJsonAtomic(file, kept, undefined, OWNER_ONLY); return true; } catch { return false; }
-    };
-    return {
-        once(key, value, title, message) {
-            if (kept[key] === value) return;
-            kept[key] = value;
-            if (!save()) {
-                delete kept[key];
-                if (new Date(now).getUTCMinutes() !== 0) return;
-            }
-            try { notify(title, message); } catch { /* a notice that fails changes nothing */ }
-        },
-        clear(key) {
-            if (!(key in kept)) return;
-            delete kept[key];
-            save();
-        },
-    };
-}
 
 /** Saves the jobs, or gives the error. deps.writeSchedule, for tests, stands in for the write. */
 function trySave(files, jobs, deps) {

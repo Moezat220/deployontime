@@ -2212,7 +2212,10 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `schedule.mjs` | The `schedule` commands: add, list, remove, enable and disable, and the hand-over to the tick and to install. | library | Reads the journal; writes `schedule.json` through `timetable.mjs`. |
 | `timetable.mjs` | The scheduled jobs in `schedule.json`, the checks on a stored job, and the lock. | library | Reads and writes `schedule.json` and `schedule.lock`. |
 | `cron.mjs` | When a scheduled job is due: `every` steps, the five cron fields, next and due times on a wall clock. | library | None. |
-| `tick.mjs` | `schedule tick`: what is due, missed or busy, starting the run, and the notices for a schedule it cannot use. | library | Starts `dotime-queue run` processes; appends to the journal; writes `schedule-runs/`, `schedule-notes.json` and `schedule.json`. |
+| `tick.mjs` | `schedule tick`: the lock, each due job in turn, its missed, busy, lost and could-not-start lines, and the notices for a schedule it cannot use. | library | Appends to the journal; writes `schedule.json`. |
+| `tick-due.mjs` | What a scheduled job's stored times and last run say: what is due or missed, a `lastDue` that cannot be counted from, and whether the last run still goes or was cut off. | library | Reads `lost/` through `lost.mjs`. |
+| `tick-start.mjs` | Starts a due job as a `dotime-queue run` of its own in its folder, with its log in `schedule-runs/`. | library | Starts `dotime-queue run` processes; writes `schedule-runs/`. |
+| `tick-notes.mjs` | The tick's notice book: one notice for a problem that would otherwise come back every minute. | library | Writes `schedule-notes.json`. |
 | `tick-install.mjs` | `schedule install` and `uninstall`: the LaunchAgent, the systemd user timer or the crontab line. | library | Writes and removes the LaunchAgent or timer files; runs `launchctl`, `systemctl` and `crontab -l`. |
 | `reaper.mjs` | One reaper run: idle dev servers, stray test runs, idle slots, overload, low disk. | entry point | Stops idle dev-server groups, writes `reaper-state.json`, prunes `slots/`, `line/`, `nested/` and `places/`. |
 | `schedule-check.mjs` | The report on scheduled jobs in `~/Library/LaunchAgents`, macOS only. | entry point | Reads job files, appends to `schedule-check.jsonl`. |

@@ -38,7 +38,6 @@ const LONG_FILES = {
     "queue/release.mjs": 520,
     "queue/run.mjs": 1003,
     "queue/security-scan.mjs": 873,
-    "queue/tick.mjs": 347,
     "queue/worktree.mjs": 420,
 };
 // Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
