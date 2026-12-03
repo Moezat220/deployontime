@@ -33,7 +33,7 @@ const MAX_FILE_LINES = 300;
 // once they fit. Split by topic, never by cutting at a line number.
 const LONG_FILES = {
     "mcp/tools.mjs": 1091,
-    "queue/run.mjs": 1003,
+    "queue/run.mjs": 546,
 };
 // Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
 const CODE_FOLDERS = ["queue", "mcp", "bench"];
