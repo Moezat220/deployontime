@@ -35,7 +35,6 @@ const LONG_FILES = {
     "mcp/server.test.mjs": 2514,
     "mcp/tools.mjs": 1091,
     "queue/cli.mjs": 419,
-    "queue/cli.test.mjs": 1234,
     "queue/release-job.mjs": 573,
     "queue/release.mjs": 520,
     "queue/release.test.mjs": 1560,
