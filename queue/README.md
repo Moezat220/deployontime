@@ -2192,7 +2192,11 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 
 | Module | Purpose | Kind | Side effects it owns |
 | --- | --- | --- | --- |
-| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `review`, `release`, `releases`, `setup`, `run`, `cancel`, `integrate`, `discard`, `worktrees` or `schedule`. | entry point | Prints to stdout and stderr; ends the process, in one place. |
+| `cli.mjs` | The `dotime-queue` command: reads the command line and runs `status`, `passed`, `history`, `flaky`, `reasons`, `security`, `review`, `release`, `releases`, `setup`, `run`, `cancel`, `integrate`, `discard`, `worktrees` or `schedule`, each with its deps; the deps of `run` and `schedule`. | entry point | Prints to stdout and stderr through `cli-print.mjs`; ends the process, in one place. |
+| `cli-print.mjs` | The two ways the commands print: a `dotime-queue:` line on stderr and a line on stdout, both through `printable()`. | library | Prints to stdout and stderr. |
+| `cli-status.mjs` | The `status` command and the view `queue_status` shares: slots, extra slots, nested runs, the waiting line and the gate. | library | Reads slot, line and nested files and the health reading; writes the lost line of a run that was cut off (see `lost.mjs`). |
+| `cli-reports.mjs` | The `passed`, `history`, `flaky` and `reasons` commands and their lines. | library | Reads the journal. |
+| `cli-setup.mjs` | The `setup` command and the health gate lines it prints. | library | Writes a project's agent files through `setup.mjs`, with `--write`. |
 | `run.mjs` | The `run` command in steps: plan the limit, wait for a slot (or a nested run's place), run the job; one stop for the run limit and a cancel. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices; reads and removes its own `cancel/` request. |
 | `cancel.mjs` | The `cancel` command, which the MCP tool `queue_cancel` shares: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`; makes links. |

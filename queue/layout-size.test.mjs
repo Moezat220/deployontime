@@ -33,7 +33,6 @@ const MAX_FILE_LINES = 300;
 // once they fit. Split by topic, never by cutting at a line number.
 const LONG_FILES = {
     "mcp/tools.mjs": 1091,
-    "queue/cli.mjs": 419,
     "queue/release-job.mjs": 573,
     "queue/release.mjs": 520,
     "queue/run.mjs": 1003,
