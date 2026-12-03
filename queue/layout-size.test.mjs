@@ -34,7 +34,6 @@ const MAX_FILE_LINES = 300;
 const LONG_FILES = {
     "mcp/tools.mjs": 1091,
     "queue/run.mjs": 1003,
-    "queue/security-scan.mjs": 873,
 };
 // Every file of code or tests in the folders that hold code, by its path from the top folder of the repository.
 const CODE_FOLDERS = ["queue", "mcp", "bench"];
