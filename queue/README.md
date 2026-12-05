@@ -821,12 +821,12 @@ line of `--json` gives each code:
 | 1 | `findings` | A real result against the change: verdict `fail`, or a finding at or above `--fail-on`, however the command ended. |
 | 4 | `not-checked` | Not checked: no verdict file, one that cannot be read or is not valid, one for another commit, a command that exited with another code than 0 (or was ended by a signal) with verdict `pass`, a command that could not be started (a missing program is 4 here, not 127), HEAD at another commit before or after the command, git not answering within 10 s while `review` looks for the top folder, or a review job that did not finish or left no result of its own. The result line says why, as `review: not checked: <reason>`. Not checked is never a pass. |
 | 2 | none | Bad words, a bad `--fail-on` or `--base`, no command, or a folder outside git, before anything is queued. No JSON line is printed. |
-| 3 | `refused` | Refused, as for `run`, such as a third run after two failures on unchanged code. |
-| 8 | `cancelled` | Taken out of the queue by `dotime-queue cancel`. |
-| 75 | `gave-up` | Gave up waiting for a slot. |
-| 124 | `timed-out` | Stopped by its run limit. |
-| 127 | `could-not-start` | The review job itself could not start. |
-| 130 | `left` | Left the line on a signal while it waited. |
+| 3 | `refused` | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
+| 8 | `cancelled` | The job was taken out with [`cancel`](#cancel), waiting or running. |
+| 75 | `gave-up` | Gave up waiting after `--max-wait`. |
+| 124 | `timed-out` | Stopped at the run limit. |
+| 127 | `could-not-start` | The review job itself could not be started. |
+| 130 | `left` | Left the line because of a signal. |
 
 **`--json`.** With `--json`, in front of the `--` when there is one, `review` prints one JSON line with the result on
 stdout at the end, and nothing else on stdout. Every other line goes to stderr: the `finding:` lines, the `review:`
@@ -846,10 +846,10 @@ skipped on the pass stamp of one without it, and the reverse. The line has these
 | `exit` | The exit code of `review`. |
 | `meaning` | The word of the table above for that code, or `null` for any other code. |
 | `findings` | The counts by severity: `critical`, `high`, `medium` and `low`, always all four; zeros when no verdict was read. |
-| `commit` | The full commit the review was started for. |
+| `commit` | The full commit the review was started for, or `null` when git did not answer within 10 s. |
 | `base` | The `--base` ref as it was given, or `null`. |
-| `verdictFile` | The path of the verdict file the review command was given, or `null` when the review was skipped on its stamp, refused, gave up, was cancelled or hit its run limit. |
-| `label` | The label of the job: the `--label` value, or the default `<project>: review`. |
+| `verdictFile` | The path of the verdict file the review command was given, or `null` when the review was skipped on its stamp, refused, cancelled or gave up. |
+| `label` | The label of the job: the `--label` value, or the default `<project>: review`; `null` without `--label` when git did not answer within 10 s. |
 
 A review that exits 0 on a clean commit gives the normal [pass stamp](#passed), and `passed --match review` shows it.
 A later identical review is skipped by the strict rule of `run`: the same label, command, folder and code, and so also
