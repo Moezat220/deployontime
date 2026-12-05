@@ -22,11 +22,13 @@ export const WIDE_OPEN = { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 0
 // its pid and waits until it is stopped; plan.waitFor: it writes its pid and goes on only once that file is there.
 // "@COMMIT@" in plan.text stands for DOTIME_REVIEW_COMMIT. plan.plant: a summary it writes, read-only, into every
 // summary folder it finds beside the verdict folder, whose names it logs; plan.lockDir: it leaves a folder that
-// cannot be removed in the verdict folder; plan.killParent: the signal it sends to the review job that started it.
+// cannot be removed in the verdict folder; plan.killParent: the signal it sends to the review job that started it;
+// plan.stdout: text it writes to its own stdout before it writes anything else.
 export const FAKE_REVIEW = `const fs = require("node:fs"), path = require("node:path");
 const planFile = process.env.FAKE_REVIEW;
 const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
 const out = process.env.DOTIME_REVIEW_VERDICT;
+if (plan.stdout) process.stdout.write(plan.stdout);
 fs.appendFileSync(planFile + ".calls", JSON.stringify({
     argv: process.argv.slice(2), commit: process.env.DOTIME_REVIEW_COMMIT, base: process.env.DOTIME_REVIEW_BASE,
     verdict: out, cwd: process.cwd(),

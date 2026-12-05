@@ -5,16 +5,15 @@
 // DOTIME_REVIEW_BASE and DOTIME_REVIEW_VERDICT, always set here whatever the environment held. The commit is the one
 // review.mjs read when the review was asked for, handed over in the environment: HEAD of the current folder must be
 // that commit before the command starts and still when it has ended, else the review is not checked, so a review never
-// counts for a commit it did not see. The verdict file is read only when it is a
-// regular file of this user and at most 256 KB; anything else about it is not checked, exit 4, never a pass, and so
-// is a verdict that names a field twice. The job writes the counts to the summary file review.mjs reads for the
-// journal line, prints up to 20 findings and one result line, and exits 0 for a pass, 1 for a failing review and 4 for
-// not checked. The summary's folder is made here, and only once the command has ended, under a name the command was
-// never given, so the command cannot leave a summary of its own there; a summary that cannot be written that way is
-// not checked. It is started with
-// `--fail-on=<level> [--base=<sha>] -- <command>`, so the words, which a pass stamp is compared on, hold the base and
-// the fail-on level; the two folders and the commit come in the environment, so a fresh folder per run never changes
-// the words.
+// counts for a commit it did not see. The verdict file is read only when it is a regular file of this user and at most
+// 256 KB; anything else about it is not checked, exit 4, never a pass, and so is a verdict that names a field twice.
+// The job writes the counts to the summary file review.mjs reads for the journal line, prints up to 20 findings and one
+// result line, and exits 0 for a pass, 1 for a failing review and 4 for not checked. The summary's folder is made here,
+// and only once the command has ended, under a name the command was never given, so the command cannot leave a summary
+// of its own there; a summary that cannot be written that way is not checked. It is started with `--fail-on=<level>
+// [--base=<sha>] -- <command>`, so the words, which a pass stamp is compared on, hold the base and the fail-on level;
+// the two folders, the commit and the switch of `review --json` come in the environment, so neither a fresh folder per
+// run nor the switch changes the words. With the switch, the job's lines and the command's stdout go to stderr.
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,6 +34,7 @@ export const OUT_ENV = "DOTIME_REVIEW_OUT";
 export const SUMMARY_ENV = "DOTIME_REVIEW_SUMMARY";
 /** The full commit the review was started for, as review.mjs hands it to this job. */
 export const HEAD_ENV = "DOTIME_REVIEW_HEAD";
+export const JSON_ENV = "DOTIME_REVIEW_JSON"; // "1" when `review --json` started the job, else "0"
 export const VERDICT_FILE = "verdict.json";
 export const SUMMARY_FILE = "summary.json";
 /** The three variables the review command gets. */
@@ -212,11 +212,11 @@ export function summaryOf({ exit, verdict, reason }, { commit, base, failOn }) {
     };
 }
 
-/** Starts the command without a shell, stdin closed, and resolves with { code, signal, startFailed }. */
-function runReview(command, env) {
+/** Starts the command without a shell, stdin closed, stdout on stderr when toStderr: { code, signal, startFailed }. */
+function runReview(command, env, toStderr) {
     return new Promise((resolve) => {
         let child;
-        try { child = spawn(command[0], command.slice(1), { env, stdio: ["ignore", "inherit", "inherit"] }); } catch (e) {
+        try { child = spawn(command[0], command.slice(1), { env, stdio: ["ignore", toStderr ? 2 : "inherit", "inherit"] }); } catch (e) {
             resolve({ startFailed: e.message });
             return;
         }
@@ -263,7 +263,8 @@ async function main(args = process.argv.slice(2)) {
         say("review job: started with words it does not understand; start a review with dotime-queue review");
         return 2;
     }
-    const print = (line) => process.stdout.write(`${oneLine(line)}\n`);
+    const toStderr = process.env[JSON_ENV] === "1";
+    const print = (line) => (toStderr ? process.stderr : process.stdout).write(`${oneLine(line)}\n`);
     const facts = { commit, base: words.base, failOn: words.failOn };
     const notChecked = (reason) => ({ exit: REVIEW_EXIT.notChecked, verdict: null, reason });
     const elsewhere = headProblem(commit, headOf(process.cwd()));
@@ -272,9 +273,9 @@ async function main(args = process.argv.slice(2)) {
     else {
         const file = join(out, VERDICT_FILE);
         const env = { ...process.env };
-        for (const name of [OUT_ENV, SUMMARY_ENV, HEAD_ENV]) delete env[name];
+        for (const name of [OUT_ENV, SUMMARY_ENV, HEAD_ENV, JSON_ENV]) delete env[name];
         Object.assign(env, { [COMMAND_VARS.commit]: commit, [COMMAND_VARS.base]: words.base ?? "", [COMMAND_VARS.verdict]: file });
-        const ran = await runReview(words.command, env);
+        const ran = await runReview(words.command, env, toStderr);
         // A verdict written for a commit that HEAD has left is no result for the code that is there now.
         const moved = movedProblem(commit, headOf(process.cwd()));
         result = moved ? notChecked(moved) : judge(ran, readVerdict(file, commit), words.failOn);
