@@ -90,7 +90,7 @@ export async function main(args = process.argv.slice(2)) {
     }
     if (command === "review") {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));
-        return cmdReview(args, ctx, { say, cwd: () => process.cwd(), run });
+        return cmdReview(args, ctx, { say, out, cwd: () => process.cwd(), run });
     }
     if (command === "release") {
         const run = (runArgs, more) => runCommand(runArgs, more, runDeps(ctx));

@@ -16,6 +16,7 @@ test("main: returns the exit code of each command instead of ending the process"
     assert.equal(await main(["history", "--day", "2040-01-01"]), 0);
     assert.equal(await main(["flaky", "--days", "0"]), 2);
     assert.equal(await main(["reasons", "--days", "0"]), 2);
+    assert.equal(await main(["review", "--json", "--json", "--", "make", "review"]), 2);
 });
 
 test("statusLines: one line per running job, per waiting job and for the gate", () => {
