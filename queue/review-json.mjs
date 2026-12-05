@@ -12,22 +12,26 @@ export const REVIEW_MEANINGS = Object.freeze({
     [EXIT.left]: "left",
 });
 
-/** The result as an object, its fields in this order. exit: the exit code of `review`; seen: { commit, base (the
- *  --base ref as given, or null), label, verdictFile (null when the job did not start the command), review (the
- *  review of the journal line, whose counts are taken, or null for zeros) }. A code that is none of REVIEW_MEANINGS
- *  has the meaning null. */
-export function resultJson(exit, { commit, base, label, verdictFile, review }) {
+/** The result as an object, its fields in this order. exit: the exit code of `review`; seen: { commit (null when git
+ *  did not answer before one was read), base (the --base ref as given, or null), label (null then too without
+ *  --label), verdictPath (the verdict file the job was handed, or null before), ended (true once the job ended by
+ *  itself, so run called its endFields), review (the review of the journal line, whose counts are taken, or null for
+ *  zeros) }. verdictFile is verdictPath once the job ended by itself or hit its run limit, else null: a job that was
+ *  skipped, refused, cancelled or gave up never reaches its end. Any other code than those of REVIEW_MEANINGS has the
+ *  meaning null. */
+export function resultJson(exit, { commit, base, label, verdictPath, ended, review }) {
     const count = (level) => review?.[level] ?? 0;
     return {
         verdict: exitVerdict(exit), exit, meaning: Object.hasOwn(REVIEW_MEANINGS, exit) ? REVIEW_MEANINGS[exit] : null,
         findings: { critical: count("critical"), high: count("high"), medium: count("medium"), low: count("low") },
-        commit: commit ?? null, base: base ?? null, verdictFile: verdictFile ?? null, label: label ?? null,
+        commit: commit ?? null, base: base ?? null, verdictFile: (ended || exit === EXIT.timedOut ? verdictPath : null) ?? null,
+        label: label ?? null,
     };
 }
 
-/** Prints the result through out as one line. A usage error refused before the job was queued (seen.queued not set)
- *  prints nothing: its `dotime-queue:` line on stderr says it all. */
+/** Prints the result through out as one line. Exit 2, a usage error, prints nothing: its `dotime-queue:` line on
+ *  stderr says it all. */
 export function printResult(exit, seen, out) {
-    if (exit === USAGE_EXIT && !seen.queued) return;
+    if (exit === USAGE_EXIT) return;
     out(JSON.stringify(resultJson(exit, seen)));
 }

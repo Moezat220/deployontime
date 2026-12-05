@@ -191,7 +191,7 @@ export async function cmdReview(args, ctx, deps) {
         deps.say(parsed.error);
         return USAGE_EXIT;
     }
-    const seen = { commit: ctx.commit ?? null, base: parsed.base, label: parsed.label, verdictFile: null, review: null };
+    const seen = { commit: ctx.commit ?? null, base: parsed.base, label: parsed.label, verdictPath: null, ended: false, review: null };
     const exit = await reviewParsed(parsed, ctx, deps, seen);
     if (parsed.json) printResult(exit, seen, deps.out);
     return exit;
@@ -238,8 +238,8 @@ async function reviewParsed(parsed, ctx, deps, seen) {
         ...reviewJobWords({ failOn, base, command }),
     ];
     const facts = { commit: ctx.commit ?? head, base, failOn };
-    Object.assign(seen, { label, commit: facts.commit, queued: true });
     const { out, summaryDir, drop } = privateFolders(ctx.files.home, deps.say);
+    Object.assign(seen, { label, commit: facts.commit, verdictPath: join(out, VERDICT_FILE) });
     process.on("exit", drop);
     try {
         let untrusted = null;
@@ -251,7 +251,7 @@ async function reviewParsed(parsed, ctx, deps, seen) {
                 fields = end.outcome === "ran" ? untrustedFields("the result of the review job could not be worked out", facts) : {};
             }
             if (fields.exit !== undefined) untrusted = fields.review.reason;
-            Object.assign(seen, { verdictFile: join(out, VERDICT_FILE), review: fields.review ?? null });
+            Object.assign(seen, { ended: true, review: fields.review ?? null });
             return fields;
         };
         const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit, [JSON_ENV]: parsed.json ? "1" : "0" };

@@ -106,16 +106,28 @@ test("review --json: a review skipped on its stamp is a pass whose command was n
     assert.match(plain.stderr, /skipped:/);
 });
 
-test("review --json: a review that gave up waiting is exit 75, gave-up, and no command was started", async () => {
-    // A gate that asks for more free disk than any computer has stays closed, so the wait always runs out.
-    const box = sandbox({ config: { health: { loadPerCore: 1000, minFreeMemPct: 0, minFreeDiskGB: 1e9, minBatteryPct: 0 } } });
-    const ran = await review(box, ["--json", "--max-wait", "0.01"]);
-    assert.equal(ran.code, 75, ran.stderr);
-    assert.match(ran.stderr, /^dotime-queue: gave up: exit 75/m);
-    assert.deepEqual(oneJsonLine(ran), {
-        verdict: "not-checked", exit: 75, meaning: "gave-up", findings: NONE, commit: head(box), base: null, verdictFile: null, label: "shop: review",
-    });
-    assert.equal(calls(box).length, 0);
+test("cmdReview --json: an end that run gives before the job's own end has its meaning; only 124 names the verdict file", async () => {
+    const { cmdReview } = await import("./review.mjs");
+    const { loadSettings, paths } = await import("./settings.mjs");
+    const box = sandbox();
+    const env = { DOTIME_HOME: box.home };
+    const ctx = { settings: loadSettings(env), files: paths(env), tz: "UTC", cwd: box.repo };
+    const ends = [[3, "refused", false], [8, "cancelled", false], [75, "gave-up", false], [124, "timed-out", true], [127, "could-not-start", false],
+        [130, "left", false]];
+    for (const [code, meaning, named] of ends) {
+        const printed = [], said = [];
+        let jobEnv = null;
+        // run as it ends for a job that was refused, cancelled, gave up or was stopped: endFields is never called.
+        const run = async (args, more) => { jobEnv = more.jobEnv; return code; };
+        const deps = { say: (text) => said.push(text), out: (text) => printed.push(text), cwd: () => box.repo, run };
+        assert.equal(await cmdReview(["review", "--json", "--", ...box.command], ctx, deps), code, said.join("\n"));
+        assert.equal(jobEnv.DOTIME_REVIEW_JSON, "1");
+        assert.equal(printed.length, 1, String(code));
+        assert.deepEqual(JSON.parse(printed[0]), {
+            verdict: "not-checked", exit: code, meaning, findings: NONE, commit: head(box), base: null,
+            verdictFile: named ? join(jobEnv.DOTIME_REVIEW_OUT, "verdict.json") : null, label: "shop: review",
+        }, String(code));
+    }
 });
 
 test("review --json: given twice it is refused with exit 2 before anything is queued, and stdout stays empty", async () => {
@@ -147,7 +159,7 @@ test("review: --json after -- belongs to the review command, not to review", asy
 // ---- the words of the line ----
 
 test("resultJson: the verdict and the meaning of each exit code of review, null for any other code", () => {
-    const seen = { commit: "a".repeat(40), base: null, label: "shop: review", verdictFile: null, review: null };
+    const seen = { commit: "a".repeat(40), base: null, label: "shop: review", verdictPath: null, ended: false, review: null };
     const words = [[0, "pass", "passed"], [1, "fail", "findings"], [4, "not-checked", "not-checked"], [3, "not-checked", "refused"],
         [75, "not-checked", "gave-up"], [124, "not-checked", "timed-out"], [8, "not-checked", "cancelled"],
         [127, "not-checked", "could-not-start"], [130, "not-checked", "left"], [9, "not-checked", null]];
@@ -160,23 +172,30 @@ test("resultJson: the verdict and the meaning of each exit code of review, null 
 
 test("resultJson: the counts come from the review that was read, the other fields from what review knew", () => {
     const review = { verdict: "fail", critical: 2, high: 1, medium: 0, low: 3, commit: "b".repeat(40), base: null, failOn: "high" };
-    const seen = { commit: "b".repeat(40), base: "main", label: "shop: review", verdictFile: join("state", "verdict.json"), review };
+    const seen = { commit: "b".repeat(40), base: "main", label: "shop: review", verdictPath: join("state", "verdict.json"), ended: true, review };
     assert.deepEqual(resultJson(1, seen), {
         verdict: "fail", exit: 1, meaning: "findings", findings: { critical: 2, high: 1, medium: 0, low: 3 },
         commit: "b".repeat(40), base: "main", verdictFile: join("state", "verdict.json"), label: "shop: review",
     });
 });
 
-test("printResult: prints the line through out, and nothing for a usage error before the job was queued", async () => {
+test("printResult: prints the line through out as one line, and nothing for exit 2", async () => {
     const { printResult } = await import("./review-json.mjs");
     const printed = [];
-    const seen = { commit: "c".repeat(40), base: null, label: "shop: review", verdictFile: null, review: null };
+    const seen = { commit: "c".repeat(40), base: null, label: "shop: review", verdictPath: null, ended: false, review: null };
     printResult(2, seen, (text) => printed.push(text));
+    printResult(2, { ...seen, ended: true }, (text) => printed.push(text));
     assert.deepEqual(printed, []);
-    printResult(2, { ...seen, queued: true }, (text) => printed.push(text));
     printResult(0, seen, (text) => printed.push(text));
-    assert.deepEqual(printed.map((text) => JSON.parse(text).exit), [2, 0]);
+    assert.deepEqual(printed.map((text) => JSON.parse(text).exit), [0]);
     assert.equal(printed.every((text) => !text.includes("\n")), true);
+});
+
+test("resultJson: verdictFile is the path only once the job ended by itself or hit its run limit; commit and label may be null", () => {
+    const seen = { commit: null, base: null, label: null, verdictPath: join("state", "verdict.json"), ended: false, review: null };
+    assert.deepEqual([resultJson(4, seen).verdictFile, resultJson(124, seen).verdictFile, resultJson(0, { ...seen, ended: true }).verdictFile],
+        [null, join("state", "verdict.json"), join("state", "verdict.json")]);
+    assert.deepEqual([resultJson(4, seen).commit, resultJson(4, seen).label], [null, null]);
 });
 
 test("parseReviewArgs: json is true only for --json in front of the --, and left out otherwise", async () => {
