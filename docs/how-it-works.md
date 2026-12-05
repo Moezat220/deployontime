@@ -30,7 +30,7 @@ fast-forward once the check passed on the merged result.
 
 For a program that starts a review, such as a release script, `dotime-queue review --json` prints the result as one
 JSON line on stdout: the verdict, the exit code and its meaning, the counts of findings by severity, the commit, the
-base, the verdict file and the label. Every human line goes to stderr, and the exit code is the same as without the
+base, the path of the verdict file and the label. Every human line goes to stderr, and the exit code is the same as without the
 switch.
 
 When a check fails that both passed and failed before on the same commit from a clean tree, `run` adds a `flaky:` line
