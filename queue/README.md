@@ -837,7 +837,7 @@ the `--` a `--json` belongs to the review command. The switch is not part of the
 skipped on the pass stamp of one without it, and the reverse. The line has these fields, in this order:
 
 ```json
-{"verdict":"fail","exit":1,"meaning":"findings","findings":{"critical":0,"high":1,"medium":0,"low":0},"commit":"<full>","base":null,"verdictFile":"<path>","label":"shop: review"}
+{"verdict":"fail","exit":1,"meaning":"findings","findings":{"critical":0,"high":1,"medium":0,"low":0},"commit":"<full>","base":null,"label":"shop: review"}
 ```
 
 | Field | Meaning |
@@ -848,8 +848,11 @@ skipped on the pass stamp of one without it, and the reverse. The line has these
 | `findings` | The counts by severity: `critical`, `high`, `medium` and `low`, always all four; zeros when no verdict was read. |
 | `commit` | The full commit the review was started for, or `null` when git did not answer within 10 s. |
 | `base` | The `--base` ref as it was given, or `null`. |
-| `verdictFile` | The path of the verdict file the review command was given, or `null` when the review was skipped on its stamp, refused, cancelled or gave up. |
 | `label` | The label of the job: the `--label` value, or the default `<project>: review`; `null` without `--label` when git did not answer within 10 s. |
+
+The line names no verdict file: the private folder it was written in is removed before the line is printed, and the
+counts above are what was read from it. Control and direction characters in `label` or `base` are written as `\u`
+escapes, so the line is safe to show and parses back to the exact text.
 
 A review that exits 0 on a clean commit gives the normal [pass stamp](#passed), and `passed --match review` shows it.
 A later identical review is skipped by the strict rule of `run`: the same label, command, folder and code, and so also

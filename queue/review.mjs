@@ -28,7 +28,7 @@ import { CONFIG_FILE, parseReleaseConfig } from "./release.mjs";
 import { printResult } from "./review-json.mjs";
 import {
     cleanText, DEFAULT_FAIL_ON, exitVerdict, HEAD_ENV, isCommit, JSON_ENV, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV,
-    SUMMARY_FILE, TEXT_MAX, VERDICT_FILE } from "./review-run.mjs";
+    SUMMARY_FILE, TEXT_MAX } from "./review-run.mjs";
 import { baseCommit } from "./security.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 
@@ -191,7 +191,7 @@ export async function cmdReview(args, ctx, deps) {
         deps.say(parsed.error);
         return USAGE_EXIT;
     }
-    const seen = { commit: ctx.commit ?? null, base: parsed.base, label: parsed.label, verdictPath: null, ended: false, review: null };
+    const seen = { commit: ctx.commit ?? null, base: parsed.base, label: parsed.label, review: null };
     const exit = await reviewParsed(parsed, ctx, deps, seen);
     if (parsed.json) printResult(exit, seen, deps.out);
     return exit;
@@ -239,7 +239,7 @@ async function reviewParsed(parsed, ctx, deps, seen) {
     ];
     const facts = { commit: ctx.commit ?? head, base, failOn };
     const { out, summaryDir, drop } = privateFolders(ctx.files.home, deps.say);
-    Object.assign(seen, { label, commit: facts.commit, verdictPath: join(out, VERDICT_FILE) });
+    Object.assign(seen, { label, commit: facts.commit });
     process.on("exit", drop);
     try {
         let untrusted = null;
@@ -251,7 +251,7 @@ async function reviewParsed(parsed, ctx, deps, seen) {
                 fields = end.outcome === "ran" ? untrustedFields("the result of the review job could not be worked out", facts) : {};
             }
             if (fields.exit !== undefined) untrusted = fields.review.reason;
-            Object.assign(seen, { ended: true, review: fields.review ?? null });
+            seen.review = fields.review ?? null;
             return fields;
         };
         const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit, [JSON_ENV]: parsed.json ? "1" : "0" };

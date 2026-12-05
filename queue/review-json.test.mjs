@@ -2,13 +2,14 @@
 // holds that line and nothing else, the words of each exit code, and `review` without the switch as it always was.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { tempDir } from "./testkit.mjs";
 import { calls, cli, head, review, sandbox } from "./review.testkit.mjs";
 
 const { REVIEW_MEANINGS, resultJson } = await import("./review-json.mjs");
 
-const FIELDS = ["verdict", "exit", "meaning", "findings", "commit", "base", "verdictFile", "label"];
+const FIELDS = ["verdict", "exit", "meaning", "findings", "commit", "base", "label"];
 const NONE = { critical: 0, high: 0, medium: 0, low: 0 };
 const SAID = "words the reviewer printed on its stdout\n";
 const FAILING = {
@@ -27,6 +28,12 @@ function oneJsonLine(ran) {
 
 /** The verdict file of the review job's private folder, as the fake review command was given it. */
 const givenVerdict = (box) => calls(box).at(-1).verdict;
+
+/** The line names no path of the private verdict folder: it is removed before the line is printed. */
+function namesNoVerdictFile(box, ran) {
+    assert.equal(existsSync(givenVerdict(box)), false, "the verdict folder is gone once review ends");
+    assert.equal(ran.stdout.includes(dirname(givenVerdict(box))), false, ran.stdout);
+}
 
 // ---- without --json: the output stays as it was, byte for byte ----
 
@@ -59,9 +66,9 @@ test("review --json: a pass is one JSON line on stdout; the result line and the 
     assert.equal(ran.code, 0, ran.stderr);
     const line = oneJsonLine(ran);
     assert.deepEqual(line, {
-        verdict: "pass", exit: 0, meaning: "passed", findings: NONE, commit: head(box), base: null, verdictFile: givenVerdict(box), label: "shop: review",
+        verdict: "pass", exit: 0, meaning: "passed", findings: NONE, commit: head(box), base: null, label: "shop: review",
     });
-    assert.match(line.verdictFile, /verdict\.json$/);
+    namesNoVerdictFile(box, ran);
     assert.ok(ran.stderr.includes(SAID), ran.stderr);
     assert.match(ran.stderr, /^review: pass; findings: critical 0, high 0, medium 0, low 0; fail-on high; commit [0-9a-f]{8}; base none$/m);
 });
@@ -72,8 +79,9 @@ test("review --json: a fail gives the counts by severity, the --base ref as give
     assert.equal(ran.code, 1, ran.stderr);
     assert.deepEqual(oneJsonLine(ran), {
         verdict: "fail", exit: 1, meaning: "findings", findings: { critical: 0, high: 1, medium: 0, low: 1 },
-        commit: head(box), base: "HEAD", verdictFile: givenVerdict(box), label: "shop: pre-merge review",
+        commit: head(box), base: "HEAD", label: "shop: pre-merge review",
     });
+    namesNoVerdictFile(box, ran);
     assert.match(ran.stderr, /^finding: high, unchecked input, api\/orders\.js:12$/m);
     assert.match(ran.stderr, /^review: fail; findings: critical 0, high 1, medium 0, low 1;/m);
 });
@@ -83,8 +91,7 @@ test("review --json: a review not checked is exit 4 with zero counts, and the re
     const ran = await review(box, ["--json"]);
     assert.equal(ran.code, 4, ran.stderr);
     assert.deepEqual(oneJsonLine(ran), {
-        verdict: "not-checked", exit: 4, meaning: "not-checked", findings: NONE, commit: head(box), base: null, verdictFile: givenVerdict(box),
-        label: "shop: review",
+        verdict: "not-checked", exit: 4, meaning: "not-checked", findings: NONE, commit: head(box), base: null, label: "shop: review",
     });
     assert.match(ran.stderr, /^review: not checked: no verdict file was written;/m);
 });
@@ -96,7 +103,7 @@ test("review --json: a review skipped on its stamp is a pass whose command was n
     assert.equal(skipped.code, 0, skipped.stderr);
     assert.match(skipped.stderr, /skipped:/);
     assert.deepEqual(oneJsonLine(skipped), {
-        verdict: "pass", exit: 0, meaning: "passed", findings: NONE, commit: head(box), base: null, verdictFile: null, label: "shop: review",
+        verdict: "pass", exit: 0, meaning: "passed", findings: NONE, commit: head(box), base: null, label: "shop: review",
     });
     assert.equal(calls(box).length, 1, "the command ran once");
     const other = sandbox({ plan: { write: {} } });
@@ -106,15 +113,14 @@ test("review --json: a review skipped on its stamp is a pass whose command was n
     assert.match(plain.stderr, /skipped:/);
 });
 
-test("cmdReview --json: an end that run gives before the job's own end has its meaning; only 124 names the verdict file", async () => {
+test("cmdReview --json: an end that run gives before the job's own end has its meaning", async () => {
     const { cmdReview } = await import("./review.mjs");
     const { loadSettings, paths } = await import("./settings.mjs");
     const box = sandbox();
     const env = { DOTIME_HOME: box.home };
     const ctx = { settings: loadSettings(env), files: paths(env), tz: "UTC", cwd: box.repo };
-    const ends = [[3, "refused", false], [8, "cancelled", false], [75, "gave-up", false], [124, "timed-out", true], [127, "could-not-start", false],
-        [130, "left", false]];
-    for (const [code, meaning, named] of ends) {
+    const ends = [[3, "refused"], [8, "cancelled"], [75, "gave-up"], [124, "timed-out"], [127, "could-not-start"], [130, "left"]];
+    for (const [code, meaning] of ends) {
         const printed = [], said = [];
         let jobEnv = null;
         // run as it ends for a job that was refused, cancelled, gave up or was stopped: endFields is never called.
@@ -124,8 +130,7 @@ test("cmdReview --json: an end that run gives before the job's own end has its m
         assert.equal(jobEnv.DOTIME_REVIEW_JSON, "1");
         assert.equal(printed.length, 1, String(code));
         assert.deepEqual(JSON.parse(printed[0]), {
-            verdict: "not-checked", exit: code, meaning, findings: NONE, commit: head(box), base: null,
-            verdictFile: named ? join(jobEnv.DOTIME_REVIEW_OUT, "verdict.json") : null, label: "shop: review",
+            verdict: "not-checked", exit: code, meaning, findings: NONE, commit: head(box), base: null, label: "shop: review",
         }, String(code));
     }
 });
@@ -159,7 +164,7 @@ test("review: --json after -- belongs to the review command, not to review", asy
 // ---- the words of the line ----
 
 test("resultJson: the verdict and the meaning of each exit code of review, null for any other code", () => {
-    const seen = { commit: "a".repeat(40), base: null, label: "shop: review", verdictPath: null, ended: false, review: null };
+    const seen = { commit: "a".repeat(40), base: null, label: "shop: review", review: null };
     const words = [[0, "pass", "passed"], [1, "fail", "findings"], [4, "not-checked", "not-checked"], [3, "not-checked", "refused"],
         [75, "not-checked", "gave-up"], [124, "not-checked", "timed-out"], [8, "not-checked", "cancelled"],
         [127, "not-checked", "could-not-start"], [130, "not-checked", "left"], [9, "not-checked", null]];
@@ -172,30 +177,38 @@ test("resultJson: the verdict and the meaning of each exit code of review, null 
 
 test("resultJson: the counts come from the review that was read, the other fields from what review knew", () => {
     const review = { verdict: "fail", critical: 2, high: 1, medium: 0, low: 3, commit: "b".repeat(40), base: null, failOn: "high" };
-    const seen = { commit: "b".repeat(40), base: "main", label: "shop: review", verdictPath: join("state", "verdict.json"), ended: true, review };
+    const seen = { commit: "b".repeat(40), base: "main", label: "shop: review", review };
     assert.deepEqual(resultJson(1, seen), {
         verdict: "fail", exit: 1, meaning: "findings", findings: { critical: 2, high: 1, medium: 0, low: 3 },
-        commit: "b".repeat(40), base: "main", verdictFile: join("state", "verdict.json"), label: "shop: review",
+        commit: "b".repeat(40), base: "main", label: "shop: review",
     });
 });
 
 test("printResult: prints the line through out as one line, and nothing for exit 2", async () => {
     const { printResult } = await import("./review-json.mjs");
     const printed = [];
-    const seen = { commit: "c".repeat(40), base: null, label: "shop: review", verdictPath: null, ended: false, review: null };
+    const seen = { commit: "c".repeat(40), base: null, label: "shop: review", review: null };
     printResult(2, seen, (text) => printed.push(text));
-    printResult(2, { ...seen, ended: true }, (text) => printed.push(text));
     assert.deepEqual(printed, []);
     printResult(0, seen, (text) => printed.push(text));
     assert.deepEqual(printed.map((text) => JSON.parse(text).exit), [0]);
     assert.equal(printed.every((text) => !text.includes("\n")), true);
 });
 
-test("resultJson: verdictFile is the path only once the job ended by itself or hit its run limit; commit and label may be null", () => {
-    const seen = { commit: null, base: null, label: null, verdictPath: join("state", "verdict.json"), ended: false, review: null };
-    assert.deepEqual([resultJson(4, seen).verdictFile, resultJson(124, seen).verdictFile, resultJson(0, { ...seen, ended: true }).verdictFile],
-        [null, join("state", "verdict.json"), join("state", "verdict.json")]);
+test("resultJson: commit and label may be null when git did not answer", () => {
+    const seen = { commit: null, base: null, label: null, review: null };
     assert.deepEqual([resultJson(4, seen).commit, resultJson(4, seen).label], [null, null]);
+});
+
+test("printResult: a label with C1 and direction characters parses back exactly, and out() strips nothing", async () => {
+    const { printResult } = await import("./review-json.mjs");
+    const { printable } = await import("./redact.mjs");
+    const label = "shop\u0085: re\u202eview\u007f";
+    const printed = [];
+    printResult(0, { commit: "d".repeat(40), base: "ma\u200fin", label, review: null }, (text) => printed.push(printable(text)));
+    assert.equal(printed.length, 1);
+    assert.deepEqual([JSON.parse(printed[0]).label, JSON.parse(printed[0]).base], [label, "ma\u200fin"]);
+    assert.equal(/[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(printed[0]), false, "no raw character left to strip");
 });
 
 test("parseReviewArgs: json is true only for --json in front of the --, and left out otherwise", async () => {
