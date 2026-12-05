@@ -3,7 +3,7 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
-## Unreleased
+## 0.7.2
 
 `dotime-queue review --json` prints the result of a review as one JSON line on stdout, for a program that starts
 `review` and reads its result without parsing the `review:` line. Every other line goes to stderr: the `finding:`
@@ -14,6 +14,9 @@ in that order. The exit code is the same with or without the switch, a usage err
 line, and without `--json` the output is what it always was.
 
 Upgrade if a program of yours parses the `review:` result line or maps the exit codes of `review` by hand.
+
+Inside the package, every file of code or tests is now 300 lines or less: long modules and test files were split
+by responsibility, with no change to what the queue does.
 
 ## 0.7.1
 
