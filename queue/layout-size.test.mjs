@@ -158,7 +158,6 @@ const LONG_FUNCTIONS = {
     "mcp/server.mjs:createServer": 104,
     "queue/integrate.mjs:cmdIntegrate": 155,
     "queue/release-job.mjs:releaseSteps": 152,
-    "queue/review.mjs:cmdReview": 106,
     "queue/run.mjs:runCommand": 150,
     "queue/run-job.mjs:runJob": 206,
 };

@@ -131,6 +131,16 @@ test("flagError: reasons takes --days with a value and --json, and nothing else"
     assert.equal(flagError(["reasons", "--json=1"]), "option --json takes no value");
 });
 
+test("flagError: review takes the switch --json once, in front of the --, and the usage names it", () => {
+    assert.equal(flagError(["review", "--json", "--", "make", "review"]), null);
+    assert.equal(flagError(["review", "--json", "--json", "--", "make"]), "option --json is given twice");
+    assert.equal(flagError(["review", "--json=1"]), "option --json takes no value");
+    assert.equal(flagError(["review", "--", "make", "--json", "--json"]), null);
+    assert.equal(flagError(["security", "--json"]), "unknown option --json");
+    assert.match(USAGE, /^  dotime-queue review \[--json\] \[--base <ref>\]/m);
+    assert.match(USAGE, /^      --json               print one JSON line with the result on stdout, and every other line on stderr$/m);
+});
+
 test("flagError: flaky takes --days with a value and nothing else", () => {
     assert.equal(flagError(["flaky"]), null);
     assert.equal(flagError(["flaky", "--days", "7"]), null);

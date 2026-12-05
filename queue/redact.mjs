@@ -114,6 +114,11 @@ const UNPRINTABLE_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u20
  *  everything the queue prints that may hold another program's words, such as a label or a job's output. */
 export const printable = (text) => String(text).replace(UNPRINTABLE_RE, "");
 
+/** A JSON text with each character printable() would remove written as its \u escape instead: the line stays safe to
+ *  show, printable() leaves it as it is, and JSON.parse gives back the exact text. JSON.stringify escapes C0 but
+ *  leaves DEL, C1 and the direction marks raw. */
+export const jsonPrintable = (json) => String(json).replace(UNPRINTABLE_RE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 // The characters that start a new line or column on a screen: line feed, carriage return, tab and the Unicode line and
 // paragraph separators.
 const LINE_BREAK_RE = /[\n\r\t\u2028\u2029]/g;

@@ -3,6 +3,18 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## Unreleased
+
+`dotime-queue review --json` prints the result of a review as one JSON line on stdout, for a program that starts
+`review` and reads its result without parsing the `review:` line. Every other line goes to stderr: the `finding:`
+lines, the `review:` result line and the queue's own `dotime-queue:` lines. The JSON line has the fields `verdict`
+(`pass`, `fail` or `not-checked`), `exit`, `meaning` (the word for the exit code, such as `findings` for 1 or `gave-up`
+for 75), `findings` with the counts for `critical`, `high`, `medium` and `low`, `commit`, `base` and `label`,
+in that order. The exit code is the same with or without the switch, a usage error (exit 2) prints no JSON
+line, and without `--json` the output is what it always was.
+
+Upgrade if a program of yours parses the `review:` result line or maps the exit codes of `review` by hand.
+
 ## 0.7.1
 
 No change to what the queue does. The manual now says exactly when the queue writes in your repository, and the

@@ -13,7 +13,8 @@
 // version named without a pid once they are more than a day old. A result counts only with
 // the job's own summary: a job that ended with 0, 1 or 4 without one that says the same, for the same commit as the
 // journal line, is journalled and given as 4, not checked, so it is no pass, no stamp and no failure of the code. A
-// command with a hidden value (see redact.mjs) is never skipped, and its pass is no stamp.
+// command with a hidden value (see redact.mjs) is never skipped, and its pass is no stamp. With --json, cmdReview prints
+// one JSON line with the result on stdout at the end (review-json.mjs), and the job prints its own lines on stderr.
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -24,9 +25,10 @@ import { REVIEW_KIND } from "./kinds.mjs";
 import { alive } from "./proctree.mjs";
 import { folderProject } from "./project.mjs";
 import { CONFIG_FILE, parseReleaseConfig } from "./release.mjs";
+import { printResult } from "./review-json.mjs";
 import {
-    cleanText, DEFAULT_FAIL_ON, exitVerdict, HEAD_ENV, isCommit, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV, SUMMARY_FILE, TEXT_MAX,
-} from "./review-run.mjs";
+    cleanText, DEFAULT_FAIL_ON, exitVerdict, HEAD_ENV, isCommit, JSON_ENV, LEVELS, OUT_ENV, REVIEW_EXIT, reviewJobWords, short, SUMMARY_ENV,
+    SUMMARY_FILE, TEXT_MAX } from "./review-run.mjs";
 import { baseCommit } from "./security.mjs";
 import { PRIVATE_DIR } from "./statedir.mjs";
 
@@ -42,8 +44,8 @@ const COMMAND_VERDICTS = Object.freeze(["pass", "fail"]);
 /** The label of a review job that was given none: "<project>: review". */
 export const reviewLabel = (cwd) => `${folderProject(cwd)}: ${REVIEW_KIND}`;
 
-/** Reads the words of `review`: { label, base, failOn (null when not given), maxWait, noSkip, afterFix (the note, or
- *  null), command (null when not given) }, or { error }. settings.maxWaitMin is the wait limit without --max-wait. */
+/** Reads the words of `review`: { label, base, failOn (null when not given), maxWait, noSkip, json (only when given,
+ *  true), afterFix (the note, or null), command (null when not given) }, or { error }. settings.maxWaitMin is the wait limit without --max-wait. */
 export function parseReviewArgs(args, settings) {
     const badFlag = flagError(args);
     if (badFlag) return { error: badFlag };
@@ -56,8 +58,9 @@ export function parseReviewArgs(args, settings) {
     if (badLabel) return { error: badLabel };
     const cut = args.indexOf("--");
     if (cut >= 0 && cut === args.length - 1) return { error: "review: no command after --; give the review command's words after it" };
+    const flags = args.slice(0, cut < 0 ? args.length : cut);
     return {
-        label, base: opt(args, "--base") ?? null, failOn, maxWait, noSkip: args.slice(0, cut < 0 ? args.length : cut).includes("--no-skip"),
+        label, base: opt(args, "--base") ?? null, failOn, maxWait, noSkip: flags.includes("--no-skip"), ...(flags.includes("--json") ? { json: true } : {}),
         afterFix: opt(args, "--after-fix")?.trim() || null, command: cut < 0 ? null : args.slice(cut + 1),
     };
 }
@@ -177,23 +180,32 @@ export function dropStale(parent, isAlive = alive, now = Date.now()) {
 }
 
 /** Runs `dotime-queue review <args>` and resolves with its exit code. ctx: as for runCommand, with cwd, and with
- *  commit when the caller (a release) names the commit that must be on HEAD. deps: { say,
- *  cwd, run(args, ctx), readSummary } where run is runCommand with its deps and readSummary, for tests, stands in for
- *  readSummary(). A summary that cannot be worked out at all, because reading or judging it throws, fails closed:
- *  the review is not checked, exit 4, as for a summary that is missing. Bad words, a folder outside git, no commit on HEAD, a
- *  bad --base and no command exit 2 before anything is queued or journalled. */
+ *  commit when the caller (a release) names the commit that must be on HEAD. deps: { say, out, cwd, run(args, ctx),
+ *  readSummary } where run is runCommand with its deps, out prints the JSON line of --json (review-json.mjs) and
+ *  readSummary, for tests, stands in for readSummary(). A summary that cannot be worked out at all, because reading or
+ *  judging it throws, fails closed: the review is not checked, exit 4, as for a summary that is missing. Bad words, a
+ *  folder outside git, no commit on HEAD, a bad --base and no command exit 2 before anything is queued or journalled. */
 export async function cmdReview(args, ctx, deps) {
     const parsed = parseReviewArgs(args, ctx.settings);
     if (parsed.error) {
         deps.say(parsed.error);
         return USAGE_EXIT;
     }
+    const seen = { commit: ctx.commit ?? null, base: parsed.base, label: parsed.label, review: null };
+    const exit = await reviewParsed(parsed, ctx, deps, seen);
+    if (parsed.json) printResult(exit, seen, deps.out);
+    return exit;
+}
+
+/** cmdReview once its words were read; it fills in seen what the JSON line names (see review-json.mjs). */
+async function reviewParsed(parsed, ctx, deps, seen) {
+    const refuse = (text) => {
+        deps.say(text);
+        return USAGE_EXIT;
+    };
     let cwd = ctx.cwd;
     if (cwd === undefined) {
-        try { cwd = deps.cwd(); } catch {
-            deps.say("the current folder was removed; run review from a folder of the repository");
-            return USAGE_EXIT;
-        }
+        try { cwd = deps.cwd(); } catch { return refuse("the current folder was removed; run review from a folder of the repository"); }
     }
     const where = repoTopOrWhy(cwd);
     if (where.slow) {
@@ -201,35 +213,20 @@ export async function cmdReview(args, ctx, deps) {
         return REVIEW_EXIT.notChecked;
     }
     const top = where.top;
-    if (!top) {
-        deps.say("review: this folder is not in a git repository; run it in a checkout");
-        return USAGE_EXIT;
-    }
+    if (!top) return refuse("review: this folder is not in a git repository; run it in a checkout");
     const head = git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim();
-    if (!head) {
-        deps.say("review: there is no commit on HEAD to review; commit first");
-        return USAGE_EXIT;
-    }
+    if (!head) return refuse("review: there is no commit on HEAD to review; commit first");
     let base = null;
     if (parsed.base !== null) {
         const found = baseCommit(cwd, parsed.base);
-        if (found.error) {
-            deps.say(found.error);
-            return USAGE_EXIT;
-        }
+        if (found.error) return refuse(found.error);
         base = found.sha;
     }
     let { command, failOn } = parsed;
     if (command === null) {
         const read = committedReview(top, head);
-        if (read.error) {
-            deps.say(read.error);
-            return USAGE_EXIT;
-        }
-        if (!read.review) {
-            deps.say(`review: no review command: give one after --, or set review.command in ${CONFIG_FILE} and commit it`);
-            return USAGE_EXIT;
-        }
+        if (read.error) return refuse(read.error);
+        if (!read.review) return refuse(`review: no review command: give one after --, or set review.command in ${CONFIG_FILE} and commit it`);
         command = read.review.command;
         failOn ??= read.review.failOn;
     }
@@ -241,23 +238,8 @@ export async function cmdReview(args, ctx, deps) {
         ...reviewJobWords({ failOn, base, command }),
     ];
     const facts = { commit: ctx.commit ?? head, base, failOn };
-    const parent = join(ctx.files.home, REVIEW_DIR);
-    mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR });
-    dropStale(parent);
-    // Both names hold this process's pid, so a later review can tell folders that were left behind. mkdtemp makes the
-    // verdict folder readable by this user only; the summary folder is only named here and made by the job.
-    const out = mkdtempSync(join(parent, `verdict-${process.pid}-`));
-    const summaryDir = join(parent, `summary-${process.pid}-${randomBytes(16).toString("hex")}`);
-    let noticed = false;
-    // The command may leave anything in its folder, also something that cannot be removed: the result stands.
-    const drop = () => {
-        for (const dir of [out, summaryDir]) {
-            try { rmSync(dir, { recursive: true, force: true }); } catch (e) {
-                if (!noticed) deps.say(`review: notice: the private folder ${dir} could not be removed (${e.code ?? "error"}); remove it by hand`);
-                noticed = true;
-            }
-        }
-    };
+    const { out, summaryDir, drop } = privateFolders(ctx.files.home, deps.say);
+    Object.assign(seen, { label, commit: facts.commit });
     process.on("exit", drop);
     try {
         let untrusted = null;
@@ -269,9 +251,10 @@ export async function cmdReview(args, ctx, deps) {
                 fields = end.outcome === "ran" ? untrustedFields("the result of the review job could not be worked out", facts) : {};
             }
             if (fields.exit !== undefined) untrusted = fields.review.reason;
+            seen.review = fields.review ?? null;
             return fields;
         };
-        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit };
+        const jobEnv = { [OUT_ENV]: out, [SUMMARY_ENV]: summaryDir, [HEAD_ENV]: facts.commit, [JSON_ENV]: parsed.json ? "1" : "0" };
         // cwd: the job starts at the top folder, not in the folder this process happens to be in, since run starts a
         // job in the folder it is handed. redact: a command with a hidden value is never skipped, as for a step of a
         // release.
@@ -287,4 +270,26 @@ export async function cmdReview(args, ctx, deps) {
         drop();
         process.off("exit", drop);
     }
+}
+
+/** The private folders of one review under the state folder home, { out, summaryDir, drop() }, see cmdReview. */
+function privateFolders(home, say) {
+    const parent = join(home, REVIEW_DIR);
+    mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR });
+    dropStale(parent);
+    // Both names hold this process's pid, so a later review can tell folders that were left behind. mkdtemp makes the
+    // verdict folder readable by this user only.
+    const out = mkdtempSync(join(parent, `verdict-${process.pid}-`));
+    const summaryDir = join(parent, `summary-${process.pid}-${randomBytes(16).toString("hex")}`);
+    let noticed = false;
+    // The command may leave anything in its folder, also something that cannot be removed: the result stands.
+    const drop = () => {
+        for (const dir of [out, summaryDir]) {
+            try { rmSync(dir, { recursive: true, force: true }); } catch (e) {
+                if (!noticed) say(`review: notice: the private folder ${dir} could not be removed (${e.code ?? "error"}); remove it by hand`);
+                noticed = true;
+            }
+        }
+    };
+    return { out, summaryDir, drop };
 }
