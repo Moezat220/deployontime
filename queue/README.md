@@ -746,7 +746,7 @@ argument error, exit 2. The MCP tool `queue_security` starts this same command.
 ### `review`
 
 ```
-dotime-queue review [--base <ref>] [--fail-on low|medium|high|critical] [--label "<project>: <task>"]
+dotime-queue review [--json] [--base <ref>] [--fail-on low|medium|high|critical] [--label "<project>: <task>"]
                     [--max-wait <min>] [--no-skip] [--after-fix "<note>"] [-- <command> [args]]
 ```
 
@@ -811,18 +811,45 @@ finding: high, input is not checked, src/form.js:12
 review: fail; findings: critical 0, high 1, medium 0, low 0; fail-on high; commit 0a1b2c3d; base 9f8e7d6c; reviewer example-reviewer
 ```
 
-The exit codes have the meanings they have for [`security`](#security):
+The exit codes have the meanings they have for [`security`](#security); 3, 8, 75, 124 and 130 keep the meaning they
+have for `run`, and so does 127 when the review job itself cannot start. The `meaning` column is the word the JSON
+line of `--json` gives each code:
 
-- **0**: the command exited 0, the verdict is `pass`, and no finding is at or above `--fail-on` (default `high`).
-- **1**: a real result against the change: verdict `fail`, or a finding at or above `--fail-on`, however the command
-  ended.
-- **4**: not checked: no verdict file, one that cannot be read or is not valid, one for another commit, a command that
-  exited with another code than 0 (or was ended by a signal) with verdict `pass`, a command that could not be started
-  (a missing program is 4 here, not 127), HEAD at another commit before or after the command, git not answering within
-  10 s while `review` looks for the top folder, or a review job that did not finish or left no result of its own.
-  The result line says why, as `review: not checked: <reason>`. Not checked is never a pass.
-- **2**: bad words, a bad `--fail-on` or `--base`, no command, or a folder outside git, before anything is queued.
-  3, 8, 75, 124 and 130 keep the meaning they have for `run`; so does 127 when the review job itself cannot start.
+| Exit | `meaning` | What it says |
+|------|-----------|--------------|
+| 0 | `passed` | The command exited 0, the verdict is `pass`, and no finding is at or above `--fail-on` (default `high`). |
+| 1 | `findings` | A real result against the change: verdict `fail`, or a finding at or above `--fail-on`, however the command ended. |
+| 4 | `not-checked` | Not checked: no verdict file, one that cannot be read or is not valid, one for another commit, a command that exited with another code than 0 (or was ended by a signal) with verdict `pass`, a command that could not be started (a missing program is 4 here, not 127), HEAD at another commit before or after the command, git not answering within 10 s while `review` looks for the top folder, or a review job that did not finish or left no result of its own. The result line says why, as `review: not checked: <reason>`. Not checked is never a pass. |
+| 2 | none | Bad words, a bad `--fail-on` or `--base`, no command, or a folder outside git, before anything is queued. No JSON line is printed. |
+| 3 | `refused` | Refused, as for `run`, such as a third run after two failures on unchanged code. |
+| 8 | `cancelled` | Taken out of the queue by `dotime-queue cancel`. |
+| 75 | `gave-up` | Gave up waiting for a slot. |
+| 124 | `timed-out` | Stopped by its run limit. |
+| 127 | `could-not-start` | The review job itself could not start. |
+| 130 | `left` | Left the line on a signal while it waited. |
+
+**`--json`.** With `--json`, in front of the `--` when there is one, `review` prints one JSON line with the result on
+stdout at the end, and nothing else on stdout. Every other line goes to stderr: the `finding:` lines, the `review:`
+result line, what the review command itself prints, and the queue's own `dotime-queue:` lines, such as `skipped:` or
+`gave up:`. The exit code is the same as without the switch, and without it the output is what it always was. A usage
+error, exit 2, prints its `dotime-queue:` line on stderr and no JSON line; `--json` given twice is such an error. After
+the `--` a `--json` belongs to the review command. The switch is not part of the job's words, so a review with it is
+skipped on the pass stamp of one without it, and the reverse. The line has these fields, in this order:
+
+```json
+{"verdict":"fail","exit":1,"meaning":"findings","findings":{"critical":0,"high":1,"medium":0,"low":0},"commit":"<full>","base":null,"verdictFile":"<path>","label":"shop: review"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `verdict` | `pass` for exit 0, `fail` for exit 1, `not-checked` for any other exit, the word the journal line has for it. |
+| `exit` | The exit code of `review`. |
+| `meaning` | The word of the table above for that code, or `null` for any other code. |
+| `findings` | The counts by severity: `critical`, `high`, `medium` and `low`, always all four; zeros when no verdict was read. |
+| `commit` | The full commit the review was started for. |
+| `base` | The `--base` ref as it was given, or `null`. |
+| `verdictFile` | The path of the verdict file the review command was given, or `null` when the review was skipped on its stamp, refused, gave up, was cancelled or hit its run limit. |
+| `label` | The label of the job: the `--label` value, or the default `<project>: review`. |
 
 A review that exits 0 on a clean commit gives the normal [pass stamp](#passed), and `passed --match review` shows it.
 A later identical review is skipped by the strict rule of `run`: the same label, command, folder and code, and so also
@@ -2225,7 +2252,8 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `statedir.mjs` | Makes the state folder private before a process writes to it: creates it with mode 700, takes group and other bits off one that has them with one line on stderr, and reports one that belongs to another user, which every entry point then refuses with exit 1; names the modes of the folders (700) and files (600) the queue creates. | library | Creates the state folder and changes its mode. |
 | `security.mjs` | The `security` command: its words, the checks on the folder and `--base`, the one queue job, and the summary for its journal line. | library | Makes and removes a private temp folder; reads the summary in it; runs `git rev-parse`. |
 | `review.mjs` | The `review` command: its words, the checks on the folder, the commit and `--base`, the command from the words or from `dotime.release.json` as HEAD holds it, the one queue job, started at the git top folder with the commit it is for, and the summary for its journal line, which makes a result that is not the job's own not checked. | library | Makes the verdict folder in `review/` and removes it and the summary folder, also those a review left behind; reads the summary, a regular file of this user only; runs `git rev-parse` and `git cat-file`. |
-| `review-run.mjs` | The job of `review`: compares HEAD with the commit it was started for, before and after the review command, starts that command with its three variables, reads and checks the verdict file, writes the summary, and prints the findings and the result line. | entry point | Starts the review command without a shell; reads the verdict file, a regular file of this user only; makes the summary folder once the command has ended and writes the summary there; runs `git rev-parse`. |
+| `review-run.mjs` | The job of `review`: compares HEAD with the commit it was started for, before and after the review command, starts that command with its three variables, reads and checks the verdict file, writes the summary, and prints the findings and the result line, on stderr together with the command's stdout for `review --json`. | entry point | Starts the review command without a shell; reads the verdict file, a regular file of this user only; makes the summary folder once the command has ended and writes the summary there; runs `git rev-parse`. |
+| `review-json.mjs` | Builds and prints the one JSON result line of `review --json`. | library | Prints the one line on stdout. |
 | `security-scan.mjs` | The job of `security`: runs gitleaks, npm audit and osv-scanner, keeps only ids, files, lines, commits, packages and severities, prints them and writes the summary. | entry point | Runs `gitleaks`, `npm` and `osv-scanner`, which may use the network, and `git add --intent-to-add` and `git update-index --no-skip-worktree` and `--no-assume-unchanged` on a private copy of the index, each git with the attributes read from a `* diff` tree it writes to a private object folder; writes and removes 0600 report files, that copy and that folder, and writes the summary in the private folder. |
 | `security-scan-secrets.mjs` | The secrets check of `security-scan.mjs`: gitleaks on the history, the staged and unstaged changes and the new files, through a private copy of the index. | library | Runs `gitleaks`, and `git add --intent-to-add` and `git update-index --no-skip-worktree` and `--no-assume-unchanged` on a private copy of the index; writes and removes 0600 report files and that copy. |
 | `security-scan-attributes.mjs` | Keeps the repository's git attributes out of the secrets scan: the `* diff` tree or attributes file, and the checks that make the scan not checked. | library | Runs `git`; writes and removes the attributes file, a private object folder and a temporary index in the scan's private folder. |
