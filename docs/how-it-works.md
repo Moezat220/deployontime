@@ -28,6 +28,11 @@ For parallel edits, `run --isolate` runs a job in a git worktree of its own on a
 never edit the same files. `dotime-queue integrate <id> -- <check>` merges it back, and moves your branch only by a
 fast-forward once the check passed on the merged result.
 
+For a program that starts a review, such as a release script, `dotime-queue review --json` prints the result as one
+JSON line on stdout: the verdict, the exit code and its meaning, the counts of findings by severity, the commit, the
+base, the verdict file and the label. Every human line goes to stderr, and the exit code is the same as without the
+switch.
+
 When a check fails that both passed and failed before on the same commit from a clean tree, `run` adds a `flaky:` line
 saying the failure may not come from the change; it is advice only and changes no exit code. Timeouts, stops and runs
 with uncommitted changes never count, and `dotime-queue flaky` lists the flaky checks.
