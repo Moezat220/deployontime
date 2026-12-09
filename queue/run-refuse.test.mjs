@@ -1,6 +1,7 @@
 // --kind and the repeated-failure stop, and the flaky note on a check that passed and failed on one commit.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { countingJob, journal, NODE, OTHER_HEAD, runAt, sandbox } from "./run.testkit.mjs";
 
 const { EXIT } = await import("./run.mjs");
@@ -61,13 +62,13 @@ test("run: a failed run of a check that is not flaky prints nothing extra, and a
     assert.deepEqual(await ran(), [5, [FLAKY_ONCE]]);
 });
 
-test("run: the repeated-failure refusal names the flaky note when the check is flaky, and stays exit 3", async () => {
+test(`run: the repeated-failure refusal names the flaky note when the check is flaky, and stays exit ${REFUSED_EXIT}`, async () => {
     const box = sandbox(), job = countingJob(), args = job.args("shop-api: unit tests", { flags: ["--no-skip"] });
     job.failWith(5);
     for (const attempt of [1, 2]) assert.equal((await runAt(box, args)).code, 5, `attempt ${attempt}`);
     const plain = await runAt(box, args);
     assert.equal(plain.code, EXIT.refused);
-    assert.match(plain.said.at(-1), /^refused: exit 3; same check failed twice on unchanged code: .*to run it anyway$/);
+    assert.match(plain.said.at(-1), new RegExp(String.raw`^refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: .*to run it anyway$`));
     const flakyBox = sandbox();
     job.failWith(0);
     await runAt(flakyBox, args);
@@ -75,7 +76,8 @@ test("run: the repeated-failure refusal names the flaky note when the check is f
     for (const attempt of [1, 2]) assert.equal((await runAt(flakyBox, args)).code, 5, `attempt ${attempt}`);
     const refused = await runAt(flakyBox, args);
     assert.equal(refused.code, EXIT.refused);
-    assert.match(refused.said.at(-1), /^refused: exit 3; same check failed twice on unchanged code: .*to run it anyway; flaky: /);
+    assert.match(refused.said.at(-1),
+        new RegExp(String.raw`^refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: .*to run it anyway; flaky: `));
     assert.equal(refused.said.at(-1).endsWith(`; ${FLAKY_ONCE}`), true);
     assert.equal(job.runs(), 5);
 });

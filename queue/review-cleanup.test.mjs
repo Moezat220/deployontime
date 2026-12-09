@@ -2,6 +2,7 @@
 // the next one once their process is gone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -29,7 +30,7 @@ test("review: the private verdict folder is mode 0700 while the command runs and
     const cancel = await cli(box, ["cancel", String(running.child.pid)]).done;
     assert.equal(cancel.code, 0, cancel.stderr);
     const ran = await running.done;
-    assert.equal(ran.code, 8, ran.stderr);
+    assert.equal(ran.code, CANCEL_EXIT, ran.stderr);
     assert.deepEqual(verdictFolders(box), []);
     await until(() => ended(Number(readText(`${box.planFile}.pid`))));
 });

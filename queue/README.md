@@ -1599,8 +1599,9 @@ process ... in control group while starting unit` at the next tick, which is exp
 or `systemctl` call fails, `install` says so, removes the files it wrote and exits 1. Elsewhere it prints the line to
 add with `crontab -e` and exits 1: the queue never edits your crontab. A `%` in a path is written as `%%` in the systemd
 units and as `\%` in the crontab line, and a `$` as `$$` in `ExecStart=`, so each means itself. The entry names the
-absolute paths of `node` and `cli.mjs` and passes on `PATH`, the state folder, and `DOTIME_TZ`, `DOTIME_NOTIFY` and
-`DOTIME_NOTIFY_CMD` when they are set, so run `install` from a shell in which your job commands are found. For `node`
+absolute paths of `node` and `cli.mjs` and passes on `PATH`, the state folder, and `DOTIME_TZ`, `DOTIME_NOTIFY`,
+`DOTIME_NOTIFY_CMD` and `DOTIME_EXIT_CODES` when they are set, so run `install` from a shell in which your job commands
+are found. For `node`
 it takes a `node` on `PATH` that leads to the running one, such as Homebrew's `/opt/homebrew/bin/node`, rather than
 the folder named for its version, so a node upgrade does not leave the entry pointing at nothing; after you switch to
 another node, run `install` again. Install writes its files with mode 600 (and makes one that exists 600) and keeps
@@ -1672,12 +1673,12 @@ codes do not change.
 | 0 | Also a `test` or `lint` job, or a [`review`](#review), that was skipped because it already passed on this commit; see [`run`](#run). |
 | 1 | Also, for every command, a state folder that belongs to another user: nothing is used or changed. The stderr line `dotime-queue: the state folder <dir> belongs to another user` tells it apart from a job's own exit 1. Also `cancel` when the process list could not be read before the TERM, so it could not tell whether the pid is still the job's `run` process (nothing is signalled), when that process could not be signalled, or when it still ran `limits.killGraceMs` plus 10 s later. |
 | 2 | The command line was not understood, for example an unknown option or a value that is not a number. Also `run`, and `passed` and `setup` without `--cwd`, from a folder that was removed. Also `run --isolate` outside git or in a dirty tree, and `integrate` or `discard` refused before changing anything. Also `cancel` with a pid that names no job of this state folder, with a `refused:` line. |
-| 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. |
+| 3 | Refused: the same check failed twice on unchanged code. Change the code or pass `--after-fix "<note>"`. With `DOTIME_EXIT_CODES=rare` this code is 111. |
 | 4 | `security` and `review` only: not checked. For `security`, it found nothing, but a check that applies could not run (a tool missing, a registry out of reach, a tool that failed); for `review`, no verdict file, one that is not valid or is for another commit, a command that could not start or did not exit 0 with verdict `pass`, HEAD at another commit before or after the command, or a job that left no result of its own. Not a pass; see [`security`](#security) and [`review`](#review). |
 | 5 | `release` only: refused before the deploy, nothing was deployed; see [`release`](#release). |
 | 6 | `release` only: the deploy or verify failed and the rollback put the previous release back. |
 | 7 | `release` only: the deploy or verify failed and the previous release could not be put back, or the outcome is unknown. The live state may be broken. |
-| 8 | The job was taken out with [`cancel`](#cancel), waiting or running. Journalled as `cancelled`, not as a failure. A cancelled `release` exits with the code of its release instead, 5 when nothing was deployed (see [`cancel`](#cancel)). |
+| 8 | The job was taken out with [`cancel`](#cancel), waiting or running. With `DOTIME_EXIT_CODES=rare` this code is 112. Journalled as `cancelled`, not as a failure. A cancelled `release` exits with the code of its release instead, 5 when nothing was deployed (see [`cancel`](#cancel)). |
 | 75 | Gave up waiting after `--max-wait`. Not a test failure. |
 | 124 | Stopped at the run limit. |
 | 127 | The job's command could not be started. Journalled as `could-not-start`, not as a failure. |
@@ -1686,6 +1687,25 @@ codes do not change.
 A job's own command may exit 3, 8, 75 or 124 too, and `run` passes that code on unchanged. The queue's line on stderr
 decides: the code is the queue's only when `run` also printed `dotime-queue: refused:`, `dotime-queue: cancelled:`,
 `dotime-queue: gave up:` or `dotime-queue: timed out:`; without that line it is the job's own code.
+
+### Rare codes for refused and cancelled
+
+3 and 8 are small codes that other programs use for their own errors too: a test runner may exit 3 on an internal
+error. With the environment variable `DOTIME_EXIT_CODES=rare`, a refusal exits **111** and a cancel exits **112**, two
+codes that few programs use. Unset, or with any other value, the codes are 3 and 8, as this manual writes them. The
+default changes to 111 and 112 in version 0.8.0; set the variable now to move your scripts over before that.
+
+Each process reads the variable when it starts, so set it for every caller of one state folder, for example in your
+shell profile, and not for one command only. The `refused:` and `cancelled:` lines, the journal lines, the reason of
+a refused release, the texts of the MCP tools and the block `setup` writes all name the code in force for the process
+that writes them. After setting it:
+
+- run `dotime-queue setup --write` again in each project, so that the block in its agent files names 111 and 112;
+- add `"env": { "DOTIME_EXIT_CODES": "rare" }` to the entry of the MCP server in your client settings;
+- run `dotime-queue schedule install` again, so that scheduled runs get the variable too.
+
+A journal line keeps the code its run ended with. A run cancelled by a `cancel` that runs with the other set still
+exits with the code of its own process.
 
 `schedule add`, `remove`, `enable` and `disable` exit 2 for words they do not understand and for an unknown id, and 1
 when `schedule.json` cannot be read or written, or its lock stays taken for 5 seconds; `schedule tick` exits 0 also when
@@ -2233,6 +2253,7 @@ osv-scanner that `security-scan.mjs` starts, unless `--offline` is given.
 | `run-job.mjs` | The job of `run` once it holds its slot or place: starts it under the run limit, one stop for the run limit and a cancel, and its journal line. | library | Starts the job wrapper, signals the job, handles INT, TERM and HUP; writes through slots, journal and notices. |
 | `run-end.mjs` | The end of a run: the exit codes of dotime-queue, the job's one journal line and its reason, the lines printed at the end, the done notice and the flaky note. | library | Appends to the journal; reads it back for the flaky note and for runs nested in the job. |
 | `run-deps.mjs` | What `run` takes from the process: its real deps, the folder a job runs in, the scheduled job that started it, and the INT and TERM that take a waiting job out of the line. | library | Handles INT and TERM while a job waits. |
+| `exit-codes.mjs` | The two sets of exit codes for a refusal and a cancel, 3 and 8 or 111 and 112, and the one `DOTIME_EXIT_CODES` puts in force. | library | Nothing: reads the environment. |
 | `cancel.mjs` | The `cancel` command, which the MCP tool `queue_cancel` shares: the pid, the job it names in the slots, line and nested runs, the request a run reads, and the wait for that run to end. | library | Writes and removes `cancel/` files; sends TERM to the `run` process of a job; reads the journal. |
 | `worktree.mjs` | Isolated runs: the checks before one, the making of the worktree, branch, links and state file, and the commit after a pass. | library | Runs `git` that adds worktrees, branches and commits in them; writes `worktrees/`. |
 | `worktree-git.mjs` | The git calls of isolated runs, which may change a repository, and the facts, changes, untracked files, identity, branches and worktrees of a checkout. | library | Runs `git`. |

@@ -108,8 +108,8 @@ flowchart TD
 ### 6. The block of a third try on unchanged code
 
 - **Decision.** When the same check failed twice in a row within `limits.failWindowHours` (6) hours, on the same
-  commit, code fingerprint and command, a third run is refused with exit 3. `--after-fix "<note>"` lets it through.
-  Stopped runs and runs found not checked do not count.
+  commit, code fingerprint and command, a third run is refused with exit 3 (111 with `DOTIME_EXIT_CODES=rare`).
+  `--after-fix "<note>"` lets it through. Stopped runs and runs found not checked do not count.
 - **Why.** Without it, an agent may keep re-running a check that keeps failing on the same code.
 - **What it costs.** The fingerprint leaves out untracked files in output folders and untracked media, archive and
   log files. A fix that changes only such files counts as no change and needs `--after-fix`.

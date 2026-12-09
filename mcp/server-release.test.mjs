@@ -2,6 +2,7 @@
 // and a lost release.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "../queue/exit-codes.mjs";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ended, FOREVER, git } from "../queue/testkit.mjs";
@@ -78,7 +79,8 @@ test("queue_release: a waiting release leaves the line by its job id, and nothin
     assert.deepEqual([left.structuredContent.cancelled, left.structuredContent.jobId, left.structuredContent.was], [true, id, "waiting in line"]);
     const info = (await jobUntil(server, id)).structuredContent;
     assert.deepEqual([info.exitCode, info.outcome, info.ok], [5, "refused", false]);
-    assert.match(info.tail, /^dotime-queue: release: refused: exit 5; the release job ended with exit 8 before its first step; nothing was deployed$/m);
+    const ended = `the release job ended with exit ${CANCEL_EXIT} before its first step`;
+    assert.match(info.tail, new RegExp(`^dotime-queue: release: refused: exit 5; ${ended}; nothing was deployed$`, "m"));
     assert.equal(liveCommit(box), null);
     // Nothing is stranded: the line is empty, no cancel request is left, and the release claim is let go of.
     assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);

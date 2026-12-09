@@ -42,7 +42,7 @@ const FORWARD_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
  *  TERM, HUP and exit events are watched. Every handler and timer it adds is removed at the end. A run limit whose last
  *  KILL is refused is reported, and journalled with stopFailed, as a stop that failed. A TERM that comes with a request
  *  of `dotime-queue cancel` (job.cancelAsked() gives its time) is not passed on: the job is stopped the way the run limit
- *  stops it, TERM, KILL after the grace and the same backstop, and journalled as cancelled with exit 8; whichever of
+ *  stops it, TERM, KILL after the grace and the same backstop, and journalled as cancelled with the cancelled exit; whichever of
  *  the two stops comes first decides. job.extraEnv, when given, is
  *  added to the job's environment, and job.endFields({ exit, outcome, head }), when given, gives fields for the journal
  *  line of a job that ran and ended, which win over the reason worked out here; head is the commit the line names. An

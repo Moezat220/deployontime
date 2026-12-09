@@ -2,6 +2,7 @@
 // waits for a place of its parent, and joins the line when its parent ends.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -49,8 +50,8 @@ test("run: a nested run keeps the repeated-failure stop and its own run limit", 
     for (const attempt of [1, 2]) assert.equal(await runCommand(failing, box.ctx, nestedDeps(box).deps), 4, `attempt ${attempt}`);
     const refused = nestedDeps(box);
     assert.equal(await runCommand(failing, box.ctx, refused.deps), EXIT.refused);
-    assert.equal(refused.said.at(-1).startsWith("refused: exit 3; same check failed twice on unchanged code: "), true);
-    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.nested]), [["ran", 4, true], ["ran", 4, true], ["refused", 3, true]]);
+    assert.equal(refused.said.at(-1).startsWith(`refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: `), true);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.nested]), [["ran", 4, true], ["ran", 4, true], ["refused", REFUSED_EXIT, true]]);
     const pidFile = join(box.work, "job.pid"), limited = nestedDeps(box);
     const run = settle(runCommand(["run", "--label", "shop-api: e2e", "--max-run", "2", "--", NODE, "-e", savePid(pidFile)], box.ctx, limited.deps));
     await until(() => existsSync(pidFile));

@@ -87,7 +87,10 @@ export const GIT_ENV = Object.freeze({
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()), GIT_OPTIONAL_LOCKS: "0",
     GIT_AUTHOR_NAME: "tester", GIT_AUTHOR_EMAIL: "tester", GIT_COMMITTER_NAME: "tester", GIT_COMMITTER_EMAIL: "tester",
 });
-const QUEUE_ENV = { DOTIME_TZ: "UTC", DOTIME_NOTIFY: "log" };
+// DOTIME_EXIT_CODES is the one queue variable kept from whoever runs the tests, so that the suite can run with either
+// set of exit codes: this process and every queue it starts then name the same two codes (exit-codes.mjs).
+const EXIT_CODES_ENV = process.env.DOTIME_EXIT_CODES === undefined ? {} : { DOTIME_EXIT_CODES: process.env.DOTIME_EXIT_CODES };
+const QUEUE_ENV = { DOTIME_TZ: "UTC", DOTIME_NOTIFY: "log", ...EXIT_CODES_ENV };
 
 // GIT_DIR, GIT_INDEX_FILE and friends are set when the tests run inside a git hook; inherited, they would point
 // the test repositories at the developer's own repository. Every GIT_ variable is dropped before GIT_ENV is added.

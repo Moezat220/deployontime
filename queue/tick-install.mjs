@@ -14,7 +14,7 @@ import { absolutePath } from "./git.mjs";
 export const AGENT_LABEL = "com.deployontime.schedule-tick";
 export const UNIT = "dotime-schedule-tick";
 // The variables the tick and the runs it starts need from the shell that installs it.
-const PASSED_ON = ["PATH", "DOTIME_TZ", "DOTIME_NOTIFY", "DOTIME_NOTIFY_CMD"];
+const PASSED_ON = ["PATH", "DOTIME_TZ", "DOTIME_NOTIFY", "DOTIME_NOTIFY_CMD", "DOTIME_EXIT_CODES"];
 
 /** Runs a program with a time limit, with only the absolute entries of PATH (absolutePath), and gives
  *  { status, stdout, stderr }; status is null when it could not run. */

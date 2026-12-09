@@ -8,6 +8,7 @@ import { tempDir } from "./testkit.mjs";
 import { calls, cli, head, review, sandbox } from "./review.testkit.mjs";
 
 const { REVIEW_MEANINGS, resultJson } = await import("./review-json.mjs");
+const { EXIT } = await import("./run-end.mjs");
 
 const FIELDS = ["verdict", "exit", "meaning", "findings", "commit", "base", "label"];
 const NONE = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -119,7 +120,7 @@ test("cmdReview --json: an end that run gives before the job's own end has its m
     const box = sandbox();
     const env = { DOTIME_HOME: box.home };
     const ctx = { settings: loadSettings(env), files: paths(env), tz: "UTC", cwd: box.repo };
-    const ends = [[3, "refused"], [8, "cancelled"], [75, "gave-up"], [124, "timed-out"], [127, "could-not-start"], [130, "left"]];
+    const ends = [[EXIT.refused, "refused"], [EXIT.cancelled, "cancelled"], [75, "gave-up"], [124, "timed-out"], [127, "could-not-start"], [130, "left"]];
     for (const [code, meaning] of ends) {
         const printed = [], said = [];
         let jobEnv = null;
@@ -165,14 +166,15 @@ test("review: --json after -- belongs to the review command, not to review", asy
 
 test("resultJson: the verdict and the meaning of each exit code of review, null for any other code", () => {
     const seen = { commit: "a".repeat(40), base: null, label: "shop: review", review: null };
-    const words = [[0, "pass", "passed"], [1, "fail", "findings"], [4, "not-checked", "not-checked"], [3, "not-checked", "refused"],
-        [75, "not-checked", "gave-up"], [124, "not-checked", "timed-out"], [8, "not-checked", "cancelled"],
+    const words = [[0, "pass", "passed"], [1, "fail", "findings"], [4, "not-checked", "not-checked"], [EXIT.refused, "not-checked", "refused"],
+        [75, "not-checked", "gave-up"], [124, "not-checked", "timed-out"], [EXIT.cancelled, "not-checked", "cancelled"],
         [127, "not-checked", "could-not-start"], [130, "not-checked", "left"], [9, "not-checked", null]];
     for (const [exit, verdict, meaning] of words) {
         const line = resultJson(exit, seen);
         assert.deepEqual([line.verdict, line.exit, line.meaning, line.findings], [verdict, exit, meaning, NONE], String(exit));
     }
-    assert.deepEqual(Object.keys(REVIEW_MEANINGS).map(Number).sort((a, b) => a - b), [0, 1, 3, 4, 8, 75, 124, 127, 130]);
+    const codes = [0, 1, 4, 75, 124, 127, 130, EXIT.refused, EXIT.cancelled].sort((a, b) => a - b);
+    assert.deepEqual(Object.keys(REVIEW_MEANINGS).map(Number).sort((a, b) => a - b), codes);
 });
 
 test("resultJson: the counts come from the review that was read, the other fields from what review knew", () => {

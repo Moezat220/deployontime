@@ -2,6 +2,7 @@
 // repeated-failure stop with afterFix.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT, REFUSED_EXIT } from "../queue/exit-codes.mjs";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FOREVER, git, tempDir } from "../queue/testkit.mjs";
@@ -94,7 +95,7 @@ test("queue_review: a waiting review leaves the line by its job id, ends cancell
     assert.equal(left.isError, false, left.content[0].text);
     assert.deepEqual([left.structuredContent.cancelled, left.structuredContent.jobId, left.structuredContent.was], [true, id, "waiting in line"]);
     const info = (await jobUntil(server, id)).structuredContent;
-    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.review], [8, "cancelled", false, undefined]);
+    assert.deepEqual([info.exitCode, info.outcome, info.ok, info.review], [CANCEL_EXIT, "cancelled", false, undefined]);
     assert.deepEqual(reviewCalls(box), []);
     // Nothing is stranded: the line is empty, no cancel request is left, and the review's private folders are gone.
     assert.deepEqual((await server.call("queue_status", {})).structuredContent.line, []);
@@ -110,8 +111,9 @@ test("queue_review: a review that failed twice on unchanged code is refused, and
     const server = startServer(box);
     for (let i = 0; i < 2; i++) assert.equal((await reviewDone(server, box, {})).info.outcome, "findings");
     const third = await reviewDone(server, box, {});
-    assert.deepEqual([third.info.exitCode, third.info.outcome, third.info.ok, third.info.review], [3, "refused", false, undefined]);
-    assert.match(third.done.content[0].text, /, exit 3, outcome refused; the review failed twice on unchanged code: change the code, or call /);
+    assert.deepEqual([third.info.exitCode, third.info.outcome, third.info.ok, third.info.review], [REFUSED_EXIT, "refused", false, undefined]);
+    assert.match(third.done.content[0].text,
+        new RegExp(String.raw`, exit ${REFUSED_EXIT}, outcome refused; the review failed twice on unchanged code: change the code, or call `));
     assert.match(third.done.content[0].text, /or call queue_review again with afterFix, a note on what was fixed\n/);
     assert.equal(reviewCalls(box).length, 2, "the refused review ran nothing");
     const noted = await reviewDone(server, box, { afterFix: "  the reviewer was updated " });

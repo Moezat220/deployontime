@@ -1,5 +1,6 @@
 // The definitions of the MCP queue tools, in the order tools/list gives them: names, descriptions, input schemas and
 // hints. Its own module because it is data that only describes the tools; what each one does lives elsewhere.
+import { CANCEL_EXIT, REFUSED_EXIT } from "../queue/exit-codes.mjs";
 import { REVIEW_KIND, UNSTAMPED_KINDS } from "../queue/kinds.mjs";
 import { LEVELS as REVIEW_LEVELS } from "../queue/review-run.mjs";
 import { FAIL_ON_LEVELS } from "../queue/security.mjs";
@@ -139,8 +140,8 @@ export const TOOLS = Object.freeze([
             + "file is well formed and for this commit, not that a review took place. Exit 0: passed; 1: findings, a "
             + "real result against the change (verdict fail, or a finding at or above failOn); 4: not checked, which "
             + "is never a pass (no verdict file, one that is not valid or is for another commit, a command that did "
-            + "not end well); 3: refused, the review failed twice on unchanged code (change the code, or give "
-            + "afterFix); 75: gave up waiting for a slot; 130: left the line; 8: cancelled; 2: bad input, such as no "
+            + `not end well); ${REFUSED_EXIT}: refused, the review failed twice on unchanged code (change the code, or give `
+            + `afterFix); 75: gave up waiting for a slot; 130: left the line; ${CANCEL_EXIT}: cancelled; 2: bad input, such as no `
             + "review.command in the committed file; queue_job also has the outcomes timed-out (124) and "
             + "could-not-start (127). A failOn weaker than the committed review.failOn is refused before anything "
             + "starts: review.failOn of the committed file, high when it gives none, is the level for this tool, and "
@@ -221,9 +222,9 @@ export const TOOLS = Object.freeze([
             + "(run-limit, signal, port, network, disk, files, memory, test, build, security, not-checked or unknown). "
             + "A job of queue_security also carries security: the counts of secrets and of advisories by severity, the "
             + "checks that could not run, and the tool versions; never a secret. A job of queue_review has the outcome "
-            + "of the review instead: passed (exit 0), findings (1), not-checked (4, never a pass), refused (3: it "
+            + `of the review instead: passed (exit 0), findings (1), not-checked (4, never a pass), refused (${REFUSED_EXIT}: it `
             + "failed twice on unchanged code; call queue_review again with afterFix), gave-up (75), left (130), "
-            + "cancelled (8), bad-input (2), timed-out (124), could-not-start (127), the journal's own word for a "
+            + `cancelled (${CANCEL_EXIT}), bad-input (2), timed-out (124), could-not-start (127), the journal's own word for a `
             + "job that did not run to its end (stopped for one a signal ended, whatever its exit code, lost for one "
             + "whose queue process died), or null for "
             + "any other end; ok is "
@@ -261,7 +262,7 @@ export const TOOLS = Object.freeze([
         name: "queue_cancel",
         title: "Cancel a job",
         description: "Takes a waiting job out of the line or stops a running one, as `dotime-queue cancel <pid>` does, "
-            + "and answers once its run has ended; the job then finishes with exit 8, outcome cancelled, which is no "
+            + `and answers once its run has ended; the job then finishes with exit ${CANCEL_EXIT}, outcome cancelled, which is no `
             + "failure of the code. A job of queue_release ends with the exit code of its release instead: one still "
             + "waiting, or still in its checks, security check, review or build, ends 5, refused, with nothing deployed. "
             + "A running one is stopped as at its run limit, TERM to the whole tree and KILL after the kill grace; once "

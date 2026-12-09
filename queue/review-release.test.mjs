@@ -2,6 +2,7 @@
 // started line say, and the previous release it names.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git as testGit } from "./testkit.mjs";
@@ -104,11 +105,12 @@ test("release: a review step that is refused after two failures refuses the rele
     }
     const third = await cli(box, ["release"]).done;
     assert.equal(third.code, 5, third.stderr);
-    assert.match(third.stderr, /review was refused \(exit 3\): it failed twice on unchanged code; change the code, or run /);
+    assert.match(third.stderr,
+        new RegExp(String.raw`review was refused \(exit ${REFUSED_EXIT}\): it failed twice on unchanged code; change the code, or run `));
     assert.match(third.stderr, /or run dotime-queue review --after-fix "<note>" and release again; nothing was deployed/);
     assert.equal(calls(box).length, 2, "the third review did not run");
     assert.deepEqual(marks(box), []);
-    assert.match(releaseLog(box).at(-1).reason, /review was refused \(exit 3\)/);
+    assert.match(releaseLog(box).at(-1).reason, new RegExp(String.raw`review was refused \(exit ${REFUSED_EXIT}\)`));
 });
 
 // ---- release: the base, the started line and the stamp ----

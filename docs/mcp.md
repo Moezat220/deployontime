@@ -19,7 +19,9 @@ installing it first, `"command": "npx", "args": ["-y", "-p", "deployontime", "do
 starts the server. From a clone that was not linked, use
 `"command": "node", "args": ["<path to the clone>/mcp/server.mjs"]`. To use another state folder, add
 `"env": { "DOTIME_HOME": "<absolute path of the folder>" }`, as for the command. A relative path is taken from the
-folder the server starts in, and its jobs are handed that absolute path.
+folder the server starts in, and its jobs are handed that absolute path. With `"DOTIME_EXIT_CODES": "rare"` in that
+`env`, a refused job ends with exit 111 and a cancelled one with 112, in place of 3 and 8, and the tool texts say so;
+see [Exit codes](../queue/README.md#rare-codes-for-refused-and-cancelled).
 
 | Tool | Arguments | What it gives |
 | --- | --- | --- |

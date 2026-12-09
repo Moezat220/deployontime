@@ -3,6 +3,7 @@
 import { cleanEnv, feedCpuReading, git as testGit, makeRepo, tempDir, track, until } from "./testkit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -91,7 +92,7 @@ test("acceptance: a run the tick started takes an extra slot like any job, and i
     assert.deepEqual([line.outcome, line.exit, line.scheduled, line.extraSlot], ["ran", 0, j.id, true]);
 });
 
-test("acceptance: two failed scheduled runs, and the third scheduled start is refused with exit 3, journalled with scheduled", async () => {
+test(`acceptance: two failed scheduled runs, and the third scheduled start is refused with exit ${REFUSED_EXIT}, journalled with scheduled`, async () => {
     const r = realBench(), repo = makeRepo(join(tempDir("tick-real-repo"), "shop-api"));
     const j = addJob(r, ["--label", "shop-api: nightly check", "--every", "1m", "--", NODE, "-e", "process.exit(1)"], repo);
     const created = Date.parse(j.createdAt);
@@ -100,12 +101,13 @@ test("acceptance: two failed scheduled runs, and the third scheduled start is re
         cmdSchedule(["tick"], r.files, r.deps);
         await runFinished(r, j.id, n);
     }
-    assert.deepEqual(rowsOf(r, j.id).map((row) => [row.outcome, row.exit]), [["ran", 1], ["ran", 1], ["refused", 3]]);
-    assert.match(readFileSync(join(r.files.scheduleRuns, `${j.id}.log`), "utf8"), /refused: exit 3; same check failed twice on unchanged code/);
+    assert.deepEqual(rowsOf(r, j.id).map((row) => [row.outcome, row.exit]), [["ran", 1], ["ran", 1], ["refused", REFUSED_EXIT]]);
+    assert.match(readFileSync(join(r.files.scheduleRuns, `${j.id}.log`), "utf8"),
+        new RegExp(String.raw`refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code`));
     const manual = r.cli(["run", "--label", "shop-api: nightly check", "--", NODE, "-e", "process.exit(1)"], repo);
-    assert.equal(manual.status, 3, "a manual run of the same check is refused the same way");
+    assert.equal(manual.status, REFUSED_EXIT, "a manual run of the same check is refused the same way");
     assert.equal("scheduled" in r.journal().at(-1), false);
-    assert.match(r.cli(["schedule", "list"]).stdout, /last: refused, exit 3\n$/);
+    assert.match(r.cli(["schedule", "list"]).stdout, new RegExp(String.raw`last: refused, exit ${REFUSED_EXIT}\n$`));
 });
 
 test("acceptance: a scheduled check that passed and then failed on one commit gets the flaky note, as a manual one does", async () => {

@@ -2,6 +2,7 @@
 // labels and settings, and commands that cannot start.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
@@ -200,7 +201,7 @@ test("run: a corrected command is not refused for a failure of the command befor
     const box = sandbox(), label = ["--label", "shop-api: unit tests"];
     assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)", "wrong-argument"])).code, 4);
     for (const attempt of [1, 2]) assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, 4, `attempt ${attempt}`);
-    assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, 3);
+    assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, REFUSED_EXIT);
 });
 
 test("run: a job that exits 127 by itself still counts as a failed run", async () => {
@@ -212,7 +213,7 @@ test("run: a job that exits 127 by itself still counts as a failed run", async (
 test("run: a check that failed twice runs again once its command changes", async () => {
     const box = sandbox(), label = ["--label", "shop-api: unit tests"];
     for (const attempt of [1, 2]) assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, 4, `attempt ${attempt}`);
-    assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, 3);
+    assert.equal((await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(4)"])).code, REFUSED_EXIT);
     const changed = await cli(box, ["run", ...label, "--", NODE, "-e", "process.exit(0)"]);
     assert.deepEqual([changed.code, changed.stderr], [0, ""]);
 });

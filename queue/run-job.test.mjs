@@ -2,6 +2,7 @@
 // group or finds it broken.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -51,7 +52,7 @@ test("runJob: a signal on the watched process goes on to the job, and the run is
     assert.deepEqual(job.said, ["stopped: signal SIGTERM, 0 min run, journalled as stopped and not as failed"]);
 });
 
-test("runJob: a TERM with a cancel request takes the run-limit stop: TERM, KILL after the grace, the backstop, exit 8", async () => {
+test(`runJob: a TERM with a cancel request takes the run-limit stop: TERM, KILL after the grace, the backstop, exit ${CANCEL_EXIT}`, async () => {
     const box = sandbox(), pidFile = join(box.work, "job.pid"), timers = [];
     const later = (ms, fn) => { timers.push(ms); return afterMs(ms, fn); };
     const job = startJob(box, [NODE, "-e", savePid(pidFile)], { deps: { later }, cancelAsked: () => NOW });
@@ -62,9 +63,10 @@ test("runJob: a TERM with a cancel request takes the run-limit stop: TERM, KILL 
     assert.deepEqual(timers, [250, 5250], "the same KILL after the grace and backstop as at the run limit");
     assert.deepEqual(job.clock.advanceTo(30), [], "the run limit is cancelled with the rest");
     const [line] = journal(box);
-    assert.deepEqual([line.outcome, line.exit, line.cancelledAt], ["cancelled", 8, new Date(NOW).toISOString()]);
+    assert.deepEqual([line.outcome, line.exit, line.cancelledAt], ["cancelled", CANCEL_EXIT, new Date(NOW).toISOString()]);
     assert.deepEqual([line.reason, line.signal], [undefined, undefined], "no failure reason and no stop signal");
-    assert.deepEqual(job.said, ["cancelled: exit 8, stopped after 0 min run, as dotime-queue cancel asked; journalled as cancelled and not as failed"]);
+    const said = `cancelled: exit ${CANCEL_EXIT}, stopped after 0 min run, as dotime-queue cancel asked; journalled as cancelled and not as failed`;
+    assert.deepEqual(job.said, [said]);
     assert.deepEqual([slots(box), job.signals.eventNames()], [[], []]);
 });
 

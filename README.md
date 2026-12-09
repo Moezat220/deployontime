@@ -136,7 +136,7 @@ command, flag, exit code and setting is in the [queue manual](queue/README.md).
 | **Several agents start test suites** | They all run at once | At most 2 run together, more on a computer with many cores while the CPU has room; the rest wait their turn |
 | **The computer is already busy** | New jobs pile on | Jobs wait while CPU, memory or disk is short, or the battery is low |
 | **A job hangs** | It can run until someone notices | It is stopped at its time limit, with everything it started (exit 124) |
-| **A check keeps failing on the same code** | An agent may keep re-running it | A third try is blocked for up to 6 hours (exit 3) until the code changes or `--after-fix` is given |
+| **A check keeps failing on the same code** | An agent may keep re-running it | A third try is blocked for up to 6 hours (exit 3; 111 with `DOTIME_EXIT_CODES=rare`, the default from 0.8.0, see [exit codes](queue/README.md#rare-codes-for-refused-and-cancelled)) until the code changes or `--after-fix` is given |
 | **This commit already has a green run** | It may run again | A test or lint check that already passed on the same clean commit, in the same folder, is skipped (exit 0); `--no-skip` runs it anyway |
 | **Where did the time go?** | No record | `dotime-queue history` totals waits and results per project |
 | **Why did a run fail?** | Only a red exit code | Each failed run is journalled with a reason class (port, network, disk, memory, test, build, run limit, …), never its output text; `dotime-queue reasons` counts them and how many passed on a plain re-run |

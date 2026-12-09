@@ -2,6 +2,7 @@
 // the request files that cancel leaves or removes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -149,9 +150,9 @@ test("cancel: a running job that took the TERM as a cancel stays cancelled after
     assert.deepEqual(files(box, "cancel"), []);
     run.child.kill("SIGTERM");
     const result = await run.done;
-    assert.equal(result.code, 8, result.stderr);
+    assert.equal(result.code, CANCEL_EXIT, result.stderr);
     await until(() => ended(job), 10_000);
-    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["cancelled", 8]]);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit]), [["cancelled", CANCEL_EXIT]]);
 });
 
 test("cancel: only requests named for a pid that no longer runs are dropped, unread; any other file is left alone", async () => {
@@ -167,7 +168,7 @@ test("cancel: only requests named for a pid that no longer runs are dropped, unr
     writeFileSync(join(folder, `${dead.pid}.json.tmp-${dead.pid}`), "{");
     const waiter = await waiterIn(box);
     assert.equal((await cli(box, ["cancel", String(waiter.child.pid)])).code, 0);
-    assert.equal((await waiter.done).code, 8);
+    assert.equal((await waiter.done).code, CANCEL_EXIT);
     assert.deepEqual(readdirSync(folder).sort(), [`${dead.pid}.json.tmp-${dead.pid}`, `${stranger.pid}.json`].sort());
     stranger.kill("SIGKILL");
 });
@@ -184,6 +185,6 @@ test("cancel: a temporary file a killed cancel left in the cancel folder is remo
     writeFileSync(join(folder, "4444.json.tmp-4545"), "{");
     const waiter = await waiterIn(box);
     assert.equal((await cli(box, ["cancel", String(waiter.child.pid)])).code, 0);
-    assert.equal((await waiter.done).code, 8);
+    assert.equal((await waiter.done).code, CANCEL_EXIT);
     assert.deepEqual(readdirSync(folder), ["4444.json.tmp-4545"]);
 });

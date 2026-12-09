@@ -2,6 +2,7 @@
 // a hidden value that never stamps, and the journal rows reasons and flaky read.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git as testGit, tempDir } from "./testkit.mjs";
@@ -71,7 +72,7 @@ test("review: a dirty tree runs and never stamps; exit 1 and exit 4 never stamp"
     }
 });
 
-test("review: exit 4 twice does not trip the repeated-failure stop; exit 1 twice refuses the third with exit 3", async () => {
+test(`review: exit 4 twice does not trip the repeated-failure stop; exit 1 twice refuses the third with exit ${REFUSED_EXIT}`, async () => {
     const notChecked = sandbox({ plan: { exit: 0 } });
     for (let i = 0; i < 3; i++) assert.equal((await review(notChecked)).code, 4);
     assert.equal(calls(notChecked).length, 3);
@@ -79,8 +80,8 @@ test("review: exit 4 twice does not trip the repeated-failure stop; exit 1 twice
     assert.equal((await review(failing)).code, 1);
     assert.equal((await review(failing)).code, 1);
     const third = await review(failing);
-    assert.equal(third.code, 3, third.stderr);
-    assert.match(third.stderr, /refused: exit 3; same check failed twice on unchanged code: "shop: review"/);
+    assert.equal(third.code, REFUSED_EXIT, third.stderr);
+    assert.match(third.stderr, new RegExp(String.raw`refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: "shop: review"`));
     assert.equal(calls(failing).length, 2);
 });
 
@@ -91,7 +92,7 @@ test("review: the refusal after two failures names review --after-fix, which run
     assert.equal((await review(box)).code, 1);
     assert.equal((await review(box)).code, 1);
     const third = await review(box);
-    assert.equal(third.code, 3, third.stderr);
+    assert.equal(third.code, REFUSED_EXIT, third.stderr);
     assert.match(third.stderr, /hint: change the code, or run dotime-queue review --after-fix "<note>" to run it anyway/);
     assert.doesNotMatch(third.stderr, /before the --/);
     const noted = await review(box, ["--after-fix", "the reviewer was updated"]);
