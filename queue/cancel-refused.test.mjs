@@ -2,6 +2,7 @@
 // that already ended. Nothing is signalled.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -39,7 +40,7 @@ test("cancel: a pid that is no job of this state folder is refused with exit 2 a
     assert.equal(ended(stranger.pid), false, "a process the queue does not know is never signalled");
     assert.equal(ended(pidIn(pidFile)), false, "a job of another state folder is never signalled");
     assert.equal((await cli(other, ["cancel", String(elsewhere.child.pid)])).code, 0);
-    assert.equal((await elsewhere.done).code, 8);
+    assert.equal((await elsewhere.done).code, CANCEL_EXIT);
     stranger.kill("SIGKILL");
 });
 

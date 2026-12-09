@@ -3,6 +3,7 @@
 // dotime-queue in a temp state folder and read the modes with stat.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -215,10 +216,10 @@ test("run: the third run of a check with a key-like argument that failed twice i
     const args = ["run", "--label", "shop: integration suite", "--", ...words];
     assert.equal((await cli(env, args, b.repo)).code, 4);
     assert.equal((await cli(env, args, b.repo)).code, 4);
-    assert.equal((await cli(env, args, b.repo)).code, 3, "refused on the redacted lines");
+    assert.equal((await cli(env, args, b.repo)).code, REFUSED_EXIT, "refused on the redacted lines");
     rewriteCmd(b.home, cmdString(words));
     const old = await cli(env, args, b.repo);
-    assert.equal(old.code, 3, "refused on lines written before redaction");
+    assert.equal(old.code, REFUSED_EXIT, "refused on lines written before redaction");
     assert.equal(old.stderr.includes(key), false);
 });
 
@@ -260,7 +261,7 @@ test("run: after two failures, a retry with another hidden value runs; the same 
     assert.equal(retry.code, 4, `the changed value ran: ${retry.stderr}`);
     assert.equal((await cli(env, args(second), b.repo)).code, 4);
     const third = await cli(env, args(second), b.repo);
-    assert.equal(third.code, 3, "refused");
+    assert.equal(third.code, REFUSED_EXIT, "refused");
     for (const key of [first, second]) assert.equal(journalText(b.home).includes(key), false);
 });
 
@@ -274,7 +275,7 @@ test("run: after two failures journalled as they ran by an older version, anothe
     // The lines an older version wrote: the raw command, and no hash.
     const old = rows(b.home).map(({ cmdKey: _hash, ...row }) => `${JSON.stringify({ ...row, cmd: cmdString(words(first)) })}\n`);
     writeFileSync(join(b.home, "journal.jsonl"), old.join(""));
-    assert.equal((await cli(env, args(first), b.repo)).code, 3, "the same value a third time is refused");
+    assert.equal((await cli(env, args(first), b.repo)).code, REFUSED_EXIT, "the same value a third time is refused");
     const retry = await cli(env, args(second), b.repo);
     assert.equal(retry.code, 4, `the changed value ran: ${retry.stderr}`);
 });

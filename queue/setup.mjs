@@ -4,6 +4,7 @@
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { exitCodes } from "./exit-codes.mjs";
 
 /** The shared agent instruction files looked for, in this order. AGENTS.md is the one created when none exists. */
 export const AGENT_FILES = Object.freeze(["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"]);
@@ -18,25 +19,31 @@ export const END = "<!-- dotime-queue setup: end -->";
 const BEGIN_RE = /^<!-- dotime-queue setup: begin\b.*-->[ \t]*\r?$/;
 const END_RE = /^<!-- dotime-queue setup: end\b.*-->[ \t]*\r?$/;
 
-/** The lines between the markers. */
-export const BLOCK_LINES = Object.freeze([
-    "## Heavy commands",
-    "",
-    "Start every test run, build and other heavy command through the queue:",
-    "",
-    "```",
-    'dotime-queue run --label "<project>: <task>" -- <command>',
-    "```",
-    "",
-    'A test or lint run that prints "skipped:" already passed on this exact commit and exits 0; add --no-skip in front',
-    "of the -- only to run it again on purpose. A review that passed on a commit is skipped the same way. Exit 75 means",
-    "the job gave up waiting for a slot, not a failure; exit 124 means it was stopped at its run limit; exit 8 means",
-    "dotime-queue cancel took the job out. Exit 3 means the same check already failed twice on unchanged code and was",
-    "not run: change the code first, or, when the failure was not caused by the code, add --after-fix",
-    '"<what changed>" in front of the --. A code of 3, 8, 75 or 124 is the queue\'s only when it also prints a',
-    '"dotime-queue: refused:", "cancelled:", "gave up:" or "timed out:" line on stderr; without that line it is the',
-    "job's own code.",
-]);
+/** The lines between the markers, naming the given refused and cancelled exit codes. */
+export function blockLines({ refused, cancelled } = exitCodes()) {
+    const own = [75, refused, cancelled, 124].sort((a, b) => a - b);
+    return Object.freeze([
+        "## Heavy commands",
+        "",
+        "Start every test run, build and other heavy command through the queue:",
+        "",
+        "```",
+        'dotime-queue run --label "<project>: <task>" -- <command>',
+        "```",
+        "",
+        'A test or lint run that prints "skipped:" already passed on this exact commit and exits 0; add --no-skip in front',
+        "of the -- only to run it again on purpose. A review that passed on a commit is skipped the same way. Exit 75 means",
+        `the job gave up waiting for a slot, not a failure; exit 124 means it was stopped at its run limit; exit ${cancelled} means`,
+        `dotime-queue cancel took the job out. Exit ${refused} means the same check already failed twice on unchanged code and was`,
+        "not run: change the code first, or, when the failure was not caused by the code, add --after-fix",
+        `"<what changed>" in front of the --. A code of ${own.slice(0, 3).join(", ")} or ${own[3]} is the queue's only when it also prints a`,
+        '"dotime-queue: refused:", "cancelled:", "gave up:" or "timed out:" line on stderr; without that line it is the',
+        "job's own code.",
+    ]);
+}
+
+/** The lines between the markers with the codes in force for this process. */
+export const BLOCK_LINES = blockLines();
 
 /** The whole block, markers included, with the given line ending and none after the end marker. */
 export const blockText = (eol = "\n") => [BEGIN, ...BLOCK_LINES, END].join(eol);

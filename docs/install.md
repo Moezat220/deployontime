@@ -39,6 +39,10 @@ prints a "dotime-queue: refused:", "cancelled:", "gave up:" or "timed out:" line
 the job's own code.
 ```
 
+Exit 3 and exit 8 become 111 and 112 in version 0.8.0. To use the new codes now, set `DOTIME_EXIT_CODES=rare` for every
+caller and run `dotime-queue setup --write` again; see
+[Exit codes](../queue/README.md#rare-codes-for-refused-and-cancelled).
+
 A coding agent that opens this repository finds what it needs in [AGENTS.md](../AGENTS.md).
 
 You do not need to tell agents to call `dotime-queue passed` first: `run` checks for a pass by itself, in the same

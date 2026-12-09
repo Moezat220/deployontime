@@ -6,6 +6,7 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clockTime } from "./clock.mjs";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { dropOldTemp, readJson, writeJsonAtomic } from "./files.mjs";
 import { readWindow } from "./journal-window.mjs";
 import { bootId, startTicks } from "./linux.mjs";
@@ -16,8 +17,8 @@ import { PRIVATE_DIR } from "./statedir.mjs";
 import { snapshot } from "./slots.mjs";
 import { DAY } from "./units.mjs";
 
-/** The exit code of a `run` whose job was cancelled, waiting or running. */
-export const CANCEL_EXIT = 8;
+/** The exit code of a `run` whose job was cancelled, waiting or running: the one in force, see exit-codes.mjs. */
+export { CANCEL_EXIT };
 const USAGE_EXIT = 2;
 // How long after the grace a cancel waits for the run to end: the run's own backstop comes 5 s after the grace.
 const END_WAIT_MS = 10_000;

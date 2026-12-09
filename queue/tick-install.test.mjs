@@ -54,6 +54,11 @@ test("tickEnv: PATH, the DOTIME_ variables that are set, and always the state fo
     assert.deepEqual(WHERE.env, { PATH: "/opt/node/bin:/usr/bin:/bin", DOTIME_TZ: "Europe/Paris", DOTIME_HOME: "/srv/agent/.dotime" });
 });
 
+test("tickEnv: the choice of exit codes is passed on, so a scheduled run names the same codes as a manual one", () => {
+    const kept = { DOTIME_EXIT_CODES: "rare", DOTIME_HOME: "/srv/agent/.dotime" };
+    assert.deepEqual(tickEnv({ DOTIME_EXIT_CODES: "rare", OTHER: "x" }, "/srv/agent/.dotime"), kept);
+});
+
 test("tickEnv: keeps only the absolute PATH entries", () => {
     assert.deepEqual(tickEnv({ PATH: ".:node_modules/.bin::/usr/bin" }, "/srv/agent/.dotime"), { PATH: "/usr/bin", DOTIME_HOME: "/srv/agent/.dotime" });
     assert.deepEqual(tickEnv({ PATH: ".:bin" }, "/srv/agent/.dotime"), { DOTIME_HOME: "/srv/agent/.dotime" });

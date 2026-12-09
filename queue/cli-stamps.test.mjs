@@ -2,6 +2,7 @@
 // history and flaky lists they feed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git as testGit, makeRepo, tempDir } from "./testkit.mjs";
@@ -11,9 +12,9 @@ test("run: the same check is refused after failing twice, unless --after-fix is 
     const box = sandbox(), failing = ["--", NODE, "-e", "process.exit(4)"], label = ["--label", "shop-api: integration suite"];
     for (const attempt of [1, 2]) assert.equal((await cli(box, ["run", ...label, ...failing])).code, 4, `attempt ${attempt}`);
     const refused = await cli(box, ["run", ...label, ...failing]);
-    assert.equal(refused.code, 3);
+    assert.equal(refused.code, REFUSED_EXIT);
     assert.equal(refused.stderr.startsWith(
-        'dotime-queue: refused: exit 3; same check failed twice on unchanged code: "shop-api: integration suite", exit 4 at ',
+        `dotime-queue: refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: "shop-api: integration suite", exit 4 at `,
     ), true);
     assert.equal(refused.stderr.includes("--after-fix"), true);
     const allowed = await cli(box, ["run", ...label, "--after-fix", "raised the database pool size", ...failing]);
@@ -21,14 +22,14 @@ test("run: the same check is refused after failing twice, unless --after-fix is 
     assert.equal(allowed.stderr, 'dotime-queue: --after-fix accepted: note "raised the database pool size", the check had failed twice on unchanged code\n');
     assert.deepEqual(
         journal(box).map((line) => [line.outcome, line.exit, line.afterFix ?? null]),
-        [["ran", 4, null], ["ran", 4, null], ["refused", 3, null], ["ran", 4, "raised the database pool size"]],
+        [["ran", 4, null], ["ran", 4, null], ["refused", REFUSED_EXIT, null], ["ran", 4, "raised the database pool size"]],
     );
 });
 
 test("run: an edit to the script it runs lifts the refusal", async () => {
     const box = sandbox(), script = join(box.work, "check.mjs"), args = ["run", "--label", "docs-site: link check", "--", NODE, script];
     writeFileSync(script, "process.exit(6);\n");
-    assert.deepEqual([(await cli(box, args)).code, (await cli(box, args)).code, (await cli(box, args)).code], [6, 6, 3]);
+    assert.deepEqual([(await cli(box, args)).code, (await cli(box, args)).code, (await cli(box, args)).code], [6, 6, REFUSED_EXIT]);
     writeFileSync(script, "process.exit(0);\n");
     assert.equal((await cli(box, args)).code, 0);
 });

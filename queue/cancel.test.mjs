@@ -3,6 +3,7 @@
 // has a state folder of its own with a short kill grace.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ended, FOREVER, pidIn, savePid, until } from "./testkit.mjs";
@@ -28,7 +29,7 @@ async function nestedPid(box, label, more = "") {
     return Number(pid);
 }
 
-test("cancel: a waiting job leaves the line at once with exit 8, a cancelled: line and a cancelled journal line", async () => {
+test(`cancel: a waiting job leaves the line at once with exit ${CANCEL_EXIT}, a cancelled: line and a cancelled journal line`, async () => {
     const box = sandbox();
     takeSlot(process.pid, "docs-site: build", 1, {}, dirs(box));
     const waiter = start(box, ["run", "--label", "shop-api: lint", "--", NODE, "-e", "console.log('started')"]);
@@ -38,9 +39,9 @@ test("cancel: a waiting job leaves the line at once with exit 8, a cancelled: li
     assert.equal(cancelled.code, 0, cancelled.stderr);
     assert.equal(cancelled.stdout, `cancelled: "shop-api: lint", pid ${waiter.child.pid}, was waiting in line; it has left the line\n`);
     const result = await waiter.done;
-    assert.deepEqual([result.code, result.stdout], [8, ""]);
-    assert.equal(result.stderr.endsWith(`\ndotime-queue: cancelled: exit 8, "shop-api: lint" left the line after 0 min waited, ${ASKED}\n`), true);
-    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, typeof line.cancelledAt]), [["cancelled", 8, "string"]]);
+    assert.deepEqual([result.code, result.stdout], [CANCEL_EXIT, ""]);
+    assert.equal(result.stderr.endsWith(`\ndotime-queue: cancelled: exit ${CANCEL_EXIT}, "shop-api: lint" left the line after 0 min waited, ${ASKED}\n`), true);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, typeof line.cancelledAt]), [["cancelled", CANCEL_EXIT, "string"]]);
     assert.deepEqual([files(box, "line"), files(box, "cancel")], [[], []]);
 });
 
@@ -55,12 +56,12 @@ test("cancel: a running job is stopped, journalled as cancelled, and its slot go
     assert.equal(cancelled.code, 0, cancelled.stderr);
     assert.equal(cancelled.stdout, `cancelled: "shop-api: e2e", pid ${first.child.pid}, was running; its slot is free\n`);
     const ran = await first.done;
-    assert.equal(ran.code, 8);
-    assert.equal(ran.stderr, `dotime-queue: cancelled: exit 8, stopped after 0 min run, ${ASKED}\n`);
+    assert.equal(ran.code, CANCEL_EXIT);
+    assert.equal(ran.stderr, `dotime-queue: cancelled: exit ${CANCEL_EXIT}, stopped after 0 min run, ${ASKED}\n`);
     await until(() => ended(job), 10_000);
     assert.equal((await second.done).code, 0);
     const rows = journal(box).map((line) => [line.label, line.outcome, line.exit, line.reason ?? null]);
-    assert.deepEqual(rows, [["shop-api: e2e", "cancelled", 8, null], ["docs-site: lint", "ran", 0, null]]);
+    assert.deepEqual(rows, [["shop-api: e2e", "cancelled", CANCEL_EXIT, null], ["docs-site: lint", "ran", 0, null]]);
     assert.deepEqual([files(box, "slots"), files(box, "cancel")], [[], []]);
 });
 
@@ -75,9 +76,9 @@ test("cancel: a job that ignores TERM gets KILL after the grace, as at the run l
     const took = Date.now() - began;
     assert.equal(took >= 250, true, "the job outlived the TERM until the grace was over");
     assert.equal(took < 4000, true, `the KILL after the grace ended it, not the backstop 5.25 s later: ${took} ms`);
-    assert.equal((await run.done).code, 8);
+    assert.equal((await run.done).code, CANCEL_EXIT);
     await until(() => ended(job), 10_000);
-    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.stopFailed ?? null]), [["cancelled", 8, null]]);
+    assert.deepEqual(journal(box).map((line) => [line.outcome, line.exit, line.stopFailed ?? null]), [["cancelled", CANCEL_EXIT, null]]);
 });
 
 test("cancel: cancelling a parent stops the nested runs inside it with it", async () => {
@@ -88,7 +89,7 @@ test("cancel: cancelling a parent stops the nested runs inside it with it", asyn
     const innerJob = pidIn(pidFile);
     await until(async () => /\n {2}nested "docs-site: unit tests": pid \d+, .*no slot of its own\n/.test(await statusOf(box)));
     assert.equal((await cli(box, ["cancel", String(outer.child.pid)])).code, 0);
-    assert.equal((await outer.done).code, 8);
+    assert.equal((await outer.done).code, CANCEL_EXIT);
     await until(() => ended(innerJob), 10_000);
     // The nested run may be stopped by the KILL before it writes its own line, as at the run limit.
     const rows = journal(box).map((line) => [line.label, line.outcome, line.nested ?? false]);
@@ -103,7 +104,7 @@ test("cancel: a cancelled run is no failure: the same check cancelled twice stil
         const run = start(box, args(n));
         await until(() => existsSync(join(box.work, `job-${n}.pid`)));
         assert.equal((await cli(box, ["cancel", String(run.child.pid)])).code, 0);
-        assert.equal((await run.done).code, 8);
+        assert.equal((await run.done).code, CANCEL_EXIT);
     }
     writeFileSync(release, "");
     const third = await cli(box, args(3));
@@ -129,7 +130,7 @@ test("cancelled journal lines count toward no repeated-failure stop, no flaky ch
     assert.deepEqual([all.jobs, all.failed, all.stopped, all.cancelled], [4, 0, 0, 3]);
 });
 
-test("cancel: a nested run cancelled by its own pid while it runs exits 8, and its parent's command decides the rest", async () => {
+test(`cancel: a nested run cancelled by its own pid while it runs exits ${CANCEL_EXIT}, and its parent's command decides the rest`, async () => {
     const box = sandbox(), pidFile = join(box.work, "inner.pid");
     const inner = [NODE, CLI, "run", "--label", "docs-site: unit tests", "--", NODE, "-e", savePid(pidFile)];
     const outer = start(box, ["run", "--label", "docs-site: test suite", "--", ...inner]);
@@ -142,15 +143,15 @@ test("cancel: a nested run cancelled by its own pid while it runs exits 8, and i
     await until(() => ended(innerJob), 10_000);
     // The parent's command is the nested run itself, so the parent ends with its exit, as a run whose command failed.
     const result = await outer.done;
-    assert.equal(result.code, 8);
-    assert.match(result.stderr, new RegExp(`dotime-queue: cancelled: exit 8, stopped after 0 min run, ${ASKED}\\n`));
+    assert.equal(result.code, CANCEL_EXIT);
+    assert.match(result.stderr, new RegExp(`dotime-queue: cancelled: exit ${CANCEL_EXIT}, stopped after 0 min run, ${ASKED}\\n`));
     const rows = journal(box).map((line) => [line.label, line.outcome, line.exit, line.nested ?? false]);
-    assert.deepEqual(rows[0], ["docs-site: unit tests", "cancelled", 8, true]);
-    assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1] === "cancelled", r[2], r[3]]), [["docs-site: test suite", false, 8, false]]);
+    assert.deepEqual(rows[0], ["docs-site: unit tests", "cancelled", CANCEL_EXIT, true]);
+    assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1] === "cancelled", r[2], r[3]]), [["docs-site: test suite", false, CANCEL_EXIT, false]]);
     assert.deepEqual(files(box, "cancel"), []);
 });
 
-test("cancel: a nested run cancelled while it waits for a nested place leaves the wait with exit 8; the other runs on", async () => {
+test(`cancel: a nested run cancelled while it waits for a nested place leaves the wait with exit ${CANCEL_EXIT}; the other runs on`, async () => {
     const box = sandbox({ nestedPerJob: 1 }), first = join(box.work, "first.pid"), second = join(box.work, "second.exit");
     const run = (label, code) => J([CLI, "run", "--label", label, "--", NODE, "-e", code]);
     const parent = `const { spawn } = require("node:child_process"), fs = require("node:fs"); `
@@ -166,12 +167,13 @@ test("cancel: a nested run cancelled while it waits for a nested place leaves th
     assert.equal(cancelled.code, 0, cancelled.stderr);
     assert.equal(cancelled.stdout, `cancelled: "docs-site: lint", pid ${waiting}, was waiting for a nested place; it has left the wait\n`);
     await until(() => existsSync(second));
-    assert.equal(readFileSync(second, "utf8"), "8");
-    assert.match(outer.seen.stderr, /dotime-queue: cancelled: exit 8, "docs-site: lint" left the wait for a nested place after 0 min waited, /);
+    assert.equal(readFileSync(second, "utf8"), `${CANCEL_EXIT}`);
+    assert.match(outer.seen.stderr,
+        new RegExp(String.raw`dotime-queue: cancelled: exit ${CANCEL_EXIT}, "docs-site: lint" left the wait for a nested place after 0 min waited, `));
     assert.equal(ended(firstJob), false, "the nested run that holds the place runs on");
     assert.deepEqual(journal(box).map((line) => [line.label, line.outcome, line.exit, line.nested ?? false]),
-        [["docs-site: lint", "cancelled", 8, true]]);
+        [["docs-site: lint", "cancelled", CANCEL_EXIT, true]]);
     assert.equal((await cli(box, ["cancel", String(outer.child.pid)])).code, 0);
-    assert.equal((await outer.done).code, 8);
+    assert.equal((await outer.done).code, CANCEL_EXIT);
     await until(() => ended(firstJob), 10_000);
 });

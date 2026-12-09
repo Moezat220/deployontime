@@ -2,6 +2,7 @@
 // because these tests start the queue as a separate process, while worktree.test.mjs calls the module directly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -154,11 +155,12 @@ test("run --isolate: fail-stop and the flaky flag count isolated runs as runs of
     assert.equal((await start(box, [...args, ...fail])).code, 4);
     const kept = worktreeFolders(box).length;
     const refused = await start(box, [...args, ...fail]);
-    assert.equal(refused.code, 3);
-    assert.match(refused.stderr, /^dotime-queue: refused: exit 3; same check failed twice on unchanged code: "shop-api: price check"/);
+    assert.equal(refused.code, REFUSED_EXIT);
+    assert.match(refused.stderr,
+        new RegExp(String.raw`^dotime-queue: refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: "shop-api: price check"`));
     assert.equal(worktreeFolders(box).length, kept, "a refused job makes no worktree");
     // A plain run of the same check in the checkout is refused as well: it is the same check.
-    assert.equal((await start(box, ["run", "--label", "shop-api: price check", "--", ...fail])).code, 3);
+    assert.equal((await start(box, ["run", "--label", "shop-api: price check", "--", ...fail])).code, REFUSED_EXIT);
 });
 
 test("run --isolate: a pass in a worktree is no pass stamp for the checkout", async () => {

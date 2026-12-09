@@ -3,7 +3,7 @@
 import { basename } from "node:path";
 import { USAGE_EXIT } from "./args.mjs";
 import { minutesSince } from "./clock.mjs";
-import { CANCEL_EXIT } from "./cancel.mjs";
+import { CANCEL_EXIT, REFUSED_EXIT } from "./exit-codes.mjs";
 import { failReason } from "./failreason.mjs";
 import { flakyNoteFor } from "./flaky.mjs";
 import { NO_START_EXIT, readReason } from "./job-wrapper.mjs";
@@ -14,9 +14,10 @@ import { commandKey } from "./redact.mjs";
 import { isFailure } from "./reasons.mjs";
 import { DAY } from "./units.mjs";
 
-/** The exit codes of dotime-queue itself; a job that ran passes its own code on. */
+/** The exit codes of dotime-queue itself; a job that ran passes its own code on. refused and cancelled are the two in
+ *  force: 3 and 8, or 111 and 112 with DOTIME_EXIT_CODES=rare (exit-codes.mjs). */
 export const EXIT = {
-    usage: USAGE_EXIT, refused: 3, cancelled: CANCEL_EXIT, gaveUp: 75, timedOut: 124, noStart: NO_START_EXIT, left: 130,
+    usage: USAGE_EXIT, refused: REFUSED_EXIT, cancelled: CANCEL_EXIT, gaveUp: 75, timedOut: 124, noStart: NO_START_EXIT, left: 130,
 };
 
 /** What `run` says when it could not note a job's process group in file, the job's slot or nested note. */

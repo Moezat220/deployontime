@@ -2,6 +2,7 @@
 // gate lines and the command itself have files of their own. Nothing outside the temp folders is written.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT, REFUSED_EXIT } from "./exit-codes.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { OWN, read } from "./setup.testkit.mjs";
@@ -74,9 +75,10 @@ test("planText: a byte order mark at the start is kept; one in front of the begi
     assert.match(planText(`\uFEFF${blockText()}\n`).error, /markers do not form one begin and one end/);
 });
 
-test("the block names exits 75, 124, 8 and 3, and what to do after exit 3", () => {
+test("the block names exits 75 and 124 and the cancelled and refused exits in force, and what to do after a refusal", () => {
     const text = BLOCK_LINES.join(" ");
-    for (const part of ["Exit 75", "exit 124", "exit 8", "dotime-queue cancel", "Exit 3", "failed twice on unchanged code", "--after-fix"]) {
+    const codes = [`exit ${CANCEL_EXIT}`, `Exit ${REFUSED_EXIT}`];
+    for (const part of ["Exit 75", "exit 124", ...codes, "dotime-queue cancel", "failed twice on unchanged code", "--after-fix"]) {
         assert.equal(text.includes(part), true, part);
     }
 });
@@ -95,9 +97,9 @@ test("AGENTS.md and the block in the root README say that a review is skipped li
     assert.equal(read("README.md").includes("A review that passed on a commit is skipped the same way."), true);
 });
 
-test("the block says the queue's stderr line, not the exit code alone, tells its 3, 8, 75 and 124 from the job's own", () => {
+test("the block says the queue's stderr line, not the exit code alone, tells its four codes from the job's own", () => {
     const text = BLOCK_LINES.join(" ");
-    const parts = ["3, 8, 75 or 124", '"dotime-queue: refused:"', '"cancelled:"', '"gave up:"', '"timed out:"'];
+    const parts = [REFUSED_EXIT === 3 ? "3, 8, 75 or 124" : "75, 111, 112 or 124", '"dotime-queue: refused:"', '"cancelled:"', '"gave up:"', '"timed out:"'];
     for (const part of [...parts, "without that line it is the job's own code"]) {
         assert.equal(text.includes(part), true, part);
     }

@@ -2,6 +2,7 @@
 // runs on, and a cancel while a check runs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "./exit-codes.mjs";
 import { chmodSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -223,7 +224,7 @@ test("release: cancelled by its pid while a check runs, it ends 5, refused, and 
     const ran = await release;
     assert.equal(ran.code, RELEASE_EXIT.refused, ran.stderr);
     assert.match(ran.stderr, /release: refused: exit 5; stopped by SIGTERM before the deploy; nothing was deployed/);
-    assert.match(ran.stderr, /dotime-queue: cancelled: exit 8, stopped after \d+ min run, as dotime-queue cancel asked/);
+    assert.match(ran.stderr, new RegExp(String.raw`dotime-queue: cancelled: exit ${CANCEL_EXIT}, stopped after \d+ min run, as dotime-queue cancel asked`));
     await until(() => ended(check), 10_000);
     assert.deepEqual(calls(box.live), [], "the deploy fake, verify and rollback were never started");
     assert.equal(current(box.live), null);
@@ -231,7 +232,7 @@ test("release: cancelled by its pid while a check runs, it ends 5, refused, and 
     assert.deepEqual(log.map((r) => [r.event, r.outcome, r.reason]), [["end", "refused", "stopped by SIGTERM before the deploy"]]);
     const rows = journal(box);
     assert.deepEqual(rows.filter((r) => r.label === "shop: release").map((r) => [r.outcome, r.exit, typeof r.cancelledAt]),
-        [["cancelled", 8, "string"]]);
+        [["cancelled", CANCEL_EXIT, "string"]]);
     assert.deepEqual(rows.filter((r) => r.label === "shop: tests" && r.exit === 0), [], "the cancelled check is no pass");
     assert.deepEqual(readdirSync(join(box.home, "slots")).filter((n) => /^slot-\d+\.json$/.test(n)), []);
 });

@@ -1,5 +1,6 @@
 // The security and review steps of a release: the words each is run with, and how a review result decides whether the
 // release goes on. Its own module because these rules decide what counts as checked, apart from running the steps.
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { short } from "./release-config.mjs";
 import { REVIEW_EXIT } from "./review-run.mjs";
 
@@ -18,8 +19,8 @@ export function reviewRefusal({ exit, summary, ran }, failOn, commit) {
         const reason = summary?.reason ? `: ${summary.reason}` : "";
         return `review was not checked (exit 4)${reason}; not checked is never a pass`;
     }
-    if (exit === 3) {
-        return "review was refused (exit 3): it failed twice on unchanged code; change the code, or run "
+    if (exit === REFUSED_EXIT) {
+        return `review was refused (exit ${REFUSED_EXIT}): it failed twice on unchanged code; change the code, or run `
             + 'dotime-queue review --after-fix "<note>" and release again';
     }
     return `review exited ${exit}`;

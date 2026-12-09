@@ -3,6 +3,26 @@
 What changed in each release of the `deployontime` package (`dotime-queue` and `dotime-mcp`). The full manual is
 [queue/README.md](queue/README.md).
 
+## 0.7.3
+
+Two exit codes of the queue can now be moved to rare codes, so that a job's own code is less often taken for the
+queue's. Nothing changes unless you ask for it:
+
+- With the environment variable `DOTIME_EXIT_CODES=rare`, a check refused because it already failed twice on unchanged
+  code exits **111** in place of 3, and a job taken out by `dotime-queue cancel` exits **112** in place of 8. A test
+  runner, for one, may exit 3 on an internal error of its own.
+- Unset, or with any other value, the codes stay 3 and 8.
+
+The default changes to 111 and 112 in version 0.8.0. To move over before that, set the variable for every caller of
+the queue, run `dotime-queue setup --write` again to refresh the block in your agent files, add the variable to the
+`env` of the MCP server entry, and run `dotime-queue schedule install` again if you use the schedule. The `refused:`
+and `cancelled:` lines, the texts of the MCP tools and the block of `setup` name the code in force. 75 (gave up
+waiting) and 124 (run limit) do not change. As before, a code is the queue's only when the queue also prints its
+`dotime-queue: refused:`, `cancelled:`, `gave up:` or `timed out:` line on stderr.
+
+Upgrade if a script or agent file of yours checks for exit 3 or 8 from `dotime-queue`: it has until 0.8.0 to check
+for 111 or 112.
+
 ## 0.7.2
 
 `dotime-queue review --json` prints the result of a review as one JSON line on stdout, for a program that starts

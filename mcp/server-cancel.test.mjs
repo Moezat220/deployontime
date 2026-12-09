@@ -2,6 +2,7 @@
 // that keep coming while a cancel waits.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CANCEL_EXIT } from "../queue/exit-codes.mjs";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -80,7 +81,7 @@ test("queue_cancel: a waiting job leaves the line by its pid, a running one is s
     });
     for (const id of [waiter, holder]) {
         const done = (await jobUntil(server, id)).structuredContent;
-        assert.deepEqual([done.exitCode, done.outcome, done.ok], [8, "cancelled", false], id);
+        assert.deepEqual([done.exitCode, done.outcome, done.ok], [CANCEL_EXIT, "cancelled", false], id);
     }
     assert.equal((await server.call("queue_status", {})).structuredContent.taken, 0);
     assert.deepEqual(cancelFiles(box), [], "no request is left behind");
@@ -89,7 +90,7 @@ test("queue_cancel: a waiting job leaves the line by its pid, a running one is s
     for (const [args, pid, who] of named) {
         const again = await server.call("queue_cancel", args);
         assert.equal(again.isError, false, again.content[0].text);
-        assert.match(again.content[0].text, new RegExp(`^cancel: ${who}, pid ${pid}, already ended: cancelled, exit 8, at `
+        assert.match(again.content[0].text, new RegExp(`^cancel: ${who}, pid ${pid}, already ended: cancelled, exit ${CANCEL_EXIT}, at `
             + "\\d{2}:\\d{2} \\S+; nothing to cancel$"));
         assert.deepEqual([again.structuredContent.cancelled, again.structuredContent.pid], [false, pid]);
     }

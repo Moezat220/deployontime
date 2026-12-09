@@ -2,6 +2,7 @@
 // read is said.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REFUSED_EXIT } from "./exit-codes.mjs";
 import { appendFileSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -39,7 +40,7 @@ test("run: with a journal larger than the bytes read at most, the third failure 
     for (const attempt of [1, 2]) assert.equal((await runAt(box, failing)).code, 5, `attempt ${attempt}`);
     const refused = await runAt(box, failing);
     assert.equal(refused.code, EXIT.refused);
-    assert.match(refused.said.at(-1), /^refused: exit 3; same check failed twice on unchanged code: /);
+    assert.match(refused.said.at(-1), new RegExp(String.raw`^refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: `));
     job.failWith(0);
     const lint = job.args("shop-api: lint", { tail: "lint" });
     assert.equal((await runAt(box, lint)).code, 0);
@@ -62,7 +63,7 @@ test("run: a command with a key, over a journal larger than the read cap, is ref
     for (const attempt of [1, 2]) assert.equal((await runAt(box, withKey("shop-api: unit tests", key, ["--no-skip"]))).code, 5, `attempt ${attempt}`);
     const refused = await runAt(box, withKey("shop-api: unit tests", key, ["--no-skip"]));
     assert.equal(refused.code, EXIT.refused);
-    assert.match(refused.said.at(-1), /^refused: exit 3; same check failed twice on unchanged code: /);
+    assert.match(refused.said.at(-1), new RegExp(String.raw`^refused: exit ${REFUSED_EXIT}; same check failed twice on unchanged code: `));
     // The same redacted line with another hidden value is another command: it runs.
     assert.equal((await runAt(box, withKey("shop-api: unit tests", otherKey, ["--no-skip"]))).code, 5);
     job.failWith(0);
